@@ -48,76 +48,132 @@ class Refusal:
         return {"code": self.code, "detail": self.detail, "action": self.action.to_dict()}
 
 
+@dataclass
+class _Room:
+    """O que ainda cabe no ciclo: ações, cristal e ouro acima da base, vagas por lado e anúncios."""
+
+    actions: int
+    diamonds: int
+    gold: int
+    per_side: Counter[Side]
+    listings: int
+    pivots: Counter[str]
+
+    def copy(self) -> _Room:
+        return _Room(self.actions, self.diamonds, self.gold, Counter(self.per_side),
+                     self.listings, Counter(self.pivots))  # fmt: skip
+
+
 def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
+    """Ordem de execução (29/11): primeiro as postagens que não dependem de cancelamento (lote
+    sem ordem nenhuma vale mais que reposicionar), conferidas com o saldo de agora; depois cada
+    cancelamento junto com a sua repostagem, que só entram se as duas couberem (nunca cancela sem
+    conseguir repor); por fim as repostagens. Antes, todos os cancelamentos vinham na frente e
+    gastavam o limite de ações, deixando as ordens canceladas sem repostar."""
     robot = {o.listing_id: o for o in snap.robot_orders}
     market = [o for o in snap.book if o.active and o.id not in robot]
     reference = mid(market)
     best_ask = best(market, Side.ASK, accessible=False)
     best_bid = best(market, Side.BID, accessible=False)
-
-    diamonds_left = snap.wallet.diamonds - snap.base.diamonds
-    gold_left = snap.wallet.gold - snap.base.gold
-    per_side: Counter[Side] = Counter(o.side for o in snap.robot_orders)
-    listings_left = snap.listing_headroom
-    pivots = Counter({"venda": snap.pivots_today.get("venda", 0),
-                      "compra": snap.pivots_today.get("compra", 0)})  # fmt: skip
-
-    allowed: list[Action] = []
+    room = _Room(
+        actions=MAX_ACTIONS,
+        diamonds=snap.wallet.diamonds - snap.base.diamonds,
+        gold=snap.wallet.gold - snap.base.gold,
+        per_side=Counter(o.side for o in snap.robot_orders),
+        listings=snap.listing_headroom,
+        pivots=Counter(
+            {
+                "venda": snap.pivots_today.get("venda", 0),
+                "compra": snap.pivots_today.get("compra", 0),
+            }
+        ),
+    )
     refused: list[Refusal] = []
-    canceled: set[int] = set()
 
-    # Cancelamentos primeiro: liberam cristal, ouro, garantia e vaga para as postagens.
+    def fits(action: Action, r: _Room) -> tuple[str | None, str]:
+        code, detail = _post_problem(action, snap, reference, best_ask, best_bid, r.pivots)
+        if code is not None:
+            return code, detail
+        if r.actions <= 0:
+            return "G7", f"mais de {MAX_ACTIONS} ações no ciclo"
+        if r.per_side[action.side] >= MAX_PER_SIDE:
+            return "G8", f"já há {MAX_PER_SIDE} ordens do lado de {action.side.value}"
+        if r.listings <= 0:
+            return "G8", "sem vaga de anúncio"
+        if action.side is Side.ASK and action.diamonds + snap.deposit > r.diamonds:
+            return "G3", "o cristal livre ficaria abaixo da base"
+        if action.side is Side.BID and (action.gold > r.gold or snap.deposit > r.diamonds):
+            return "G3", "o ouro (ou a garantia) ficaria abaixo da base"
+        return None, ""
+
+    def take(action: Action, r: _Room) -> None:
+        r.actions -= 1
+        r.per_side[action.side] += 1
+        r.listings -= 1
+        r.diamonds -= snap.deposit
+        if action.side is Side.ASK:
+            r.diamonds -= action.diamonds
+        else:
+            r.gold -= action.gold
+        if action.pivot:
+            r.pivots[action.side.value] += 1
+
+    # 1. Postagens independentes, na ordem do plano.
+    posts: list[Action] = []
+    for action in proposed.actions:
+        if action.kind is not Kind.POST or action.after is not None:
+            continue
+        code, detail = fits(action, room)
+        if code is not None:
+            refused.append(Refusal(action, code, detail))
+            continue
+        take(action, room)
+        posts.append(action)
+
+    # 2. Cancelamentos com a sua repostagem (as duas ou nenhuma).
+    reposts = {a.after: a for a in proposed.actions if a.kind is Kind.POST and a.after is not None}
+    cancels: list[Action] = []
+    following: list[Action] = []
+    canceled: set[int] = set()
     for action in proposed.actions:
         if action.kind is not Kind.CANCEL:
             continue
         order = robot.get(action.listing_id or -1)
-        if order is None or action.listing_id in canceled:
+        repost = reposts.pop(action.listing_id or -1, None)
+        if order is None or order.listing_id in canceled:
             refused.append(Refusal(action, "G5", "ordem que o robô não criou"))
+            if repost is not None:
+                refused.append(Refusal(repost, "G5", "repostagem de ordem que o robô não criou"))
             continue
-        if len(allowed) >= MAX_ACTIONS:
+        if room.actions < (2 if repost is not None else 1):
             refused.append(Refusal(action, "G7", f"mais de {MAX_ACTIONS} ações no ciclo"))
+            if repost is not None:
+                refused.append(Refusal(repost, "G7", f"mais de {MAX_ACTIONS} ações no ciclo"))
             continue
-        allowed.append(action)
-        canceled.add(order.listing_id)
-        per_side[order.side] -= 1
-        listings_left += 1
-        diamonds_left += snap.deposit
+        draft = room.copy()
+        draft.actions -= 1
+        draft.per_side[order.side] -= 1
+        draft.listings += 1
+        draft.diamonds += snap.deposit
         if order.side is Side.ASK:
-            diamonds_left += order.diamonds
+            draft.diamonds += order.diamonds
         else:
-            gold_left += order.gold
-
-    for action in proposed.actions:
-        if action.kind is not Kind.POST:
-            continue
-        code, detail = _post_problem(action, snap, reference, best_ask, best_bid, pivots)
-        if code is None:
-            if len(allowed) >= MAX_ACTIONS:
-                code, detail = "G7", f"mais de {MAX_ACTIONS} ações no ciclo"
-            elif per_side[action.side] >= MAX_PER_SIDE:
-                code, detail = "G8", f"já há {MAX_PER_SIDE} ordens do lado de {action.side.value}"
-            elif listings_left <= 0:
-                code, detail = "G8", "sem vaga de anúncio"
-            elif action.side is Side.ASK and action.diamonds + snap.deposit > diamonds_left:
-                code, detail = "G3", "o cristal livre ficaria abaixo da base"
-            elif action.side is Side.BID and (
-                action.gold > gold_left or snap.deposit > diamonds_left
-            ):
-                code, detail = "G3", "o ouro (ou a garantia) ficaria abaixo da base"
-        if code is not None:
-            refused.append(Refusal(action, code, detail))
-            continue
-        allowed.append(action)
-        per_side[action.side] += 1
-        listings_left -= 1
-        diamonds_left -= snap.deposit
-        if action.side is Side.ASK:
-            diamonds_left -= action.diamonds
-        else:
-            gold_left -= action.gold
-        if action.pivot:
-            pivots[action.side.value] += 1
-    return allowed, refused
+            draft.gold += order.gold
+        if repost is not None:
+            code, detail = fits(repost, draft)
+            if code is not None:
+                # Sem conseguir repor, não cancela: a ordem fica onde está.
+                refused.append(Refusal(repost, code, detail))
+                refused.append(Refusal(action, code, f"a repostagem não passaria ({detail})"))
+                continue
+            take(repost, draft)
+            following.append(repost)
+        room = draft
+        canceled.add(order.listing_id)
+        cancels.append(action)
+    for orphan in reposts.values():
+        refused.append(Refusal(orphan, "G5", "repostagem sem o cancelamento da ordem"))
+    return posts + cancels + following, refused
 
 
 def _post_problem(

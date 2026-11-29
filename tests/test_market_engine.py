@@ -457,3 +457,36 @@ def test_new_post_steps_off_a_price_the_robot_already_uses() -> None:
     proposed = engine.plan(snap(simple_book(), [], wallet=RICH, robot=[mine], trend=FLAT))
     fresh = [a for a in proposed.actions if a.kind is Kind.POST and a.diamonds == 10]
     assert fresh and all(a.unit != 650_001 for a in fresh)
+
+
+# --- trava: ordem de execução e pares (29/11) --------------------------------------------------
+
+
+def test_guard_runs_independent_posts_first_and_keeps_pairs_together() -> None:
+    robot = [bid_order(60 + i, 10, 655_001, lot_id=40 + i) for i in range(3)]
+    lots = [lot(40 + i, 10, 659_999, LotState.BUYING, sale=799_999) for i in range(3)]
+    lots += [lot(50 + i, 10, 659_999, LotState.BUYING, sale=799_999) for i in range(3)]
+    s = snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT)
+    actions = [
+        *(a for i in range(3) for a in (
+            Action(Kind.CANCEL, Side.BID, 10, 655_001, "t", lot_id=40 + i, listing_id=60 + i),
+            Action(Kind.POST, Side.BID, 10, 666_001 + i, "t", lot_id=40 + i, after=60 + i))),
+        *(Action(Kind.POST, Side.BID, 10, 666_010 + i, "novo", lot_id=50 + i) for i in range(3)),
+    ]  # fmt: skip
+    allowed, refused = guard.check(Plan(tuple(actions), (), {}), s)
+    # 3 recompras novas primeiro; sobra lugar para 1 par; o 2º e o 3º par ficam inteiros de fora.
+    assert [(a.kind, a.reason) for a in allowed[:3]] == [(Kind.POST, "novo")] * 3
+    assert [(a.kind, a.listing_id, a.after) for a in allowed[3:]] == [
+        (Kind.CANCEL, 60, None), (Kind.POST, None, 60)]  # fmt: skip
+    assert sum(r.code == "G7" for r in refused) == 4
+
+
+def test_guard_does_not_cancel_when_the_repost_would_be_refused() -> None:
+    robot = [bid_order(61, 10, 655_001, lot_id=41)]
+    lots = [lot(41, 10, 659_999, LotState.BUYING, sale=799_999)]
+    s = snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT)
+    bad = [Action(Kind.CANCEL, Side.BID, 10, 655_001, "t", lot_id=41, listing_id=61),
+           Action(Kind.POST, Side.BID, 10, 900_000, "t", lot_id=41, after=61)]  # fmt: skip
+    allowed, refused = guard.check(Plan(tuple(bad), (), {}), s)
+    assert allowed == []  # cruzaria o book: nem cancela
+    assert {r.action.kind for r in refused} == {Kind.CANCEL, Kind.POST}
