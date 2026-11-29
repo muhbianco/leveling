@@ -44,8 +44,10 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
       (m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText));
   if (afk) return {ok: false, why: 'afk'};
   // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA. Nunca
-  // dentro de .slScreen (bloqueio e login, que o supervisor lê) nem em pagar/comprar/abrir/aceitar/
-  // confirmar.
+  // dentro das telas de bloqueio e login (.slScreen.slBlock/.slAuth, que o supervisor lê; a tela do
+  // jogo também é .slScreen e tem os popups de evento dentro, 29/11) nem em pagar/comprar/abrir/
+  // aceitar/confirmar.
+  const guarded = '.slScreen.slBlock, .slScreen.slAuth';
   const popupRe = new RegExp(popups, 'i');
   // O selo "EVENTO DE GUILDA" usa espaço não separável (29/11): compara com os espaços normalizados.
   const hasPopup = (s) => popupRe.test((s || '').replace(/\\s+/g, ' '));
@@ -59,7 +61,7 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
     && isClose(b) && !danger.test(label(b)));
   const titleOf = (t) => (t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
   const titlesNow = () => [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong,b')].filter((el) =>
-    vis(el) && !el.closest('.slScreen') && hasPopup(el.textContent)
+    vis(el) && !el.closest(guarded) && hasPopup(el.textContent)
     && ![...el.children].some((c) => hasPopup(c.textContent)));
   const closedPopups = [];
   for (let round = 0; round < 5 && hasPopup(document.body.textContent); round += 1) {
@@ -86,6 +88,15 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
   for (const t of titlesNow().slice(0, 2)) {
     const box = t.closest('[role=dialog],.slModal') || t.parentElement || t;
     closedPopups.push('não fechou ' + titleOf(t) + ': ' + (box.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 260));
+  }
+  if (!titlesNow().length) {
+    // Título de popup visível que a busca não pegou (numa tela protegida, por exemplo): conta onde.
+    const lost = [...document.querySelectorAll('*')].filter((el) => vis(el) && hasPopup(el.textContent)
+      && ![...el.children].some((c) => hasPopup(c.textContent))).slice(0, 1);
+    for (const el of lost) {
+      const where = el.closest('.slScreen');
+      closedPopups.push('não fechou ' + titleOf(el) + ' (fora da busca; tela: ' + String((where && where.className) || 'nenhuma').slice(0, 60) + ')');
+    }
   }
   const benignRe = new RegExp(benign);
   const modals = [...document.querySelectorAll('.slModal')]
