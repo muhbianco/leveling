@@ -196,10 +196,14 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope
     `wire_v2` com lote e LZ4). Book, minhas vendas, ordem criada/cancelada, venda feita, correio,
     saldo e pedras/chaves vêm por eles. O robô nunca monta mensagem de protocolo.
-  - **Cadência (regra 15):** 2 min; sem nada mudando, espaça ×1,5 até 15 min; venda, topo do book
-    mexendo ou ação executada voltam a 2 min.
-  - **Ciclo:** reivindica o correio, abre o Mercado, lê o Câmbio e Minhas vendas, reconcilia o
-    livro e roda o motor. A trava (`guard.py`) confere, e depois cancela/posta até 6 ações.
+  - **Cadência (regra 15, como a trade 1):** o ciclo começa pelo correio. Carta nova (vendeu,
+    comprou, venceu, voltou ou veio de venda de item) = reivindica tudo de uma vez, lê o mercado,
+    repõe as ordens e olha de novo em 2 min. Correio vazio = nada aconteceu: não lê o mercado nem
+    reposiciona, e o intervalo dobra (2 → 4 → 8 → 15 min). Ciclo inteiro também ao ligar, depois
+    de erro e com post em conferência.
+  - **Ciclo:** confere a tela (AFK/modal/janela), abre o correio, e com carta abre o Mercado, lê o
+    Câmbio e Minhas vendas, reconcilia o livro e roda o motor. A trava (`guard.py`) confere, e
+    depois cancela/posta até 6 ações.
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.

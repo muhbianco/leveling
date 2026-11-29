@@ -177,8 +177,10 @@ CANCEL_EXCHANGE_JS = """async ({prefix, total, until}) => {
   return {ok: true};
 }"""
 
-# Correio: "Reivindicar tudo", menos quando a Recompensa Diária está pendente (regra 17 vale mais
-# que a 19): aí só as linhas de Mercado e Devolução, uma a uma.
+# Correio, o começo de todo ciclo (regra do dono, 29/11): carta nova = algo vendeu, comprou,
+# venceu ou voltou. Reivindica tudo de uma vez ("REIVINDICAR TUDO"); um a um só se o botão não
+# existir. Devolve `why`: nada | tudo | um_a_um | preso (há carta e nada para clicar), e em
+# `detail` "mudou" ou "igual" (as pendentes depois do clique: o runner vê se a reivindicação andou).
 CLAIM_MAIL_JS = """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   let w = document.querySelector('.slWin.slPanel-mail');
@@ -195,33 +197,30 @@ CLAIM_MAIL_JS = """async ({until}) => {
   }
   if (!w) return {ok: false, why: 'sem_janela'};
   await sl(600);
-  const pending = w.innerText.split('JÁ REIVINDICADAS')[0];
+  for (let i = 0; i < 20 && /Carregando/.test(w.innerText.slice(0, 400)) && Date.now() < until; i += 1) await sl(300);
+  const pendingText = () => w.innerText.split('JÁ REIVINDICADAS')[0].replace(/\n/g, ' ').slice(0, 400);
+  const before = pendingText();
   let mode = 'nada';
-  let claimed = 0;
-  if (!/Nada para reivindicar/.test(pending)) {
-    if (/Recompensa Di/i.test(pending)) {
-      mode = 'seletivo';
-      for (let pass = 0; pass < 12; pass += 1) {
-        let done = false;
-        for (const b of [...w.querySelectorAll('button')].filter((b) => b.innerText.trim() === 'Reivindicar')) {
-          let el = b;
-          for (let i = 0; i < 6 && el && !/Mercado|Devolu|Recompensa/.test(el.innerText); i += 1) el = el.parentElement;
-          const tx = el ? el.innerText : '';
-          if (/Mercado|Devolu/.test(tx) && !/Recompensa/.test(tx) && Date.now() < until) {
-            b.click(); await sl(1000); done = true; claimed += 1; break;
-          }
-        }
-        if (!done) break;
-      }
+  if (!/Nada para reivindicar/.test(before)) {
+    const all = [...w.querySelectorAll('button')].find((b) => b.innerText.trim().toUpperCase().startsWith('REIVINDICAR TUDO'));
+    if (all && !all.disabled && Date.now() < until) {
+      all.click(); mode = 'tudo';
+      await sl(1500);
     } else {
-      const all = [...w.querySelectorAll('button')].find((b) => b.innerText.trim().startsWith('REIVINDICAR TUDO'));
-      if (all && Date.now() < until) { all.click(); await sl(1500); mode = 'tudo'; claimed = 1; }
+      mode = 'preso';
+      for (let pass = 0; pass < 30 && Date.now() < until; pass += 1) {
+        const b = [...w.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Reivindicar' && !x.disabled);
+        if (!b) break;
+        b.click(); mode = 'um_a_um';
+        await sl(800);
+      }
     }
   }
+  const after = pendingText();
   const x = w.querySelector('.slWinClose');
   if (x) x.click();
   await sl(300);
-  return {ok: true, why: mode, detail: [String(claimed)]};
+  return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou']};
 }"""
 
 TAB_EXCHANGE = "Câmbio"

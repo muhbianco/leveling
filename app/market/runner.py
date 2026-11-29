@@ -10,8 +10,10 @@ Só roda com tudo isto ao mesmo tempo (o resto do tempo fica parado e diz por qu
 - sem AFK, modal desconhecido ou janela aberta no jogo (G10).
 A tela remota aberta não pausa: o dono assiste por ela (pedido de 29/11).
 
-Cadência (regra 15): 2 min; sem nada mudando (sem venda, book parado, nada executado) espaça até
-15 min; qualquer movimento volta a 2 min.
+Cadência (regra 15, como a trade 1 fazia): o ciclo começa pelo correio. Carta nova = alguma ordem
+vendeu, comprou, venceu ou voltou: reivindica tudo, lê o mercado, repõe as ordens e olha de novo em
+2 min. Correio vazio = nada aconteceu: nem lê o mercado nem reposiciona, e o intervalo dobra
+(2 -> 4 -> 8 -> 15 min). Ciclo inteiro também ao ligar, depois de erro e com post em conferência.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ SCHEMA_GRACE_S = 60.0
 SELL_WINDOW_S = 7 * 86_400.0
 TREND_WINDOW_S = 3 * 86_400.0
 DAY_S = 86_400.0
-GROWTH = 1.5
+GROWTH = 2.0
 # Post sem confirmação (estouro de tempo ou o jogo calado): o próximo ciclo procura a ordem em
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
 ADOPT_SLACK_S = 30.0
@@ -88,6 +90,8 @@ class RunnerState:
     last_notes: list[str] = field(default_factory=list)
     last_done: list[str] = field(default_factory=list)
     untracked: list[dict[str, Any]] = field(default_factory=list)
+    last_mail_at: str | None = None
+    mail_claims: int = 0
     best_ask: int | None = None
     best_bid: int | None = None
     trend_per_day: float | None = None
@@ -131,8 +135,8 @@ class MarketRunner:
         self._last_top: tuple[int | None, int | None] = (None, None)
         self._created: list[model.Listing] = []
         self._canceled: set[int] = set()
-        # Cartas que ficam no correio de propósito (a Recompensa Diária, regra 17).
-        self._mail_skip = 0
+        # Ciclo inteiro no próximo tique mesmo com o correio vazio (ligou, reiniciou, deu erro).
+        self._need_full = True
         self.data_wait_s = DATA_WAIT_S
         self.confirm_wait_s = CONFIRM_WAIT_S
         self._step = ""
@@ -196,6 +200,7 @@ class MarketRunner:
                 tail = "" if n == 1 else f", {n}ª seguida"
                 why = f"{type(exc).__name__}{tail}"
                 await self._set("erro", f"ciclo interrompido em {self._step or '?'} ({why})")
+                self._need_full = True
                 self.state.next_read_at = now + GATE_CHECK_S * 2
                 return GATE_CHECK_S
             self._errors_in_row = 0
@@ -208,27 +213,58 @@ class MarketRunner:
 
     async def _cycle(self, now: float) -> None:
         self._activity = False
-        unclaimed = self.feed.view.mail_unclaimed or 0
-        self._mail_skip = min(self._mail_skip, unclaimed)
-        if self.live and unclaimed > self._mail_skip:
-            claimed = await self._do("correio", self._ui.claim_mail)
-            if claimed.ok and claimed.detail not in ("", "0"):
-                self._activity = True
-            await self._wait(lambda: (self.feed.view.mail_unclaimed or 0) < unclaimed, 3.0)
-            self._mail_skip = self.feed.view.mail_unclaimed or 0
+        s = self.state
+        low, high = self._settings.market_min_interval_s, self._settings.market_max_interval_s
+        if not await self._prepare():
+            s.next_read_at = now + GATE_CHECK_S * 2
+            return
+        if self.live:
+            got_mail = await self._check_mail()
+            if not (got_mail or self._need_full or self._uncertain):
+                # Correio vazio: nada vendeu nem comprou; não vale nem reposicionar agora.
+                s.interval_s = min(max(s.interval_s * GROWTH, low), high)
+                s.next_read_at = now + s.interval_s
+                s.last_mail_at = utcnow_iso()
+                again = _minutes(s.interval_s)
+                await self._set("ativo", f"correio vazio: nada aconteceu; olha de novo em {again}")
+                return
+        self._need_full = False
         if not await self._read():
-            self.state.next_read_at = now + GATE_CHECK_S * 2
+            self._need_full = True
+            s.next_read_at = now + GATE_CHECK_S * 2
             return
         await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
-        # Regra 15: movimento volta a 2 min; mercado parado espaça até 15 min.
-        s = self.state
-        if self._activity:
-            s.interval_s = self._settings.market_min_interval_s
+        if self.live:
+            # Agiu (ou conferiu tudo): olha o correio de novo em 2 min (regra 15).
+            s.interval_s = low
+        elif self._activity:
+            s.interval_s = low
         else:
-            s.interval_s = min(s.interval_s * GROWTH, self._settings.market_max_interval_s)
+            s.interval_s = min(s.interval_s * GROWTH, high)
         s.next_read_at = now + s.interval_s
+
+    async def _check_mail(self) -> bool:
+        """Abre o correio e reivindica tudo. True = havia carta (o mercado mexeu)."""
+        wallet_at = self.feed.view.wallet_at
+        step = await self._do("correio", self._ui.claim_mail)
+        self.state.last_mail_at = utcnow_iso()
+        if not step.ok:
+            # Sem conseguir olhar o correio, faz o ciclo inteiro: melhor ler à toa que parar.
+            await self._event(f"Mercado: não consegui abrir o correio ({step.why})")
+            return True
+        if step.why == "nada":
+            return False
+        if step.why == "preso" or step.detail == "igual":
+            # Carta que não sai (bolsa cheia, carta presa): não conta como movimento.
+            await self._event(f"Mercado: o correio tem carta que não saiu ({step.why})")
+            return False
+        # O saldo novo (ouro da venda, cristal da compra) chega pelo protocolo logo depois.
+        await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
+        self._activity = True
+        self.state.mail_claims += 1
+        return True
 
     def _gate(self) -> str | None:
         if self._settings.market_mode == "off":
@@ -243,9 +279,10 @@ class MarketRunner:
         return None
 
     def wake(self) -> None:
-        """Chave ligada agora: lê no próximo tique, em 2 min de ritmo."""
+        """Chave ligada agora: ciclo inteiro no próximo tique, em 2 min de ritmo."""
         self.state.next_read_at = 0.0
         self.state.interval_s = self._settings.market_min_interval_s
+        self._need_full = True
 
     async def _load_schema(self, now: float) -> None:
         """O bundle chega sozinho com a página; se não chegou depois de um minuto, busca uma vez."""
@@ -263,16 +300,20 @@ class MarketRunner:
 
     # --- leitura ---------------------------------------------------------------------------------
 
-    async def _read(self) -> bool:
+    async def _prepare(self) -> bool:
+        """G10 antes de qualquer clique (correio incluso): AFK, modal ou janela = não mexe."""
         step = await self._do("preparar a tela", self._ui.prepare)
-        if not step.ok:
-            if step.why == "afk":
-                await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
-            elif step.why in ("modal", "janela"):
-                await self._set("parado", f"{step.why} aberto no jogo: {step.detail}")
-            else:
-                await self._set("erro", f"tela: {step.why}")
-            return False
+        if step.ok:
+            return True
+        if step.why == "afk":
+            await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
+        elif step.why in ("modal", "janela"):
+            await self._set("parado", f"{step.why} aberto no jogo: {step.detail}")
+        else:
+            await self._set("erro", f"tela: {step.why}")
+        return False
+
+    async def _read(self) -> bool:
         await self._set("lendo", "lendo o mercado")
         started = self._clock()
         try:
@@ -649,6 +690,8 @@ class MarketRunner:
             "notes": s.last_notes,
             "done": s.last_done,
             "untracked": s.untracked,
+            "last_mail_at": s.last_mail_at,
+            "mail_claims": s.mail_claims,
             "uncertain": [_describe_attempt(a) for a in self._uncertain],
             "materials": {k: v for k, v in view.materials.items() if k in _SHOWN_MATERIALS},
             "feed": {
@@ -672,6 +715,10 @@ def _robot(order: Order) -> engine.RobotOrder:
         lot_id=order.lot_id,
         expires_ms=order.expires_ms,
     )
+
+
+def _minutes(seconds: float) -> str:
+    return f"{round(seconds / 60)} min"
 
 
 def _exchange(listing: model.Listing) -> model.ExchangeOrder | None:

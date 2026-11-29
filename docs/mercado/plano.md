@@ -699,9 +699,14 @@ Cada fase só começa com a anterior aceita.
     JS recebe o prazo e não clica em nada irreversível depois dele; o Python espera o prazo +
     20 s. Erro repetido aparece no painel com o passo e a contagem.
   - **Livro recusou uma ordem que está no jogo:** desliga a chave do mercado e avisa.
-  - **Correio:** reivindica quando chega carta; a Recompensa Diária fica (regra 17).
-  - **Cadência:** a regra 15 do dono, 2 min crescendo ×1,5 até 15 min só com o mercado parado.
-    Os 10 min fixos da F1 saíram.
+  - **Correio (dono, 29/11):** é o começo de todo ciclo e sai tudo de uma vez ("Reivindicar
+    tudo"), inclusive carta de venda de item e a Recompensa Diária. A reivindicação seletiva da
+    trade 1 saiu. Na primeira hora ao vivo o ouro das vendas ficou no correio e o motor parou de
+    recomprar por "sem capital de giro livre".
+  - **Cadência (regra 15, explicada pelo dono em 29/11):** postou, olha o correio em 2 min. Vazio =
+    nada vendeu, não vale nem reposicionar: olha de novo em 4, depois 8, até 15 min. Carta no
+    correio = encheu ordem: ciclo inteiro e volta a 2 min. Os 10 min fixos da F1 e o "topo do book
+    mexeu = 2 min" saíram.
   - **Tela remota:** não pausa mais (o dono assiste por ela).
 
 ### F2b — Chaves do painel e rotina de masmorras (29/11)

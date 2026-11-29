@@ -49,6 +49,7 @@ class FakeBrowser:
     bundle: str | None = None
     confirm_posts: bool = True
     post_timeout: bool = False
+    mail_pending: bool = False
     extra_mine: list[dict[str, Any]] = field(default_factory=list)
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
@@ -100,8 +101,12 @@ class FakeBrowser:
             return {"ok": True}
         if script == ui.CLAIM_MAIL_JS:
             self.calls.append("mail")
-            self.feed.on_frame(encode({"mail_push": {"count": {"unclaimed": 0}}}))
-            return {"ok": True, "why": "tudo", "detail": ["1"]}
+            if not self.mail_pending:
+                return {"ok": True, "why": "nada", "detail": ["igual"]}
+            self.mail_pending = False
+            # O ouro da venda entra no saldo pelo protocolo logo depois do "Reivindicar tudo".
+            self.feed.on_frame(frame("character_patch_inventory"))
+            return {"ok": True, "why": "tudo", "detail": ["mudou"]}
         raise AssertionError("script inesperado")
 
     async def fetch_proto_bundle(self) -> str | None:
@@ -264,24 +269,67 @@ async def test_sale_closes_the_cycle_and_the_lot_waits_to_rebuy(world: World) ->
     assert any(f"ordem {order.listing_id} do robô vendeu" in m for m in events(world))
 
 
-async def test_mail_is_claimed_when_something_arrives(world: World) -> None:
-    world.feed.on_frame(encode({"mail_push": {"arrived": {"kind": "market", "unclaimed": 2}}}))
+async def test_every_cycle_starts_at_the_mail(world: World) -> None:
     await world.runner.tick()
-    assert world.browser.calls[0] == "mail"
+    # A tela primeiro (AFK/modal), depois o correio, depois o mercado.
+    assert world.browser.calls[:3] == ["prepare", "mail", "open"]
+
+
+async def test_mail_drives_the_cadence(world: World) -> None:
+    # Regra 15 como a trade 1: postou, olha o correio em 2 min; vazio, 4; vazio, 8; até 15.
+    w = world
+    await w.runner.tick()  # ligou: ciclo inteiro (posta as ordens)
+    assert w.runner.state.interval_s == 120
+    seen: list[float] = []
+    for _ in range(4):
+        w.clock.now = w.runner.state.next_read_at + 1
+        w.browser.calls.clear()
+        await w.runner.tick()
+        assert w.browser.calls == ["prepare", "mail"]  # correio vazio: nem abre o mercado
+        seen.append(w.runner.state.interval_s)
+    assert seen == [240, 480, 900, 900]
+    assert "correio vazio" in w.runner.status()["reason"]
+    # Carta no correio (vendeu): reivindica tudo, refaz o ciclo e volta a 2 min.
+    w.browser.mail_pending = True
+    w.clock.now = w.runner.state.next_read_at + 1
+    w.browser.calls.clear()
+    await w.runner.tick()
+    assert w.browser.calls[:3] == ["prepare", "mail", "open"]
+    assert w.runner.state.interval_s == 120
+    assert w.runner.status()["mail_claims"] == 1
+
+
+async def test_stuck_mail_does_not_count_as_movement(world: World) -> None:
+    await world.runner.tick()
+    original = world.browser.evaluate
+
+    async def stuck(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.CLAIM_MAIL_JS:
+            world.browser.calls.append("mail")
+            return {"ok": True, "why": "preso", "detail": ["igual"]}
+        return await original(script, arg, wait_s)
+
+    world.browser.evaluate = stuck  # type: ignore[method-assign]
+    world.clock.now = world.runner.state.next_read_at + 1
+    world.browser.calls.clear()
+    await world.runner.tick()
+    assert world.browser.calls == ["prepare", "mail"]
+    assert any("carta que não saiu" in m for m in events(world))
 
 
 # --- cadência (regra 15) ----------------------------------------------------------------------
 
 
-async def test_cadence_starts_at_two_minutes_and_grows_only_when_quiet(shadow: World) -> None:
+async def test_shadow_cadence_grows_only_when_quiet(shadow: World) -> None:
     await shadow.runner.tick()  # primeira leitura: o topo do book "mudou" (de nada para algo)
     assert shadow.runner.state.interval_s == 120
+    assert "mail" not in shadow.browser.calls  # sombra não reivindica nada
     shadow.clock.now += 121
     await shadow.runner.tick()  # nada mudou
-    assert shadow.runner.state.interval_s == 180
-    shadow.clock.now += 181
+    assert shadow.runner.state.interval_s == 240
+    shadow.clock.now += 241
     await shadow.runner.tick()
-    assert shadow.runner.state.interval_s == 270
+    assert shadow.runner.state.interval_s == 480
     # Uma venda no meio: volta a 2 min na hora.
     shadow.feed.on_frame(encode({"market_push": {"sold": {"listing_id": "1", "quantity": "1"}}}))
     await shadow.runner.tick()
