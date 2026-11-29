@@ -12,6 +12,10 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
 - só se disputa rival que dá para passar (além do teto/piso ou do outro lado do book, não define o
   preço) e ordem nossa mais de 1% melhor que o topo pede volta para perto dele (29/11: compras a
   749.999 com o 2º lugar em 681.013);
+- isca: rival colado no outro lado do book (lance a menos de 1% da menor venda, venda a menos de
+  1% do maior lance) não define preço, e o robô nunca chega a 1% do outro lado (29/11 18:45: o
+  lance de 744.900 com venda a 745.000 levou as compras de 681k a 744.901, e às 19:19 venderam
+  45💎 nelas);
 - as vagas de compra vão primeiro para os lotes maiores;
 - na alta (ou sem série ainda) no máximo metade do cristal de giro fica vendido ou à venda, e as
   vendas novas sobem em escada a partir do topo (29/11: o robô ficou 76% em ouro com o cristal
@@ -62,6 +66,11 @@ LADDER_BAND = 0.149
 # dele: compra desce, venda sobe (dono, 29/11: "a margem que estamos deixando na mesa"). Abaixo de
 # 1% não compensa cancelar e repostar.
 STEP_BACK_SHARE = 0.01
+# Isca (dono, 29/11: "proteção contra isca"): lance a menos de 1% da menor venda (ou venda a menos
+# de 1% do maior lance) não é topo para disputar. Cobrir ele é comprar pelo preço de venda: às 18:45
+# um lance de 744.900, com venda a 745.000, levou as nossas compras de 681k a 744.901; ele sumiu às
+# 19:14 e às 19:19 venderam 45💎 nelas. O robô também nunca chega a 1% do outro lado.
+BAIT_SPREAD = 0.01
 
 # Pivô (seção 4b, decidido pelo histórico de 21-29/11).
 PIVOT_SELL_LOSS = 0.05
@@ -220,7 +229,7 @@ def competitive_unit(
     de 150, então só se cobre quem disputa o mesmo comprador (ou vendedor): sardinha com sardinha,
     tubarão com tubarão, e baleia nunca. Sem rival da classe, vale o topo das sardinhas (a regra de
     todo tamanho até 29/11) e, sem elas, o lado inteiro. Fica na página 1 se der para entrar nela,
-    dentro da faixa da trava (±14,9% do meio), e nunca cruza o outro lado.
+    dentro da faixa da trava (±14,9% do meio), e nunca chega a 1% do outro lado (isca, abaixo).
 
     Amigo (`friends`, em minúsculas; o acais em 25/11: "deixa igual, somos amigos") nunca é
     ultrapassado: no máximo empata.
@@ -230,24 +239,34 @@ def competitive_unit(
     preço. Pagar o máximo para ficar atrás dele é margem na mesa: às 18:12 um lance de 809.000,
     acima da venda de 750.000 de uma baleia, levou as recompras a 749.999 com o topo alcançável em
     681.013, e elas encheram lá. Sem nenhum rival alcançável, o cálculo de sempre (o chamador corta
-    no limite)."""
+    no limite).
+
+    Isca (`BAIT_SPREAD`): rival a menos de 1% do outro lado do book (lance colado na menor venda,
+    venda colada no maior lance) nem entra na conta, e o alvo nunca passa dessa linha. Só ele colado
+    lá: o robô fica na linha (o mais competitivo que ela deixa)."""
     rivals = [o for o in market if o.side is side and o.active and not o.mine]
     if not rivals:
         return None
+    other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
+    line: int | None = None
+    if other_side is not None:
+        line = (math.ceil(other_side * (1 + BAIT_SPREAD)) if side is Side.ASK
+                else math.floor(other_side * (1 - BAIT_SPREAD)))  # fmt: skip
+        rivals = [
+            o for o in rivals if (o.price > line if side is Side.ASK else o.price < line)
+        ] or rivals
     mine = size_class(size)
     peers = (
         [o for o in rivals if size_class(o.diamonds) == mine]
         or [o for o in rivals if size_class(o.diamonds) == 0]
         or rivals
     )
-    other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
     bound = limit
-    if other_side is not None:
-        edge = math.floor(other_side) + 1 if side is Side.ASK else math.ceil(other_side) - 1
+    if line is not None:
         if bound is None:
-            bound = edge
+            bound = line
         else:
-            bound = max(bound, edge) if side is Side.ASK else min(bound, edge)
+            bound = max(bound, line) if side is Side.ASK else min(bound, line)
     reach = peers
     if bound is not None:
         beatable = [o for o in peers if (o.price > bound if side is Side.ASK else o.price < bound)]
@@ -275,10 +294,8 @@ def competitive_unit(
         low = math.ceil(reference * (1 - LADDER_BAND))
         high = math.floor(reference * (1 + LADDER_BAND))
         target = min(max(target, low), high)
-    if other_side is not None and side is Side.ASK:
-        target = max(target, math.floor(other_side) + 1)
-    elif other_side is not None:
-        target = min(target, math.ceil(other_side) - 1)
+    if line is not None:
+        target = max(target, line) if side is Side.ASK else min(target, line)
     return target if target > 0 else None
 
 

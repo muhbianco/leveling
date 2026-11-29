@@ -156,9 +156,10 @@ def test_identical_orders_are_one_row_like_the_screen() -> None:
 
 
 def test_never_crosses_the_other_side() -> None:
+    # Cada rival está colado no outro lado (cruzou): sem outro, o robô fica a 1% dele.
     book = [o(Side.ASK, 10, 700_000), o(Side.BID, 10, 705_000, "doido")]
-    assert competitive_unit(book, Side.ASK, 10) == 705_001
-    assert competitive_unit(book, Side.BID, 10) == 699_999
+    assert competitive_unit(book, Side.ASK, 10) == math.ceil(705_000 * 1.01) == 712_050
+    assert competitive_unit(book, Side.BID, 10) == math.floor(700_000 * 0.99) == 693_000
 
 
 # --- plano ---------------------------------------------------------------------------------------
@@ -560,6 +561,38 @@ def test_a_bid_left_far_above_the_top_steps_back() -> None:
     near = bid_order(526_127, 10, 681_011 + 6_800, lot_id=15)
     proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[near], trend=FLAT))
     assert not [a for a in proposed.actions if a.listing_id == 526_127]
+
+
+def test_a_bid_glued_to_the_lowest_ask_is_bait() -> None:
+    # 18:45 de 29/11: lance de 744.900 com venda a 745.000 (100 de ouro entre os dois). As compras
+    # saíram de 681.014 para 744.901 ("perdeu o topo"); o lance sumiu às 19:14 e às 19:19 venderam
+    # 45💎 nelas. Cobrir lance colado na venda é comprar pelo preço de venda.
+    book = [o(Side.ASK, 10, 745_000, "a"), o(Side.ASK, 5, 760_000, "b"),
+            o(Side.BID, 10, 744_900, "isca"), o(Side.BID, 10, 681_013, "r")]  # fmt: skip
+    assert competitive_unit(book, Side.BID, 10) == 681_014
+    lots = [lot(15, 10, 750_267, LotState.BUYING, sale=799_999)]
+    top = bid_order(526_127, 10, 681_014, lot_id=15)
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[top], trend=FLAT))
+    assert not [a for a in proposed.actions if 526_127 in (a.listing_id, a.after)]
+    assert all(a.unit < 690_000 for a in proposed.actions if a.side is Side.BID)
+    # A compra que já seguiu a isca desce de volta na olhada seguinte, com ela ainda no book.
+    high = bid_order(526_127, 10, 744_901, lot_id=15)
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[high], trend=FLAT))
+    cancel, post = proposed.actions[:2]
+    assert (cancel.listing_id, post.after, post.unit) == (526_127, 526_127, 681_014)
+    assert post.reason == "compra acima do necessário"
+    # Mais de 1% abaixo da venda ainda se disputa (linha: 745.000 - 1% = 737.550).
+    fair = [*book[:2], o(Side.BID, 10, 737_000, "r2"), book[3]]
+    assert competitive_unit(fair, Side.BID, 10) == 737_001
+
+
+def test_an_ask_glued_to_the_highest_bid_is_bait_too() -> None:
+    # O espelho: venda a 705.000 com lance a 700.000 não puxa as nossas vendas para 704.999.
+    book = [o(Side.ASK, 10, 705_000, "isca"), o(Side.ASK, 10, 760_000, "a"),
+            o(Side.BID, 10, 700_000, "r")]  # fmt: skip
+    assert competitive_unit(book, Side.ASK, 10) == 759_999
+    # Sem nenhuma venda fora da linha, a nossa fica nela (700.000 + 1%).
+    assert competitive_unit([book[0], book[2]], Side.ASK, 10) == 707_000
 
 
 def test_an_ask_left_far_below_the_top_climbs_back_to_its_rung() -> None:

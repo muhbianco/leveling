@@ -496,6 +496,18 @@ pivô dentro desses tetos, nunca além.
     acima dela para +2,5% por posição, por qualquer motivo de reposição. Antes, a venda que
     saía da página 1 voltava ao topo: às 18:41–19:08 cinco vendas se juntaram em
     749.998–750.000.
+  - **Isca (dono, 29/11: "fazer a proteção contra isca"):** às 18:45 um rival pôs um lance de
+    744.900 com outra venda a 745.000. As nossas compras pularam de 681.014 para 744.901. O lance
+    sumiu às 19:14, e às 19:19 venderam 45💎 nas nossas compras, a 744.90x. Regra:
+    - rival a menos de 1% do outro lado do book não define preço: lance colado na menor venda, ou
+      venda colada no maior lance;
+    - o alvo nunca passa dessa linha (compra ≤ menor venda − 1%, venda ≥ maior lance + 1%);
+    - se só houver rival colado, o robô fica na linha;
+    - a compra que já tinha seguido a isca desce na olhada seguinte pela regra de 1% acima, mesmo
+      com a isca ainda no book.
+
+    Os dois lados do book costumam ficar a uns 10% de distância. Por isso a linha quase nunca
+    pesa fora da isca.
 
 - **Câmbio:** saiu da página 1 do book (10 linhas por lado, entre os lotes do mesmo lado), pode
   reposicionar no ciclo seguinte. Os limites são o piso e o teto acima e a cadência da regra 15.
