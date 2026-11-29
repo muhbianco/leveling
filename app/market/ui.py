@@ -16,7 +16,7 @@ from typing import Any, Protocol
 STEP_TIMEOUT_S = 30.0
 
 # Modais que aparecem sozinhos e não pedem nada (vistos pela trade 1): não bloqueiam a leitura.
-BENIGN_MODALS = r"CONVITE PARA A DUNGEON|LIVE DO LEVELING IDLE|CHAVE LIBERADA|TESTE DE PROMO|VÍDEO DO LEVELING IDLE"  # noqa: E501
+BENIGN_MODALS = r"CONVITE PARA A DUNGEON|LIVE DO LEVELING IDLE|CHAVE LIBERADA|TESTE DE PROMO|VÍDEO DO LEVELING IDLE"
 # Janelas que o próprio jogo abre (o Jornal abre no login): podem ser fechadas.
 SYSTEM_WINDOWS = ("slPanel-news",)
 # Janelas do próprio mercado: não contam como "janela do usuário".
@@ -90,8 +90,134 @@ CLOSE_MARKET_JS = """async () => {
   return {ok: true};
 }"""
 
+# --- ações (portadas do rt.js da trade 1, que rodou de 21 a 29/11) -------------------------------
+
+# Anunciar no câmbio. side "Diamante" = venda de 💎 (a = 💎, b = ouro total); "Ouro" = compra
+# (a = ouro total, b = 💎). Confere "SUA COTAÇÃO" (preço por 💎 formatado) antes de anunciar.
+POST_EXCHANGE_JS = """async ({side, a, b, quote}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')]
+    .find((t) => (t.innerText || '').trim().startsWith('Câmbio'));
+  if (tab) { tab.click(); await sl(700); }
+  const f = w.querySelector('.cbForm');
+  if (!f) return {ok: false, why: 'sem_formulario'};
+  const seg = [...f.querySelectorAll('button.mkSegBt')].find((x) => x.innerText.trim() === side);
+  if (!seg) return {ok: false, why: 'sem_lado'};
+  seg.click();
+  await sl(400);
+  const ins = f.querySelectorAll('input.slInput');
+  if (ins.length < 2) return {ok: false, why: 'sem_campos'};
+  setV(ins[0], a);
+  await sl(250);
+  setV(ins[1], b);
+  await sl(700);
+  const t = f.innerText;
+  const i = t.indexOf('SUA COTAÇÃO');
+  const seen = i < 0 ? '' : t.slice(i, i + 40).replace(/\\n/g, ' ');
+  if (i < 0 || !seen.includes(quote)) return {ok: false, why: 'cotacao', detail: [seen]};
+  const btn = f.querySelector('button.cbAnunciar');
+  if (!btn || btn.disabled) return {ok: false, why: 'sem_anunciar'};
+  btn.click();
+  await sl(900);
+  const md = [...document.querySelectorAll('.slModal')].filter(vis).pop();
+  if (md) {
+    const cb = [...md.querySelectorAll('button')].find((x) => /CONFIRMAR|ANUNCIAR/i.test(x.innerText));
+    if (cb) { cb.click(); await sl(900); }
+  }
+  return {ok: true};
+}"""
+
+# Cancelar uma ordem de câmbio pela linha de "Minhas vendas". Só cancela se houver exatamente uma
+# linha ativa igual (o robô só cancela o que criou; uma linha igual do dono faria ambiguidade).
+CANCEL_EXCHANGE_JS = """async ({prefix, total}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')]
+    .find((t) => (t.innerText || '').trim().startsWith('Minhas vendas'));
+  if (tab) { tab.click(); await sl(800); }
+  const rows = [...w.querySelectorAll('.mkLinha.st-ativo')].filter((r) => {
+    const t = r.innerText.replace(/\\n/g, ' / ');
+    return t.startsWith(prefix) && t.includes(total);
+  });
+  if (rows.length !== 1) return {ok: false, why: rows.length ? 'ambigua' : 'nao_achei'};
+  const btn = rows[0].querySelector('button.mkCancelar');
+  if (!btn) return {ok: false, why: 'sem_cancelar'};
+  btn.click();
+  let confirm = null;
+  for (let k = 0; k < 12 && !confirm; k += 1) {
+    await sl(300);
+    const md = [...document.querySelectorAll('.slModal')].find((m) => /CANCELAR ANÚNCIO/i.test(m.innerText));
+    confirm = md && [...md.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Cancelar anúncio');
+  }
+  if (!confirm) return {ok: false, why: 'sem_confirmacao'};
+  confirm.click();
+  await sl(1200);
+  return {ok: true};
+}"""
+
+# Correio: "Reivindicar tudo", menos quando a Recompensa Diária está pendente (regra 17 vale mais
+# que a 19): aí só as linhas de Mercado e Devolução, uma a uma.
+CLAIM_MAIL_JS = """async () => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  let w = document.querySelector('.slWin.slPanel-mail');
+  if (!w) {
+    const s = [...document.querySelectorAll('button.slHudDockBtn')].find((b) => b.dataset.cat === 'social');
+    if (!s) return {ok: false, why: 'sem_dock'};
+    s.click();
+    await sl(600);
+    const c = [...document.querySelectorAll('button.slHudDrawerItem')]
+      .find((b) => /^Correio/i.test((b.innerText || '').trim()));
+    if (!c) return {ok: false, why: 'sem_correio'};
+    c.click();
+    for (let i = 0; i < 20 && !(w = document.querySelector('.slWin.slPanel-mail')); i += 1) await sl(300);
+  }
+  if (!w) return {ok: false, why: 'sem_janela'};
+  await sl(600);
+  const pending = w.innerText.split('JÁ REIVINDICADAS')[0];
+  let mode = 'nada';
+  let claimed = 0;
+  if (!/Nada para reivindicar/.test(pending)) {
+    if (/Recompensa Di/i.test(pending)) {
+      mode = 'seletivo';
+      for (let pass = 0; pass < 12; pass += 1) {
+        let done = false;
+        for (const b of [...w.querySelectorAll('button')].filter((b) => b.innerText.trim() === 'Reivindicar')) {
+          let el = b;
+          for (let i = 0; i < 6 && el && !/Mercado|Devolu|Recompensa/.test(el.innerText); i += 1) el = el.parentElement;
+          const tx = el ? el.innerText : '';
+          if (/Mercado|Devolu/.test(tx) && !/Recompensa/.test(tx)) {
+            b.click(); await sl(1000); done = true; claimed += 1; break;
+          }
+        }
+        if (!done) break;
+      }
+    } else {
+      const all = [...w.querySelectorAll('button')].find((b) => b.innerText.trim().startsWith('REIVINDICAR TUDO'));
+      if (all) { all.click(); await sl(1500); mode = 'tudo'; claimed = 1; }
+    }
+  }
+  const x = w.querySelector('.slWinClose');
+  if (x) x.click();
+  await sl(300);
+  return {ok: true, why: mode, detail: [String(claimed)]};
+}"""
+
 TAB_EXCHANGE = "Câmbio"
 TAB_MINE = "Minhas vendas"
+
+
+def br_number(value: int) -> str:
+    """Como o jogo escreve números: 704999 -> "704.999"."""
+    return f"{value:,}".replace(",", ".")
 
 
 class Page(Protocol):
@@ -137,3 +263,24 @@ class MarketUI:
 
     async def close_market(self) -> StepResult:
         return _result(await self._page.evaluate(CLOSE_MARKET_JS))
+
+    async def post_exchange(self, selling: bool, diamonds: int, gold: int) -> StepResult:
+        """Anuncia no câmbio (a janela do Mercado precisa estar aberta)."""
+        unit = gold // diamonds
+        arg = (
+            {"side": "Diamante", "a": diamonds, "b": gold, "quote": br_number(unit)}
+            if selling
+            else {"side": "Ouro", "a": gold, "b": diamonds, "quote": br_number(unit)}
+        )
+        return _result(await self._page.evaluate(POST_EXCHANGE_JS, arg))
+
+    async def cancel_exchange(self, selling: bool, diamonds: int, gold: int) -> StepResult:
+        """Cancela a ordem de câmbio que tem estes números (linha única em Minhas vendas)."""
+        if selling:
+            arg = {"prefix": f"{diamonds} Diamante", "total": br_number(gold)}
+        else:
+            arg = {"prefix": f"{br_number(gold)} Ouro", "total": f"/ {diamonds} /"}
+        return _result(await self._page.evaluate(CANCEL_EXCHANGE_JS, arg))
+
+    async def claim_mail(self) -> StepResult:
+        return _result(await self._page.evaluate(CLAIM_MAIL_JS))

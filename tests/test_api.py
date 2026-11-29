@@ -874,12 +874,24 @@ def test_screenshot_without_browser(client: TestClient, google: FakeGoogle) -> N
 @dataclass
 class FakeMarket:
     closed: bool = False
+    stopped: bool = False
+    flags: dict[str, bool] = field(default_factory=lambda: {"market": False, "dungeons": False})
 
     def status(self) -> dict[str, Any]:
-        return {"mode": "shadow", "state": "sombra", "plan": [{"kind": "postar"}]}
+        return {"mode": "live", "state": "ativo", "plan": [{"kind": "postar"}],
+                "flags": dict(self.flags)}  # fmt: skip
 
     def ledger_report(self) -> dict[str, Any]:
         return {"lots": [{"id": 1, "diamonds": 50}], "decisions": []}
+
+    async def set_flags(self, market: bool | None, dungeons: bool | None) -> None:
+        if market is not None:
+            self.flags["market"] = market
+        if dungeons is not None:
+            self.flags["dungeons"] = dungeons
+
+    async def stop(self) -> None:
+        self.stopped = True
 
     def close(self) -> None:
         self.closed = True
@@ -896,11 +908,39 @@ def test_market_card_only_for_the_slot_that_has_it(
     assert runtime is not None
     runtime.market = FakeMarket()
     body = client.get("/api/market").json()
-    assert body["state"] == "sombra" and body["lots"] == [{"id": 1, "diamonds": 50}]
+    assert body["state"] == "ativo" and body["lots"] == [{"id": 1, "diamonds": 50}]
     # Outro jogador não alcança o mercado do dono: o slot sai da sessão dele.
     other_csrf = login(other, google, PLAYER)
     create_instance(other, other_csrf, username="outro")
     assert other.get("/api/market").status_code == 404
+
+
+def test_routine_flags_are_set_by_the_owner_only(
+    client: TestClient, other: TestClient, google: FakeGoogle, world: World
+) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    payload = {"dungeons": True}
+    # Sem o slot com mercado: 404; sem CSRF: recusado antes de tocar em nada.
+    assert client.post("/api/routines", json=payload, headers=write(csrf)).status_code == 404
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    assert client.post("/api/routines", json=payload).status_code in (401, 403)
+    res = client.post("/api/routines", json=payload, headers=write(csrf))
+    assert res.status_code == 200
+    assert res.json()["flags"] == {"market": False, "dungeons": True}
+    res = client.post("/api/routines", json={"market": True}, headers=write(csrf))
+    assert res.json()["flags"] == {"market": True, "dungeons": True}
+    bad = client.post("/api/routines", json={"market": "talvez"}, headers=write(csrf))
+    assert bad.status_code == 422
+    # Outro jogador não liga as rotinas do dono.
+    other_csrf = login(other, google, PLAYER)
+    create_instance(other, other_csrf, username="outro")
+    res = other.post("/api/routines", json={"market": False}, headers=write(other_csrf))
+    assert res.status_code == 404
+    assert market.flags["market"] is True
 
 
 def test_logout_ends_session(client: TestClient, google: FakeGoogle) -> None:

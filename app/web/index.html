@@ -63,6 +63,24 @@
       </section>
 
       <section class="card facts" id="market" hidden>
+        <h2>Rotinas</h2>
+        <div class="actions">
+          <button type="button" id="routine-market" class="toggle" aria-pressed="false">
+            <span class="knob"></span><span class="label">Mercado</span>
+          </button>
+          <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
+            <span class="knob"></span><span class="label">Masmorras</span>
+          </button>
+        </div>
+        <p class="error" id="routines-error" hidden></p>
+        <h2>Masmorras <span class="badge" id="dungeon-state">…</span></h2>
+        <p class="reason" id="dungeon-reason"></p>
+        <dl>
+          <div><dt>Agora</dt><dd id="dungeon-now">—</dd></div>
+          <div><dt>Chaves na bolsa</dt><dd id="dungeon-keys">—</dd></div>
+          <div><dt>Feitas nesta sessão</dt><dd id="dungeon-done">—</dd></div>
+          <div><dt>Portais vermelhos pulados · pedras</dt><dd id="dungeon-extra">—</dd></div>
+        </dl>
         <h2>Mercado <span class="badge" id="market-state">…</span></h2>
         <p class="reason" id="market-reason"></p>
         <dl>
@@ -78,8 +96,12 @@
         <h2>Lotes</h2>
         <ul class="accounts" id="market-lots"></ul>
         <p class="hint" id="market-meta"></p>
-        <p class="hint">Modo sombra: o robô lê o mercado e calcula, mas não posta nem cancela
-          nada. Base intocável e regras em docs/mercado/plano.md.</p>
+        <p class="hint">Só com o keeper jogando. A tela remota não pausa as rotinas: dá para
+          assistir por ela. A rotina de masmorras gasta todas as chaves da bolsa (as de pedra
+          primeiro), sai assim que o boss morre e pausa o mercado enquanto isso. Sair da masmorra
+          pela tela remota com chave sobrando desliga a rotina de masmorras. O mercado olha a cada
+          2 min e só espaça (até 15 min) com o mercado parado. Base intocável (100💎 + 30M) e
+          regras em docs/mercado/plano.md.</p>
       </section>
 
       <section class="card shot">
@@ -90,7 +112,8 @@
           <button type="button" class="button" id="reload">Recarregar jogo</button>
           <button type="button" class="button" id="retry-login" hidden>Tentar login de novo</button>
         </div>
-        <p class="hint">Com a tela remota aberta o robô só observa: não recarrega nem entra sozinho.
+        <p class="hint">Com a tela remota aberta o robô não recarrega nem entra sozinho (as rotinas
+          do dono seguem).
           Na tela remota: botões para rolar sem roda, "Segurar" para arrastar sem manter o botão
           apertado, tela cheia e qualidade rápida para conexão fraca.</p>
       </section>

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.market import ledger as ledger_mod
-from app.market.ledger import Ledger, LotState
+from app.market.ledger import Ledger, Lot, LotState
 
 
 @pytest.fixture
@@ -93,3 +93,81 @@ def test_file_is_private(tmp_path: Path) -> None:
     path = tmp_path / "market.db"
     Ledger.open(path).close()
     assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+# --- ciclo de vida das ordens do robô ------------------------------------------------------------
+
+
+def _stock(book: Ledger) -> list[Lot]:
+    book.import_initial(at=1.0, working_diamonds=85, mid_unit=684_000)
+    return book.lots()
+
+
+def test_partial_sale_splits_the_lot_and_keeps_its_cost(book: Ledger) -> None:
+    fifty = _stock(book)[0]
+    assert (fifty.diamonds, fifty.cost_unit) == (50, 659_999)
+    lot_id = book.record_post(1, "venda", 10, 7_179_990, fifty.id, 0, 86_400_000, False, at=2.0)
+    by_id = {lot.id: lot for lot in book.lots()}
+    assert by_id[fifty.id].diamonds == 40 and by_id[fifty.id].state is LotState.STOCK
+    part = by_id[lot_id]
+    assert (part.diamonds, part.state, part.cost_unit, part.listing_id) == (
+        10, LotState.SELLING, 659_999, 1,
+    )  # fmt: skip
+    assert part.origin == f"parte do lote {fifty.id}"
+    assert [o.listing_id for o in book.open_orders()] == [1]
+
+
+def test_sale_closes_a_cycle_and_the_rebuy_restocks(book: Ledger) -> None:
+    ten = next(lot for lot in _stock(book) if lot.diamonds == 10)
+    book.record_post(7, "venda", 10, 7_180_000, ten.id, 0, 1, False, at=2.0)
+    assert book.record_sold(7, at=3.0) == "venda"
+    lot = next(lot for lot in book.lots() if lot.id == ten.id)
+    assert lot.state is LotState.BUYING and lot.sale_unit == 718_000 and lot.listing_id is None
+    assert book.profit() == {"cycles": 1, "gold": (718_000 - 673_001) * 10}
+    # Recompra no mesmo lote: volta ao estoque com o custo novo.
+    assert book.record_post(8, "compra", 10, 6_500_000, ten.id, 0, 1, False, at=4.0) == ten.id
+    assert book.record_sold(8, at=5.0) == "compra"
+    lot = next(lot for lot in book.lots() if lot.id == ten.id)
+    assert lot.state is LotState.STOCK and lot.cost_unit == 650_000
+    assert book.record_sold(8, at=6.0) is None  # o push repetido não conta duas vezes
+
+
+def test_closed_orders_return_their_lot(book: Ledger) -> None:
+    five = next(lot for lot in _stock(book) if lot.diamonds == 5)
+    book.record_post(11, "venda", 5, 3_500_000, five.id, 0, 1, False, at=2.0)
+    assert book.record_closed(11, at=3.0)
+    assert next(lot for lot in book.lots() if lot.id == five.id).state is LotState.STOCK
+    # Compra com ouro novo cancelada: o lote nunca teve cristal e some.
+    fresh = book.record_post(12, "compra", 15, 9_750_000, None, 0, 1, False, at=4.0)
+    assert any(lot.id == fresh for lot in book.lots())
+    assert book.record_closed(12, at=5.0)
+    assert all(lot.id != fresh for lot in book.lots())
+    assert not book.record_closed(12, at=6.0)
+    assert book.open_orders() == []
+
+
+def test_post_refuses_what_the_book_cannot_back(book: Ledger) -> None:
+    five = next(lot for lot in _stock(book) if lot.diamonds == 5)
+    with pytest.raises(ValueError, match="lote menor"):
+        book.record_post(20, "venda", 10, 1, five.id, 0, 1, False, at=2.0)
+    with pytest.raises(ValueError, match="sem lote em estoque"):
+        book.record_post(21, "venda", 1, 1, 999, 0, 1, False, at=2.0)
+    with pytest.raises(ValueError, match="recompra"):
+        book.record_post(22, "compra", 5, 1, five.id, 0, 1, False, at=2.0)
+
+
+def test_pivots_are_counted_per_side(book: Ledger) -> None:
+    five = next(lot for lot in _stock(book) if lot.diamonds == 5)
+    book.record_post(30, "venda", 5, 3_000_000, five.id, 100_000, 1, True, at=100.0)
+    assert book.pivots_since(50.0) == {"venda": 1}
+    assert book.pivots_since(200.0) == {}
+
+
+def test_dungeon_runs_are_kept_and_summarized(book: Ledger) -> None:
+    book.record_run(10.0, "Ogro Tirano", "ok", 41.0, 3, 2, 1, "Pedra x1")
+    book.record_run(20.0, "Ogro Tirano", "portal", 45.0, 2, 1, 0, "")
+    rows = book.runs()
+    assert [r["outcome"] for r in rows] == ["portal", "ok"]
+    assert book.runs_summary(0.0) == [
+        {"dungeon": "Ogro Tirano", "runs": 2, "stones": 1, "portals": 1}
+    ]

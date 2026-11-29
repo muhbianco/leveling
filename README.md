@@ -142,7 +142,7 @@ keeper também sai e espera o dono.
 
 - **Só fica conectado.** Nenhum script injetado na página, nenhum clique dentro do jogo e nenhum
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
-  Exceção: a rotina de mercado, só na conta do dono (ver "Rotina de mercado").
+  Exceção: as rotinas de mercado e masmorras, só na conta do dono (ver "Rotinas do dono").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -173,39 +173,56 @@ keeper também sai e espera o dono.
   assume" mesmo com alguém olhando a tela (12/11/2026: o modo manual segurou o aviso).
 - **Se a caçada não continuar sozinha** depois que o servidor assume, retome pela tela remota.
 
-## Rotina de mercado (`app/market`, só a conta do dono)
+## Rotinas do dono: mercado e masmorras (`app/market`, `app/routines`)
 
 Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
 
 - **Exceção à regra "só fica conectado":** vale só para os slots de `MARKET_EMAILS`, com a conta
   ativa em `MARKET_GAME_USERS`.
-- **O que muda nesses slots:** o robô navega no Mercado por cliques sintéticos no DOM
-  (`element.click()`, `isTrusted=false`; nada fica injetado).
+- **O que muda nesses slots:** o robô navega no Mercado e nas Caçadas por cliques sintéticos no
+  DOM (`element.click()`, `isTrusted=false`; nada fica injetado).
 - **O que continua igual:** sem disfarce, sem simular presença e sem responder anti-AFK. AFK,
   modal desconhecido ou janela aberta = não mexe.
-- **Lê pelo protocolo, age pela tela:**
-  - os quadros do WebSocket que o cliente já recebe são decodificados com o esquema que a própria
-    página baixa (`/assets/proto-gen-*.js`, envelope `wire_v2` com lote e LZ4);
-  - book inteiro, minhas vendas, venda feita, correio, saldo e pedras/chaves vêm por eles;
-  - o robô nunca monta mensagem de protocolo.
-- **F1 (este código): `MARKET_MODE=shadow`.**
-  - A cada 10 min (2 min depois de uma venda, até 15 min no frio) abre o Mercado, lê, fecha e
-    calcula o plano. A trava (`guard.py`) confere; tudo vai para o livro e para os eventos.
-  - **Não posta nem cancela nada:** a interface da F1 não tem essas ações.
-  - Só roda jogando e sem ninguém na tela remota.
+- **Duas chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
+  `/data/slots/<n>/routines.json` e desligadas até o dono ligar:
+  - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro.
+  - **Masmorras:** gasta todas as chaves da bolsa, as de Pedra de Encantamento primeiro.
+- **As duas não disputam a tela:** um lock único da página; enquanto a rotina de masmorras gasta
+  chave, o mercado fica pausado e volta quando acabam as chaves.
+- **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela
+  remota, com chave sobrando, desliga a chave das masmorras.
+- **Mercado (`MARKET_MODE=live`):**
+  - **Lê pelo protocolo, age pela tela.** Os quadros do WebSocket que o cliente já recebe são
+    decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope
+    `wire_v2` com lote e LZ4). Book, minhas vendas, ordem criada/cancelada, venda feita, correio,
+    saldo e pedras/chaves vêm por eles. O robô nunca monta mensagem de protocolo.
+  - **Cadência (regra 15):** 2 min; sem nada mudando, espaça ×1,5 até 15 min; venda, topo do book
+    mexendo ou ação executada voltam a 2 min.
+  - **Ciclo:** reivindica o correio, abre o Mercado, lê o Câmbio e Minhas vendas, reconcilia o
+    livro e roda o motor. A trava (`guard.py`) confere, e depois cancela/posta até 6 ações.
+  - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
+    cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
+    de novo antes de agir.
+  - `MARKET_MODE=shadow` calcula e registra sem agir; `off` desliga as duas rotinas.
+- **Masmorras:**
+  - Chefe de chave: entra com MAX lutas e sai no "Voltando" (boss morto) ou no Portal Vermelho,
+    e já entra na próxima chave.
+  - Masmorra em grupo: deixa o auto-masmorra encadear e só sai em Portal Vermelho.
+  - Mais de 3 min no chefe (5 min por corrida em grupo) sai sozinho.
+  - Cada corrida vai para o livro (`dungeon_runs`: resultado, tempo, pedras ganhas).
 - **Livro:** `/data/slots/<n>/market.db` (SQLite, 600).
-  - O que guarda: lotes de cristal com custo, fills, decisões e a série de preços.
+  - O que guarda: lotes de cristal com custo, ordens do robô, ciclos com lucro, fills, decisões,
+    série de preços e corridas de masmorra.
   - Na primeira leitura importa o capital de giro, isto é, o saldo menos a base (100💎 + 30M de
     ouro).
-  - Não se recupera por login: precisa de backup antes do `live` (F6).
-- **Painel:** card "Mercado" (`/api/market`), só no slot que tem mercado.
+  - Não se recupera por login e ainda não entra no backup do B2.
 - **Env:**
   - `MARKET_MODE`: `off` por padrão;
   - `MARKET_EMAILS`;
   - `MARKET_GAME_USERS`;
   - `MARKET_FRIENDS`: padrão `acais`, nunca ultrapassado no book;
   - `MARKET_BASE_DIAMONDS` e `MARKET_BASE_GOLD`;
-  - `MARKET_INTERVAL_S`.
+  - `MARKET_MIN_INTERVAL_S` (120) e `MARKET_MAX_INTERVAL_S` (900).
 - **Laboratório:** ferramentas em `docs/mercado/lab/ferramentas/`.
   - O container descartável da imagem entra com a conta do dono num perfil novo.
   - A conta não pode estar aberta em outro lugar.

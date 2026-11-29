@@ -113,6 +113,13 @@ class PowerIn(BaseModel):
     on: bool
 
 
+class RoutinesIn(BaseModel):
+    """Chaves das rotinas do slot; o que não vier fica como está."""
+
+    market: bool | None = None
+    dungeons: bool | None = None
+
+
 class RetakeIn(BaseModel):
     """'Keeper assume': pelo painel (sem token) ou pelo link do WhatsApp (com o token)."""
 
@@ -406,6 +413,17 @@ def build_router(settings: Settings) -> APIRouter:
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
+        payload = runtime.market.status()
+        payload.update(await asyncio.to_thread(runtime.market.ledger_report))
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/routines")
+    async def routines(body: RoutinesIn, svc: Svc, sess: WriteSession) -> JSONResponse:
+        """Liga/desliga a rotina de mercado e a de masmorras do slot da sessão."""
+        runtime = _runtime(svc, sess)
+        if runtime.market is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
+        await runtime.market.set_flags(body.market, body.dungeons)
         payload = runtime.market.status()
         payload.update(await asyncio.to_thread(runtime.market.ledger_report))
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})

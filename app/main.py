@@ -25,6 +25,9 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.market.runner import MarketRunner
 from app.oidc import OidcClient
+from app.routines.dungeons import DungeonRunner
+from app.routines.flags import FlagStore
+from app.routines.manager import Routines
 from app.slots import (
     AccountStore,
     RuntimeFactory,
@@ -98,11 +101,16 @@ def runtime_factory(
         runtime = SlotRuntime(record, store, supervisor, driver, vnc_port, display, task)
         if feed is not None:
             ledger = await asyncio.to_thread(Ledger.open, slot_dir / "market.db")
-            runner = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger)
-            runtime.market = runner
-            runtime.market_task = asyncio.create_task(runner.run(), name=f"market-{record.id}")
-            runtime.market_task.add_done_callback(_log_market_end)
-            logger.info("slot %s market %s", record.id, cfg.market_mode)
+            flags = FlagStore(slot_dir / "routines.json")
+            await asyncio.to_thread(flags.load)
+            ui_lock = asyncio.Lock()
+            dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock)
+            market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger, flags,
+                                  ui_lock, paused_by=dungeons.pause_reason)  # fmt: skip
+            routines = Routines(flags, market, dungeons, store)
+            routines.start(record.id, _log_market_end)
+            runtime.market = routines
+            logger.info("slot %s routines %s (flags %s)", record.id, cfg.market_mode, flags.flags)
         return runtime
 
     return build

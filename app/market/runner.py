@@ -1,12 +1,17 @@
-"""Laço do mercado de um slot. F1 = modo sombra: lê (protocolo + navegação na tela), alimenta o
-livro, calcula o plano, passa na trava e registra o que faria. Não posta nem cancela nada.
+"""Laço do mercado de um slot: lê (protocolo + navegação na tela), alimenta o livro, calcula o
+plano, passa na trava e, com MARKET_MODE=live, executa (cancela, posta, reivindica o correio).
+Com `shadow` só registra o que faria.
 
 Só roda com tudo isto ao mesmo tempo (o resto do tempo fica parado e diz por quê no painel):
 - MARKET_MODE diferente de `off` e o e-mail do slot em MARKET_EMAILS (decidido na montagem);
-- a conta ativa em MARKET_GAME_USERS (relida a cada ciclo: trocar de conta para o mercado);
-- o supervisor jogando (o dono no PC = keeper desligado = mercado parado);
-- ninguém na tela remota (tela remota = modo manual, como no supervisor);
+- a chave "rotina de mercado" ligada no painel (routines.json);
+- a rotina de masmorras sem gastar chave agora (ela pausa o mercado: as duas usam a mesma tela);
+- o caçador do jogo em MARKET_GAME_USERS e o supervisor jogando;
 - sem AFK, modal desconhecido ou janela aberta no jogo (G10).
+A tela remota aberta não pausa: o dono assiste por ela (pedido de 29/11).
+
+Cadência (regra 15): 2 min; sem nada mudando (sem venda, book parado, nada executado) espaça até
+15 min; qualquer movimento volta a 2 min.
 """
 
 from __future__ import annotations
@@ -23,30 +28,31 @@ from typing import Any, Protocol
 from playwright.async_api import Error as PlaywrightError
 
 from app.config import Settings
-from app.market import engine, guard
+from app.market import engine, guard, model
 from app.market.feed import MarketFeed
-from app.market.ledger import Ledger
-from app.market.model import Side, Sold
+from app.market.ledger import Ledger, Order, OrderStatus
+from app.market.model import ListingCanceled, ListingCreated, Side, Sold
 from app.market.ui import TAB_EXCHANGE, TAB_MINE, MarketUI, Page
 from app.policy import Phase
+from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso
 
 logger = logging.getLogger(__name__)
 
 GATE_CHECK_S = 30.0
 DATA_WAIT_S = 15.0
+CONFIRM_WAIT_S = 12.0
 SCHEMA_GRACE_S = 60.0
 SELL_WINDOW_S = 7 * 86_400.0
 TREND_WINDOW_S = 3 * 86_400.0
+DAY_S = 86_400.0
+GROWTH = 1.5
 
 
 class Slot(Protocol):
     """O que o mercado lê do supervisor do slot."""
 
     phase: Phase
-
-    @property
-    def viewers(self) -> int: ...
 
 
 class Browser(Page, Protocol):
@@ -60,13 +66,14 @@ class RunnerState:
     since: str = field(default_factory=utcnow_iso)
     last_read_at: str | None = None
     next_read_at: float = 0.0
+    interval_s: float = 0.0
     last_plan: list[dict[str, Any]] = field(default_factory=list)
     last_refused: list[dict[str, Any]] = field(default_factory=list)
     last_notes: list[str] = field(default_factory=list)
+    last_done: list[str] = field(default_factory=list)
     best_ask: int | None = None
     best_bid: int | None = None
     trend_per_day: float | None = None
-    error: str = ""
 
 
 class MarketRunner:
@@ -79,6 +86,9 @@ class MarketRunner:
         store: StateStore,
         feed: MarketFeed,
         ledger: Ledger,
+        flags: FlagStore,
+        ui_lock: asyncio.Lock,
+        paused_by: Callable[[], str | None] = lambda: None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -89,15 +99,29 @@ class MarketRunner:
         self._store = store
         self.feed = feed
         self.ledger = ledger
+        self._flags = flags
+        self._ui_lock = ui_lock
+        self._paused_by = paused_by
         self._clock = clock
         self._sleep = sleep
         self._ui = MarketUI(browser)
-        self.state = RunnerState()
+        self.state = RunnerState(interval_s=settings.market_min_interval_s)
         self._playing_since: float | None = None
         self._fetched_bundle = False
-        self._interval = settings.market_interval_s
         self._last_signature = ""
         self._last_event = ""
+        self._activity = False
+        self._last_top: tuple[int | None, int | None] = (None, None)
+        self._created: list[model.Listing] = []
+        self._canceled: set[int] = set()
+        # Cartas que ficam no correio de propósito (a Recompensa Diária, regra 17).
+        self._mail_skip = 0
+        self.data_wait_s = DATA_WAIT_S
+        self.confirm_wait_s = CONFIRM_WAIT_S
+
+    @property
+    def live(self) -> bool:
+        return self._settings.market_mode == "live"
 
     # --- laço ------------------------------------------------------------------------------------
 
@@ -136,29 +160,60 @@ class MarketRunner:
             return GATE_CHECK_S
         if now < self.state.next_read_at:
             return min(GATE_CHECK_S, self.state.next_read_at - now)
-        try:
-            read = await self._read()
-        except (PlaywrightError, TimeoutError) as exc:
-            # Recarga ou navegador fechado no meio: o próximo ciclo tenta de novo.
-            await self._set("erro", f"leitura interrompida ({type(exc).__name__})")
-            self.state.next_read_at = now + GATE_CHECK_S * 2
-            return GATE_CHECK_S
-        if not read:
-            self.state.next_read_at = now + GATE_CHECK_S * 2
-            return GATE_CHECK_S
-        await self._decide(self._clock())
-        self.state.next_read_at = now + self._interval
-        self._interval = min(self._interval * 1.5, self._settings.market_max_interval_s)
+        async with self._ui_lock:
+            # A masmorra pode ter entrado enquanto este ciclo esperava a tela: confere de novo.
+            reason = self._gate()
+            if reason is not None:
+                await self._set("parado", reason)
+                return GATE_CHECK_S
+            try:
+                await self._cycle(now)
+            except (PlaywrightError, TimeoutError) as exc:
+                # Recarga ou navegador fechado no meio: o próximo ciclo tenta de novo.
+                await self._set("erro", f"ciclo interrompido ({type(exc).__name__})")
+                self.state.next_read_at = now + GATE_CHECK_S * 2
+                return GATE_CHECK_S
         return GATE_CHECK_S
+
+    async def _cycle(self, now: float) -> None:
+        self._activity = False
+        unclaimed = self.feed.view.mail_unclaimed or 0
+        self._mail_skip = min(self._mail_skip, unclaimed)
+        if self.live and unclaimed > self._mail_skip:
+            claimed = await self._ui.claim_mail()
+            if claimed.ok and claimed.detail not in ("", "0"):
+                self._activity = True
+            await self._wait(lambda: (self.feed.view.mail_unclaimed or 0) < unclaimed, 3.0)
+            self._mail_skip = self.feed.view.mail_unclaimed or 0
+        if not await self._read():
+            self.state.next_read_at = now + GATE_CHECK_S * 2
+            return
+        await self._reconcile()
+        await self._decide(self._clock())
+        # Regra 15: movimento volta a 2 min; mercado parado espaça até 15 min.
+        s = self.state
+        if self._activity:
+            s.interval_s = self._settings.market_min_interval_s
+        else:
+            s.interval_s = min(s.interval_s * GROWTH, self._settings.market_max_interval_s)
+        s.next_read_at = now + s.interval_s
 
     def _gate(self) -> str | None:
         if self._settings.market_mode == "off":
-            return "mercado desligado (MARKET_MODE=off)"
+            return "mercado desligado no servidor (MARKET_MODE=off)"
+        if not self._flags.flags.market:
+            return "rotina de mercado desligada no painel"
+        paused = self._paused_by()
+        if paused:
+            return paused
         if self._slot.phase is not Phase.JOGANDO:
             return f"keeper não está jogando ({self._slot.phase.value})"
-        if self._slot.viewers > 0:
-            return "tela remota aberta: o mercado só olha"
         return None
+
+    def wake(self) -> None:
+        """Chave ligada agora: lê no próximo tique, em 2 min de ritmo."""
+        self.state.next_read_at = 0.0
+        self.state.interval_s = self._settings.market_min_interval_s
 
     async def _load_schema(self, now: float) -> None:
         """O bundle chega sozinho com a página; se não chegou depois de um minuto, busca uma vez."""
@@ -186,7 +241,7 @@ class MarketRunner:
             else:
                 await self._set("erro", f"tela: {step.why}")
             return False
-        await self._set("lendo", "abrindo o mercado")
+        await self._set("lendo", "lendo o mercado")
         started = self._clock()
         try:
             for step_call in (self._ui.open_market, lambda: self._ui.show_tab(TAB_EXCHANGE)):
@@ -206,15 +261,36 @@ class MarketRunner:
         self.state.last_read_at = utcnow_iso()
         return True
 
-    async def _wait(self, ready: Callable[[], bool]) -> bool:
-        deadline = self._clock() + DATA_WAIT_S
-        while self._clock() < deadline:
+    async def _wait(self, ready: Callable[[], bool], seconds: float | None = None) -> bool:
+        # Prazo no relógio monotônico do laço: o relógio de parede (injetável) mede o mercado,
+        # não a espera pela resposta do jogo.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (self.data_wait_s if seconds is None else seconds)
+        while loop.time() < deadline:
+            await self._consume_events()
             if ready():
                 return True
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.1)
+        await self._consume_events()
         return ready()
 
-    # --- decisão ---------------------------------------------------------------------------------
+    async def _reconcile(self) -> None:
+        """O livro contra "Minhas vendas": ordem do robô que sumiu sem o push vira vendida ou
+        fechada pelo status que o jogo mostra."""
+        mine = {x.id: x for x in self.feed.view.mine}
+        at = self._clock()
+        for order in await asyncio.to_thread(self.ledger.open_orders):
+            seen = mine.get(order.listing_id)
+            if seen is None or seen.active:
+                continue
+            if seen.status == "MARKET_STATUS_SOLD":
+                await self._sold(order.listing_id, at)
+            else:
+                await asyncio.to_thread(self.ledger.record_closed, order.listing_id, at)
+                await self._event(f"Mercado: ordem {order.listing_id} {_status(seen.status)}")
+                self._activity = True
+
+    # --- decisão e execução ----------------------------------------------------------------------
 
     async def _decide(self, now: float) -> None:
         view = self.feed.view
@@ -222,7 +298,8 @@ class MarketRunner:
         if wallet is None:
             return
         base = engine.Base(self._settings.market_base_diamonds, self._settings.market_base_gold)
-        market = [o for o in view.book if o.active and not o.mine]
+        robot_ids = {o.listing_id for o in await asyncio.to_thread(self.ledger.open_orders)}
+        market = [o for o in view.book if o.active and not o.mine and o.id not in robot_ids]
         if not self.ledger.imported:
             reference = engine.mid(market)
             if reference is None:
@@ -237,8 +314,10 @@ class MarketRunner:
                 f"(base {base.diamonds}💎 + {base.gold:,} de ouro)".replace(",", ".")
             )
         lots = await asyncio.to_thread(self.ledger.lots)
+        orders = await asyncio.to_thread(self.ledger.open_orders)
         points = await asyncio.to_thread(self.ledger.prices, now - TREND_WINDOW_S)
         sells = await asyncio.to_thread(self.ledger.sell_units, now - SELL_WINDOW_S)
+        pivots = await asyncio.to_thread(self.ledger.pivots_since, now - DAY_S)
         config = view.config
         snap = engine.Snapshot(
             now=now,
@@ -246,11 +325,12 @@ class MarketRunner:
             base=base,
             book=view.book,
             lots=tuple(lots),
-            robot_orders=(),
+            robot_orders=tuple(_robot(o) for o in orders),
             deposit=(config.diamond_deposit if config and config.diamond_deposit else 1),
             listing_headroom=max(0, view.listing_limit - view.listing_active),
             fresh_ceiling=int(statistics.mean(sells)) - 1 if sells else None,
             trend=engine.trend(points, now),
+            pivots_today=pivots,
             friends=self._settings.market_friend_set,
         )
         proposed = engine.plan(snap)
@@ -263,56 +343,145 @@ class MarketRunner:
                 await asyncio.to_thread(self.ledger.set_flag_since, lot.id, None, now)
         best_ask = engine.best(market, Side.ASK)
         best_bid = engine.best(market, Side.BID)
-        await asyncio.to_thread(
-            self.ledger.record_prices,
-            now,
-            None if best_ask is None else round(best_ask),
-            None if best_bid is None else round(best_bid),
-        )
+        top = (None if best_ask is None else round(best_ask),
+               None if best_bid is None else round(best_bid))  # fmt: skip
+        if top != self._last_top:
+            self._activity = True
+            self._last_top = top
+        await asyncio.to_thread(self.ledger.record_prices, now, top[0], top[1])
         plan_rows = [a.to_dict() for a in allowed]
         refused_rows = [r.to_dict() for r in refused]
         await asyncio.to_thread(
-            self.ledger.record_decision,
-            now,
-            self._settings.market_mode,
-            "motor",
-            plan_rows,
-            refused_rows,
-            list(proposed.notes),
-        )
+            self.ledger.record_decision, now, self._settings.market_mode, "motor", plan_rows,
+            refused_rows, list(proposed.notes),
+        )  # fmt: skip
         s = self.state
         s.last_plan, s.last_refused, s.last_notes = plan_rows, refused_rows, list(proposed.notes)
-        s.best_ask = None if best_ask is None else round(best_ask)
-        s.best_bid = None if best_bid is None else round(best_bid)
+        s.best_ask, s.best_bid = top
         s.trend_per_day = snap.trend.per_day
-        await self._set("sombra", "calculando sem agir (F1)")
-        signature = "|".join(
-            f"{a.kind.value}:{a.side.value}:{a.diamonds}@{a.unit}" for a in allowed
-        )
-        if signature != self._last_signature:
-            self._last_signature = signature
-            await self._event(_summary(allowed, refused))
+        if not self.live:
+            await self._set("sombra", "calculando sem agir (MARKET_MODE=shadow)")
+            signature = "|".join(f"{a.kind.value}:{a.side.value}:{a.diamonds}@{a.unit}"
+                                 for a in allowed)  # fmt: skip
+            if signature != self._last_signature:
+                self._last_signature = signature
+                await self._event(_summary(allowed, refused))
+            return
+        if not allowed:
+            await self._set("ativo", "ordens no lugar")
+            return
+        self._activity = True
+        await self._execute(allowed, {o.listing_id: o for o in orders})
+
+    async def _execute(self, actions: list[engine.Action], orders: dict[int, Order]) -> None:
+        await self._set("ativo", "executando o plano")
+        done: list[str] = []
+        opened = await self._ui.open_market()
+        if not opened.ok:
+            await self._set("erro", f"tela: {opened.why}")
+            return
+        try:
+            for action in actions:
+                ok = await (self._cancel(action, orders) if action.kind is engine.Kind.CANCEL
+                            else self._post(action))  # fmt: skip
+                if not ok:
+                    break  # resultado incerto: o próximo ciclo lê e reconcilia antes de agir
+                done.append(_describe(action))
+        finally:
+            with contextlib.suppress(PlaywrightError, TimeoutError):
+                await self._ui.close_market()
+        self.state.last_done = done
+        if done:
+            await self._event("Mercado: " + "; ".join(done))
+        await self._set("ativo", f"{len(done)} de {len(actions)} ações feitas")
+
+    async def _post(self, action: engine.Action) -> bool:
+        selling = action.side is Side.ASK
+        self._created.clear()
+        step = await self._ui.post_exchange(selling, action.diamonds, action.gold)
+        if not step.ok:
+            await self._event(
+                f"Mercado: não postei ({step.why} {step.detail}): {_describe(action)}"
+            )
+            return False
+        created = await self._wait_created(selling, action.diamonds, action.gold)
+        if created is None:
+            await self._event(f"Mercado: postei e o jogo não confirmou: {_describe(action)}")
+            return False
+        try:
+            await asyncio.to_thread(
+                self.ledger.record_post, created.id, action.side.value, action.diamonds,
+                action.gold, action.lot_id, created.created_ms, created.expires_ms, action.pivot,
+                self._clock(),
+            )  # fmt: skip
+        except ValueError as exc:
+            # A ordem está no jogo mas o livro recusou: para tudo e avisa (não fica ordem órfã
+            # sendo tratada como do dono sem ninguém saber).
+            logger.error("market ledger refused post %s: %s", created.id, exc)
+            await self._event(f"Mercado: ordem {created.id} postada fora do livro ({exc})")
+            await self._flags.set(market=False)
+            return False
+        return True
+
+    async def _cancel(self, action: engine.Action, orders: dict[int, Order]) -> bool:
+        order = orders.get(action.listing_id or -1)
+        if order is None:
+            return False
+        selling = order.side == Side.ASK.value
+        self._canceled.discard(order.listing_id)
+        step = await self._ui.cancel_exchange(selling, order.diamonds, order.gold)
+        if not step.ok:
+            await self._event(f"Mercado: não cancelei a ordem {order.listing_id} ({step.why})")
+            return False
+        if not await self._wait(lambda: order.listing_id in self._canceled, self.confirm_wait_s):
+            await self._event(
+                f"Mercado: cancelei e o jogo não confirmou a ordem {order.listing_id}"
+            )
+            return False
+        await asyncio.to_thread(self.ledger.record_closed, order.listing_id, self._clock())
+        return True
+
+    async def _wait_created(self, selling: bool, diamonds: int, gold: int) -> model.Listing | None:
+        def match() -> model.Listing | None:
+            for listing in self._created:
+                order = model.exchange_order(
+                    {"kind": listing.kind, "currency": listing.currency,
+                     "quantity": listing.quantity, "total": listing.total}
+                )  # fmt: skip
+                if order is None or (order.side is Side.ASK) != selling:
+                    continue
+                if order.diamonds == diamonds and order.gold == gold:
+                    return listing
+            return None
+
+        await self._wait(lambda: match() is not None, self.confirm_wait_s)
+        return match()
 
     async def _consume_events(self) -> None:
         for at, event in self.feed.drain_events():
             if isinstance(event, Sold):
-                await asyncio.to_thread(
-                    self.ledger.record_fill,
-                    event.listing_id,
-                    event.kind,
-                    event.def_id,
-                    event.quantity,
-                    event.currency,
-                    event.total,
-                    event.fee,
-                    event.net,
-                    at,
-                )
-                # Venda: o mercado está vivo, volta a olhar logo (regra 15).
-                self._interval = self._settings.market_min_interval_s
-                self.state.next_read_at = min(
-                    self.state.next_read_at, at + self._settings.market_min_interval_s
-                )
+                await self._sold(event.listing_id, at, event)
+            elif isinstance(event, ListingCreated):
+                self._created.append(event.order)
+            elif isinstance(event, ListingCanceled):
+                self._canceled.add(event.listing_id)
+
+    async def _sold(self, listing_id: int, at: float, event: Sold | None = None) -> None:
+        if event is not None:
+            await asyncio.to_thread(
+                self.ledger.record_fill, event.listing_id, event.kind, event.def_id,
+                event.quantity, event.currency, event.total, event.fee, event.net, at,
+            )  # fmt: skip
+        side = await asyncio.to_thread(self.ledger.record_sold, listing_id, at)
+        # Venda: o mercado está vivo, volta a olhar logo (regra 15).
+        self._activity = True
+        self.state.interval_s = self._settings.market_min_interval_s
+        self.state.next_read_at = min(
+            self.state.next_read_at, at + self._settings.market_min_interval_s
+        )
+        if side is not None:
+            verb = "vendeu" if side == Side.ASK.value else "comprou"
+            await self._event(f"Mercado: ordem {listing_id} do robô {verb}")
 
     # --- estado ----------------------------------------------------------------------------------
 
@@ -327,8 +496,13 @@ class MarketRunner:
             "lots": [
                 {"id": lot.id, "diamonds": lot.diamonds, "state": lot.state.value,
                  "cost_unit": lot.cost_unit, "sale_unit": lot.sale_unit, "origin": lot.origin,
-                 "stuck_since": lot.flag_since}
+                 "stuck_since": lot.flag_since, "listing_id": lot.listing_id}
                 for lot in lots
+            ],
+            "orders": [
+                {"listing_id": o.listing_id, "side": o.side, "diamonds": o.diamonds,
+                 "unit": o.gold // o.diamonds, "expires_ms": o.expires_ms}
+                for o in self.ledger.open_orders()
             ],
             "profit": self.ledger.profit(),
             "decisions": self.ledger.decisions(10),
@@ -357,7 +531,10 @@ class MarketRunner:
             "reason": s.reason,
             "since": s.since,
             "last_read_at": s.last_read_at,
+            "next_read_in": max(0, round(s.next_read_at - self._clock())),
+            "interval_s": round(s.interval_s),
             "schema": None if self.feed.schema is None else self.feed.schema.version,
+            "hunter": view.hunter,
             "wallet": None
             if wallet is None
             else {"gold": wallet.gold, "diamonds": wallet.diamonds},
@@ -371,6 +548,7 @@ class MarketRunner:
             "plan": s.last_plan,
             "refused": s.last_refused,
             "notes": s.last_notes,
+            "done": s.last_done,
             "materials": {k: v for k, v in view.materials.items() if k in _SHOWN_MATERIALS},
             "feed": {
                 "frames": self.feed.stats.frames,
@@ -381,19 +559,40 @@ class MarketRunner:
         }
 
 
-_SHOWN_MATERIALS = frozenset(
-    {"pedra-encantamento", "chave-ogro-tirano", "chave-matriarca-tumular",
-     "chave-minotauro-do-labirinto", "chave-colosso-glacial"}
-)  # fmt: skip
+_SHOWN_MATERIALS = frozenset({model.STONE, *model.STONE_KEYS})
+
+
+def _robot(order: Order) -> engine.RobotOrder:
+    return engine.RobotOrder(
+        listing_id=order.listing_id,
+        side=Side(order.side),
+        diamonds=order.diamonds,
+        gold=order.gold,
+        lot_id=order.lot_id,
+        expires_ms=order.expires_ms,
+    )
+
+
+def _status(raw: str) -> str:
+    return {"MARKET_STATUS_EXPIRED": "venceu", "MARKET_STATUS_CANCELED": "foi cancelada"}.get(
+        raw, f"fechou ({raw})"
+    )
+
+
+def _describe(a: engine.Action) -> str:
+    if a.kind is engine.Kind.CANCEL:
+        return f"cancelar {a.diamonds}💎 a {a.unit:,}".replace(",", ".")
+    verb = "vender" if a.side is Side.ASK else "comprar"
+    return f"{verb} {a.diamonds}💎 a {a.unit:,}".replace(",", ".")
 
 
 def _summary(allowed: list[engine.Action], refused: list[guard.Refusal]) -> str:
     if not allowed:
         tail = f" ({len(refused)} recusadas pela trava)" if refused else ""
         return f"Sombra: nada a fazer{tail}"
-    parts = []
-    for a in allowed[:6]:
-        verb = "vender" if a.side is Side.ASK else "comprar"
-        parts.append(f"{verb} {a.diamonds}💎 a {a.unit:,}".replace(",", "."))
+    parts = [_describe(a) for a in allowed[:6]]
     tail = f"; {len(refused)} recusadas pela trava" if refused else ""
     return "Sombra: faria " + ", ".join(parts) + tail
+
+
+__all__ = ["MarketRunner", "OrderStatus"]

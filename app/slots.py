@@ -397,10 +397,12 @@ def credentials_provider(
 
 
 class MarketRuntime(Protocol):
-    """A rotina de mercado do slot (app.market.runner.MarketRunner), quando o slot tem mercado."""
+    """As rotinas do slot (app.routines.manager.Routines), quando o slot tem rotinas."""
 
     def status(self) -> dict[str, Any]: ...
     def ledger_report(self) -> dict[str, Any]: ...
+    async def set_flags(self, market: bool | None, dungeons: bool | None) -> None: ...
+    async def stop(self) -> None: ...
     def close(self) -> None: ...
 
 
@@ -415,7 +417,6 @@ class SlotRuntime:
     task: asyncio.Task[None] | None = None
     last_screenshot: float = 0.0
     market: MarketRuntime | None = None
-    market_task: asyncio.Task[None] | None = None
 
     def healthy(self) -> bool:
         # O mercado não entra: ele parar não deve derrubar o keeper (o trabalho principal é ficar
@@ -425,10 +426,8 @@ class SlotRuntime:
         return task_ok and display_ok
 
     async def stop(self) -> None:
-        if self.market_task is not None:
-            self.market_task.cancel()
-            await asyncio.gather(self.market_task, return_exceptions=True)
         if self.market is not None:
+            await self.market.stop()
             await asyncio.to_thread(self.market.close)
         if self.task is not None:
             self.task.cancel()

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import itertools
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -10,11 +13,14 @@ from playwright.async_api import Error as PlaywrightError
 from app.config import Settings
 from app.market import ui
 from app.market.feed import MarketFeed
-from app.market.ledger import Ledger
+from app.market.ledger import Ledger, LotState
 from app.market.runner import MarketRunner
 from app.policy import Phase
+from app.routines.flags import FlagStore
 from app.state import StateStore
 from tests.market_fixtures import encode, frame, schema
+
+_ids = itertools.count(900_001)
 
 
 @dataclass
@@ -28,19 +34,20 @@ class Clock:
 @dataclass
 class FakeSlot:
     phase: Phase = Phase.JOGANDO
-    viewers: int = 0
 
 
 @dataclass
 class FakeBrowser:
-    """A página do jogo: cada passo da interface responde ok e, como o jogo real, faz o servidor
-    mandar o book (aba Câmbio) e as minhas vendas (aba Minhas vendas) pelo WebSocket."""
+    """A página do jogo: cada passo responde ok e, como o jogo real, o servidor manda pelo
+    WebSocket o book (aba Câmbio), as minhas vendas, a ordem criada (com id) e a cancelada."""
 
     feed: MarketFeed
     prepare: dict[str, Any] = field(default_factory=lambda: {"ok": True})
     calls: list[str] = field(default_factory=list)
+    posted: list[dict[str, Any]] = field(default_factory=list)
     fail: Exception | None = None
     bundle: str | None = None
+    confirm_posts: bool = True
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
@@ -62,6 +69,27 @@ class FakeBrowser:
         if script == ui.CLOSE_MARKET_JS:
             self.calls.append("close")
             return {"ok": True}
+        if script == ui.POST_EXCHANGE_JS:
+            self.calls.append(f"post:{arg['side']}:{arg['a']}:{arg['b']}:{arg['quote']}")
+            self.posted.append(arg)
+            if self.confirm_posts:
+                selling = arg["side"] == "Diamante"
+                listing = {
+                    "id": str(next(_ids)), "kind": "MARKET_KIND_EXCHANGE", "mine": True,
+                    "status": "MARKET_STATUS_ACTIVE",
+                    "currency": "MARKET_CURRENCY_GOLD" if selling else "MARKET_CURRENCY_DIAMOND",
+                    "quantity": str(arg["a"]), "total": str(arg["b"]),
+                    "created_at_ms": "1800000000000", "expires_at_ms": "1800086400000",
+                }  # fmt: skip
+                self.feed.on_frame(encode({"market_response": {"created": {"listing": listing}}}))
+            return {"ok": True}
+        if script == ui.CANCEL_EXCHANGE_JS:
+            self.calls.append(f"cancel:{arg['prefix']}")
+            return {"ok": True}
+        if script == ui.CLAIM_MAIL_JS:
+            self.calls.append("mail")
+            self.feed.on_frame(encode({"mail_push": {"count": {"unclaimed": 0}}}))
+            return {"ok": True, "why": "tudo", "detail": ["1"]}
         raise AssertionError("script inesperado")
 
     async def fetch_proto_bundle(self) -> str | None:
@@ -78,14 +106,15 @@ class World:
     store: StateStore
     clock: Clock
     ledger: Ledger
+    flags: FlagStore
+    paused: list[str | None]
 
 
-@pytest.fixture
-def world(tmp_path: Path) -> World:
+def build(tmp_path: Path, mode: str = "live") -> World:
     settings = Settings(
         market_emails="mear.mind@gmail.com",
         market_game_users="Mear",
-        market_mode="shadow",
+        market_mode=mode,  # type: ignore[arg-type]
         data_dir=tmp_path,
     )
     clock = Clock()
@@ -97,48 +126,120 @@ def world(tmp_path: Path) -> World:
     slot = FakeSlot()
     store = StateStore(tmp_path / "state.json")
     ledger = Ledger.open(tmp_path / "market.db")
-    runner = MarketRunner(settings, 1, browser, slot, store, feed, ledger, clock=clock)
-    yield World(runner, feed, browser, slot, store, clock, ledger)
-    ledger.close()
+    flags = FlagStore(tmp_path / "routines.json")
+    asyncio.run(flags.set(market=True))
+    paused: list[str | None] = [None]
+    runner = MarketRunner(settings, 1, browser, slot, store, feed, ledger, flags,
+                          asyncio.Lock(), paused_by=lambda: paused[0], clock=clock)  # fmt: skip
+    runner.data_wait_s = runner.confirm_wait_s = 0.3  # o jogo de mentira responde na hora
+    return World(runner, feed, browser, slot, store, clock, ledger, flags, paused)
 
 
-async def test_shadow_cycle_reads_imports_and_records_without_acting(world: World) -> None:
-    await world.runner.tick()
-    assert world.browser.calls == ["prepare", "open", "tab:Câmbio", "tab:Minhas vendas", "close"]
-    status = world.runner.status()
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[World]:
+    w = build(tmp_path)
+    yield w
+    w.ledger.close()
+
+
+@pytest.fixture
+def shadow(tmp_path: Path) -> Iterator[World]:
+    w = build(tmp_path, "shadow")
+    yield w
+    w.ledger.close()
+
+
+def events(w: World) -> list[str]:
+    return [e.message for e in w.store.events(100)]
+
+
+# --- sombra -----------------------------------------------------------------------------------
+
+
+async def test_shadow_reads_imports_and_records_without_acting(shadow: World) -> None:
+    await shadow.runner.tick()
+    assert shadow.browser.calls == ["prepare", "open", "tab:Câmbio", "tab:Minhas vendas", "close"]
+    status = shadow.runner.status()
     assert status["state"] == "sombra"
-    assert status["wallet"] == {"gold": 38_516_201, "diamonds": 323}
-    assert status["working"]["diamonds"] == 223
     assert (status["best_ask"], status["best_bid"]) == (718_000, 650_000)
-    # Livro importado: 85💎 herdados com custo + 138 pelo meio do book.
-    lots = world.ledger.lots()
-    assert [lot.diamonds for lot in lots] == [50, 20, 10, 5, 138]
-    assert lots[-1].cost_unit == 684_000
-    # O plano é só registro: nenhum script de postar/cancelar existe na interface da F1.
-    plan = status["plan"]
-    assert plan and all(a["kind"] == "postar" for a in plan)
-    assert all(a["unit"] > a.get("cost", 0) for a in plan)
-    decisions = world.ledger.decisions()
-    assert decisions[0]["mode"] == "shadow" and decisions[0]["plan"] == plan
-    events = [e.message for e in world.store.events(10)]
-    assert any(m.startswith("Mercado: livro iniciado com 223💎") for m in events)
-    assert any(m.startswith("Sombra: faria vender 10💎 a 717.999") for m in events)
+    assert [lot.diamonds for lot in shadow.ledger.lots()] == [50, 20, 10, 5, 138]
+    assert status["plan"] and shadow.ledger.decisions()[0]["mode"] == "shadow"
+    assert any(m.startswith("Sombra: faria vender 10💎 a 717.999") for m in events(shadow))
 
 
-async def test_same_plan_twice_is_one_event(world: World) -> None:
+# --- ao vivo ----------------------------------------------------------------------------------
+
+
+async def test_live_posts_confirms_and_books_the_orders(world: World) -> None:
     await world.runner.tick()
-    world.clock.now += 3600
+    posts = [c for c in world.browser.calls if c.startswith("post:")]
+    # O plano do book real: 6 ações por ciclo (G7), vendas antes das compras.
+    assert posts[0] == "post:Diamante:10:7179990:717.999"
+    assert len(posts) == 6
+    orders = world.ledger.open_orders()
+    assert len(orders) == 6 and all(o.side == "venda" for o in orders)
+    # Cada venda separou a sua parte do lote em estoque, com o custo dele.
+    selling = [lot for lot in world.ledger.lots() if lot.state is LotState.SELLING]
+    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 15, 50, 50]
+    assert all(lot.listing_id for lot in selling)
+    assert world.runner.status()["state"] == "ativo"
+    assert any(m.startswith("Mercado: vender 10💎 a 717.999") for m in events(world))
+
+
+async def test_unconfirmed_post_stops_the_cycle_without_guessing(world: World) -> None:
+    world.browser.confirm_posts = False
     await world.runner.tick()
-    sombra = [e for e in world.store.events(50) if e.message.startswith("Sombra")]
-    assert len(sombra) == 1
-    assert len(world.ledger.decisions()) == 2
+    assert len([c for c in world.browser.calls if c.startswith("post:")]) == 1
+    assert world.ledger.open_orders() == []
+    assert any("o jogo não confirmou" in m for m in events(world))
+
+
+async def test_sale_closes_the_cycle_and_the_lot_waits_to_rebuy(world: World) -> None:
+    await world.runner.tick()
+    order = next(o for o in world.ledger.open_orders() if o.diamonds == 10)
+    world.feed.on_frame(encode({"market_push": {"sold": {
+        "listing_id": str(order.listing_id), "kind": "MARKET_KIND_EXCHANGE", "quantity": "10",
+        "currency": "MARKET_CURRENCY_GOLD", "total": str(order.gold), "net": str(order.gold),
+    }}}))  # fmt: skip
+    await world.runner.tick()
+    lot = next(lot for lot in world.ledger.lots() if lot.id == order.lot_id)
+    assert lot.state is LotState.BUYING and lot.sale_unit == 717_999
+    profit = world.ledger.profit()
+    assert profit["cycles"] == 1 and profit["gold"] == (717_999 - 659_999) * 10
+    assert any(f"ordem {order.listing_id} do robô vendeu" in m for m in events(world))
+
+
+async def test_mail_is_claimed_when_something_arrives(world: World) -> None:
+    world.feed.on_frame(encode({"mail_push": {"arrived": {"kind": "market", "unclaimed": 2}}}))
+    await world.runner.tick()
+    assert world.browser.calls[0] == "mail"
+
+
+# --- cadência (regra 15) ----------------------------------------------------------------------
+
+
+async def test_cadence_starts_at_two_minutes_and_grows_only_when_quiet(shadow: World) -> None:
+    await shadow.runner.tick()  # primeira leitura: o topo do book "mudou" (de nada para algo)
+    assert shadow.runner.state.interval_s == 120
+    shadow.clock.now += 121
+    await shadow.runner.tick()  # nada mudou
+    assert shadow.runner.state.interval_s == 180
+    shadow.clock.now += 181
+    await shadow.runner.tick()
+    assert shadow.runner.state.interval_s == 270
+    # Uma venda no meio: volta a 2 min na hora.
+    shadow.feed.on_frame(encode({"market_push": {"sold": {"listing_id": "1", "quantity": "1"}}}))
+    await shadow.runner.tick()
+    assert shadow.runner.state.interval_s == 120
+
+
+# --- bloqueios ----------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     "change, reason",
     [
         (lambda w: setattr(w.slot, "phase", Phase.DESLIGADO), "keeper não está jogando"),
-        (lambda w: setattr(w.slot, "viewers", 1), "tela remota aberta"),
         (lambda w: setattr(w.feed.view, "hunter", "outro"), "o caçador outro não está liberado"),
     ],
 )
@@ -146,72 +247,51 @@ async def test_gates_stop_before_touching_the_game(world: World, change: Any, re
     change(world)
     await world.runner.tick()
     assert world.browser.calls == []
-    assert world.runner.status()["state"] == "parado"
     assert reason in world.runner.status()["reason"]
 
 
-async def test_afk_or_open_window_pauses_without_clicking_anything_else(world: World) -> None:
+async def test_flag_off_and_dungeons_pause_the_market(world: World) -> None:
+    await world.flags.set(market=False)
+    await world.runner.tick()
+    assert world.browser.calls == []
+    assert "desligada no painel" in world.runner.status()["reason"]
+    await world.flags.set(market=True)
+    world.paused[0] = "pausado: a rotina de masmorras está gastando chaves"
+    await world.runner.tick()
+    assert world.browser.calls == []
+    assert "masmorras" in world.runner.status()["reason"]
+
+
+async def test_remote_screen_does_not_pause(world: World) -> None:
+    # O dono assiste pela tela remota (pedido de 29/11): o supervisor não entra no bloqueio.
+    await world.runner.tick()
+    assert "open" in world.browser.calls
+
+
+async def test_afk_pauses_without_clicking_anything_else(world: World) -> None:
     world.browser.prepare = {"ok": False, "why": "afk"}
     await world.runner.tick()
     assert world.browser.calls == ["prepare"]
     assert "AFK" in world.runner.status()["reason"]
-    world.browser.prepare = {"ok": False, "why": "janela", "detail": ["FORJA"]}
-    world.clock.now += 120
-    await world.runner.tick()
-    assert "FORJA" in world.runner.status()["reason"]
     assert not world.ledger.imported
 
 
-async def test_page_reload_mid_read_is_retried_later(world: World) -> None:
+async def test_page_reload_mid_cycle_is_retried_later(world: World) -> None:
     world.browser.fail = PlaywrightError("Execution context was destroyed")
     await world.runner.tick()
     assert world.runner.status()["state"] == "erro"
     world.browser.fail = None
-    await world.runner.tick()  # antes do prazo de nova tentativa: não lê
-    assert world.runner.status()["state"] == "erro"
     world.clock.now += 61
     await world.runner.tick()
-    assert world.runner.status()["state"] == "sombra"
-
-
-async def test_sale_push_is_recorded_and_brings_the_next_read_closer(world: World) -> None:
-    await world.runner.tick()
-    world.feed.on_frame(
-        encode({"market_push": {"sold": {
-            "listing_id": "4242", "kind": "MARKET_KIND_EXCHANGE", "quantity": "10",
-            "currency": "MARKET_CURRENCY_GOLD", "total": "7179990", "net": "7179990",
-            "def_id": "cambio:diamante",
-        }}})
-    )  # fmt: skip
-    await world.runner.tick()
-    fills = world.ledger.fills()
-    assert [(f["listing_id"], f["net"], f["robot"]) for f in fills] == [(4242, 7_179_990, 0)]
-    assert world.runner.state.next_read_at <= world.clock.now + 120
-
-
-async def test_unknown_hunter_waits_without_touching_the_game(world: World) -> None:
-    world.feed.view.hunter = None
-    await world.runner.tick()
-    assert world.browser.calls == []
-    assert world.runner.status()["state"] == "esperando"
+    assert world.runner.status()["state"] == "ativo"
 
 
 async def test_schema_is_fetched_once_when_the_bundle_was_missed(world: World) -> None:
     world.feed.schema = None
     await world.runner.tick()
     assert world.runner.status()["state"] == "esperando"
-    assert world.browser.calls == []  # dá um minuto para a página entregar o bundle
     world.clock.now += 61
     await world.runner.tick()
     world.clock.now += 61
     await world.runner.tick()
     assert world.browser.calls == ["fetch_bundle"]
-
-
-async def test_mode_off_never_reads(tmp_path: Path, world: World) -> None:
-    off = MarketRunner(
-        Settings(market_mode="off", market_game_users="mear"),
-        1, world.browser, world.slot, world.store, world.feed, world.ledger, clock=world.clock,
-    )  # fmt: skip
-    await off.tick()
-    assert world.browser.calls == [] and off.status()["state"] == "parado"

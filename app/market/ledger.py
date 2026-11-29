@@ -20,7 +20,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DECISIONS_KEEP = 5000
 PRICES_KEEP_S = 45 * 86_400
 
@@ -94,7 +94,39 @@ CREATE TABLE IF NOT EXISTS prices (
     best_ask INTEGER,
     best_bid INTEGER
 );
+CREATE TABLE IF NOT EXISTS dungeon_runs (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    dungeon TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    keys_before INTEGER,
+    keys_after INTEGER,
+    stones INTEGER NOT NULL DEFAULT 0,
+    loot TEXT NOT NULL DEFAULT ''
+);
 """
+
+
+class OrderStatus(StrEnum):
+    OPEN = "aberta"
+    SOLD = "vendida"  # a contraparte levou a ordem
+    CLOSED = "fechada"  # cancelada ou vencida: o que estava preso voltou
+
+
+@dataclass(frozen=True, slots=True)
+class Order:
+    """Ordem de câmbio que o robô criou (id do `MarketCreated`)."""
+
+    listing_id: int
+    side: str  # "venda" | "compra" (model.Side)
+    diamonds: int
+    gold: int
+    lot_id: int | None
+    status: OrderStatus
+    created_ms: int
+    expires_ms: int
+    pivot: bool
 
 
 class LotState(StrEnum):
@@ -168,13 +200,16 @@ class Ledger:
         self._conn.executescript(DDL)
         with self._tx() as c:
             row = c.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            if row is None:
-                c.execute(
-                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
-                    (str(SCHEMA_VERSION),),
-                )
-            elif int(row["value"]) > SCHEMA_VERSION:
+            version = 0 if row is None else int(row["value"])
+            if version > SCHEMA_VERSION:
                 raise RuntimeError("market.db de uma versão mais nova do keeper")
+            columns = {r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
+            if "pivot" not in columns:  # v1 -> v2: ordens do robô marcam se foram pivô
+                c.execute("ALTER TABLE orders ADD COLUMN pivot INTEGER NOT NULL DEFAULT 0")
+            c.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
 
     # --- meta ------------------------------------------------------------------------------------
 
@@ -270,8 +305,185 @@ class Ledger:
         return [dict(r) for r in rows]
 
     def robot_order_ids(self) -> set[int]:
-        rows = self._query("SELECT listing_id FROM orders WHERE status = 'open'")
-        return {int(r["listing_id"]) for r in rows}
+        return {o.listing_id for o in self.open_orders()}
+
+    # --- ordens do robô e o ciclo dos lotes -----------------------------------------------------
+
+    def open_orders(self) -> list[Order]:
+        rows = self._query("SELECT * FROM orders WHERE status = ? ORDER BY listing_id",
+                           (OrderStatus.OPEN.value,))  # fmt: skip
+        return [_order(r) for r in rows]
+
+    def order(self, listing_id: int) -> Order | None:
+        rows = self._query("SELECT * FROM orders WHERE listing_id = ?", (listing_id,))
+        return _order(rows[0]) if rows else None
+
+    def record_post(
+        self,
+        listing_id: int,
+        side: str,
+        diamonds: int,
+        gold: int,
+        lot_id: int | None,
+        created_ms: int,
+        expires_ms: int,
+        pivot: bool,
+        at: float,
+    ) -> int:
+        """Ordem postada e confirmada pelo jogo. Devolve o lote dela (criado na compra com ouro
+        novo; separado do lote de estoque quando a venda é só uma parte dele)."""
+        with self._tx() as c:
+            if side == "venda":
+                lot = self._lot_row(c, lot_id)
+                if lot is None or lot["state"] != LotState.STOCK.value:
+                    raise ValueError("venda sem lote em estoque")
+                if int(lot["diamonds"]) < diamonds:
+                    raise ValueError("lote menor que a venda")
+                if int(lot["diamonds"]) == diamonds:
+                    c.execute(
+                        "UPDATE lots SET state = ?, listing_id = ?, updated_at = ? WHERE id = ?",
+                        (LotState.SELLING.value, listing_id, at, lot["id"]),
+                    )
+                    target = int(lot["id"])
+                else:
+                    c.execute(
+                        "UPDATE lots SET diamonds = diamonds - ?, updated_at = ? WHERE id = ?",
+                        (diamonds, at, lot["id"]),
+                    )
+                    target = self._insert_lot(c, diamonds, LotState.SELLING, lot["cost_unit"],
+                                              f"parte do lote {lot['id']}", at)  # fmt: skip
+                    c.execute("UPDATE lots SET listing_id = ?, sale_unit = ? WHERE id = ?",
+                              (listing_id, lot["sale_unit"], target))  # fmt: skip
+            elif lot_id is not None and (lot := self._lot_row(c, lot_id)) is not None:
+                # Recompra (ou reposição de uma compra): o lote espera cristal.
+                if lot["state"] != LotState.BUYING.value or lot["listing_id"] is not None:
+                    raise ValueError("recompra sem lote comprando livre")
+                c.execute("UPDATE lots SET listing_id = ?, updated_at = ? WHERE id = ?",
+                          (listing_id, at, lot_id))  # fmt: skip
+                target = lot_id
+            else:
+                # Ouro novo (ou a reposição de uma compra de ouro novo, cujo lote saiu no cancelar).
+                target = self._insert_lot(c, diamonds, LotState.BUYING, None, "compra", at)
+                c.execute("UPDATE lots SET listing_id = ? WHERE id = ?", (listing_id, target))
+            c.execute(
+                "INSERT INTO orders (listing_id, kind, side, diamonds, gold, lot_id, status, "
+                "created_ms, expires_ms, pivot) VALUES (?, 'cambio', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (listing_id, side, diamonds, gold, target, OrderStatus.OPEN.value, created_ms,
+                 expires_ms, int(pivot)),
+            )  # fmt: skip
+            return target
+
+    def record_sold(self, listing_id: int, at: float) -> str | None:
+        """A contraparte levou a ordem. Venda: fecha o ciclo (lucro em ouro) e o lote espera a
+        recompra. Compra: o lote volta ao estoque com o custo novo. None se não é ordem aberta."""
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM orders WHERE listing_id = ? AND status = ?",
+                            (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
+            if row is None:
+                return None
+            order = _order(row)
+            unit = order.gold // order.diamonds
+            c.execute("UPDATE orders SET status = ?, closed_at = ? WHERE listing_id = ?",
+                      (OrderStatus.SOLD.value, at, listing_id))  # fmt: skip
+            lot = self._lot_row(c, order.lot_id)
+            if lot is None:
+                return order.side
+            if order.side == "venda":
+                cost = int(lot["cost_unit"] or unit)
+                c.execute(
+                    "INSERT INTO cycles (lot_id, diamonds, buy_unit, sell_unit, profit_gold, "
+                    "pivot, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (lot["id"], order.diamonds, cost, unit, (unit - cost) * order.diamonds,
+                     int(order.pivot), at),
+                )  # fmt: skip
+                c.execute(
+                    "UPDATE lots SET state = ?, sale_unit = ?, listing_id = NULL, "
+                    "flag_since = NULL, updated_at = ? WHERE id = ?",
+                    (LotState.BUYING.value, unit, at, lot["id"]),
+                )
+            else:
+                c.execute(
+                    "UPDATE lots SET state = ?, cost_unit = ?, listing_id = NULL, "
+                    "flag_since = NULL, updated_at = ? WHERE id = ?",
+                    (LotState.STOCK.value, unit, at, lot["id"]),
+                )
+            return order.side
+
+    def record_closed(self, listing_id: int, at: float) -> bool:
+        """Cancelada ou vencida: o lote volta (venda -> estoque; recompra -> esperando; compra
+        com ouro novo -> some, porque nunca teve cristal)."""
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM orders WHERE listing_id = ? AND status = ?",
+                            (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
+            if row is None:
+                return False
+            order = _order(row)
+            c.execute("UPDATE orders SET status = ?, closed_at = ? WHERE listing_id = ?",
+                      (OrderStatus.CLOSED.value, at, listing_id))  # fmt: skip
+            lot = self._lot_row(c, order.lot_id)
+            if lot is None:
+                return True
+            if order.side == "venda":
+                c.execute("UPDATE lots SET state = ?, listing_id = NULL, updated_at = ? "
+                          "WHERE id = ?", (LotState.STOCK.value, at, lot["id"]))  # fmt: skip
+            elif lot["sale_unit"] is None and lot["cost_unit"] is None:
+                # A ordem fechada fica no histórico sem o lote (que nunca teve cristal).
+                c.execute("UPDATE orders SET lot_id = NULL WHERE lot_id = ?", (lot["id"],))
+                c.execute("DELETE FROM lots WHERE id = ?", (lot["id"],))
+            else:
+                c.execute("UPDATE lots SET listing_id = NULL, updated_at = ? WHERE id = ?",
+                          (at, lot["id"]))  # fmt: skip
+            return True
+
+    def pivots_since(self, since: float) -> dict[str, int]:
+        rows = self._query(
+            "SELECT side, COUNT(*) AS n FROM orders WHERE pivot = 1 AND created_ms >= ? "
+            "GROUP BY side",
+            (int(since * 1000),),
+        )
+        return {str(r["side"]): int(r["n"]) for r in rows}
+
+    @staticmethod
+    def _lot_row(c: sqlite3.Connection, lot_id: int | None) -> sqlite3.Row | None:
+        if lot_id is None:
+            return None
+        row: sqlite3.Row | None = c.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+        return row
+
+    # --- masmorras -------------------------------------------------------------------------------
+
+    def record_run(
+        self,
+        at: float,
+        dungeon: str,
+        outcome: str,
+        seconds: float,
+        keys_before: int | None,
+        keys_after: int | None,
+        stones: int,
+        loot: str,
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO dungeon_runs (at, dungeon, outcome, seconds, keys_before, "
+                "keys_after, stones, loot) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (at, dungeon, outcome, seconds, keys_before, keys_after, stones, loot[:300]),
+            )
+
+    def runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM dungeon_runs ORDER BY id DESC LIMIT ?", (max(1, min(limit, 200)),)
+        )
+        return [dict(r) for r in rows]
+
+    def runs_summary(self, since: float) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT dungeon, COUNT(*) AS runs, SUM(stones) AS stones, "
+            "SUM(CASE WHEN outcome = 'portal' THEN 1 ELSE 0 END) AS portals "
+            "FROM dungeon_runs WHERE at >= ? GROUP BY dungeon ORDER BY runs DESC",
+            (since,),
+        )
+        return [dict(r) for r in rows]
 
     # --- preços ----------------------------------------------------------------------------------
 
@@ -351,6 +563,20 @@ def _lot(r: sqlite3.Row) -> Lot:
         flag_since=None if r["flag_since"] is None else float(r["flag_since"]),
         opened_at=float(r["opened_at"]),
         updated_at=float(r["updated_at"]),
+    )
+
+
+def _order(r: sqlite3.Row) -> Order:
+    return Order(
+        listing_id=int(r["listing_id"]),
+        side=str(r["side"]),
+        diamonds=int(r["diamonds"]),
+        gold=int(r["gold"]),
+        lot_id=None if r["lot_id"] is None else int(r["lot_id"]),
+        status=OrderStatus(r["status"]),
+        created_ms=int(r["created_ms"] or 0),
+        expires_ms=int(r["expires_ms"] or 0),
+        pivot=bool(r["pivot"]),
     )
 
 

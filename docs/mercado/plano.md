@@ -672,26 +672,51 @@ Cada fase só começa com a anterior aceita.
   `MARKET_MODE=shadow`: o motor calcula, o guard filtra e tudo vai para eventos, sem clique.
 - **Aceite:** 24–48 h sem divergência entre o livro e o jogo. As decisões em sombra fazem sentido
   para o dono.
-- **Situação em 29/11:** código pronto, sem commit e sem deploy.
-  - **Verificado:** ruff, mypy estrito e 276 testes. O feed usa os quadros reais do laboratório;
-    sobre o book real, o motor quer 6 vendas acima do custo e 1 compra a 650.001, e a trava deixa
-    6 e manda a 7ª para o ciclo seguinte.
-  - **Falta:** a sombra ao vivo.
-    - É deploy com `MARKET_MODE=shadow`, `MARKET_EMAILS` e `MARKET_GAME_USERS` no Env da stack.
-    - Com `off` (padrão), a imagem nova não muda nada.
-    - Na sombra o robô abre o Mercado a cada 10 min na sua conta, só quando o keeper está jogando.
-  - **Na sombra não há:** a reconciliação das ordens do robô (ele ainda não cria nenhuma). Entra na
-    F2.
+- **Situação em 29/11:** em produção na sombra desde `1e52a82e8114` (29/11). O dono dispensou as
+  24–48 h de sombra: "vamos ligar a flag e já começar fazer as coisas", assistindo pela tela
+  remota.
 
 ### F2 — Câmbio ao vivo
 
 - **Escopo:** interface (post/cancel/collect) + motor + guard.
-- **Rampa de validação:** só para provar o código, não é regra de capital. As primeiras 24 h vão
-  com 2 ordens por lado. Depois, o giro inteiro (seção 4b).
+- **Rampa de validação:** dispensada pelo dono em 29/11. O ciclo já vai com o plano inteiro (até
+  6 ações por ciclo, 6 ordens por lado); o dono assiste pela tela remota no começo.
 - **Aceite:**
   - 48 h sem ação recusada pelo jogo;
   - nenhuma ordem do dono tocada;
   - lucro por ciclo ≥ margem.
+- **Situação em 29/11:** código pronto e no deploy das chaves (abaixo), com `MARKET_MODE=live`.
+  - **Post:** o livro só registra com a ordem criada que o jogo devolve (id, criação, vencimento).
+    Venda de parte de um lote separa um lote novo com o mesmo custo. Compra com ouro novo abre um
+    lote "compra"; recompra prende a ordem ao lote que vendeu.
+  - **Cancelamento:** só ordem do livro, com o cancelado confirmado pelo jogo.
+  - **Reconciliação:** a cada ciclo, "Minhas vendas" contra o livro. Vendida → ciclo fechado com
+    lucro; cancelada/vencida → o lote volta (compra de ouro novo some).
+  - **Sem confirmação:** para o ciclo e não chuta; o próximo lê antes de agir.
+  - **Livro recusou uma ordem que está no jogo:** desliga a chave do mercado e avisa.
+  - **Correio:** reivindica quando chega carta; a Recompensa Diária fica (regra 17).
+  - **Cadência:** a regra 15 do dono, 2 min crescendo ×1,5 até 15 min só com o mercado parado.
+    Os 10 min fixos da F1 saíram.
+  - **Tela remota:** não pausa mais (o dono assiste por ela).
+
+### F2b — Chaves do painel e rotina de masmorras (29/11)
+
+- **Chaves:** "Mercado" e "Masmorras" no card Rotinas, desligadas até o dono ligar, gravadas no
+  `routines.json` do slot.
+- **Masmorras:** a rotina da trade 1 (`dg.js`) portada para `app/routines/`.
+  - Gasta todas as chaves da bolsa: as 4 de pedra, depois a ordem da trade 1, e o Rei da Ruína
+    por último.
+  - Chefe: entra com MAX lutas e sai no "Voltando" ou no Portal Vermelho, e já entra na próxima.
+  - Grupo: o auto-masmorra encadeia e só sai em portal.
+  - **Melhorias sobre a trade 1:**
+    - não espera o portal (sai assim que o boss morre);
+    - teto de 3 min por chefe e 5 min por corrida;
+    - voltou do restart dentro da masmorra: acompanha até o fim;
+    - saíram com chave sobrando: desliga a própria chave;
+    - cada corrida vai para o livro, com as pedras ganhas.
+- **Pausa do mercado:** o mercado pausa enquanto há chave sendo gasta (pedido do dono: "se não o
+  robo não vai ter tempo de fazer chave e mercado"). As duas rotinas dividem um lock da página, e
+  o mercado confere a pausa de novo depois de pegar a tela.
 
 ### F3 — Correio e materiais
 

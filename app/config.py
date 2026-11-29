@@ -90,14 +90,13 @@ class Settings(BaseSettings):
     # conta ativa nestes caçadores. "shadow" calcula e registra sem clicar em postar/cancelar (F1).
     market_emails: str = ""
     market_game_users: str = ""
-    market_mode: Literal["off", "shadow"] = "off"
+    market_mode: Literal["off", "shadow", "live"] = "off"
     # Jogadores que o robô nunca ultrapassa no book, no máximo empata (o acais, 25/11).
     market_friends: str = "acais"
     # Base intocável (decisão do dono, 29/11): o resto é capital de giro.
     market_base_diamonds: int = Field(default=100, ge=0)
     market_base_gold: int = Field(default=30_000_000, ge=0)
-    # Cadência da leitura do book (regra 15): volta ao mínimo quando entra venda, cresce até o teto.
-    market_interval_s: float = Field(default=600.0, ge=60, le=3600)
+    # Cadência (regra 15): 2 min; com o mercado parado cresce até o teto; movimento volta a 2 min.
     market_min_interval_s: float = Field(default=120.0, ge=60, le=3600)
     market_max_interval_s: float = Field(default=900.0, ge=60, le=3600)
 

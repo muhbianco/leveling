@@ -19,7 +19,7 @@
 #   PLAYER_EMAILS      outros jogadores liberados (vírgula); cada um cadastra o próprio caçador
 #   PLAYER_PHONES      WhatsApp de cada jogador para o pedido de acesso (`email=telefone`,
 #                      vírgula; fora do git). Sem telefone, o pedido fica só no painel do dono
-#   MARKET_MODE        off (padrão) | shadow — rotina de mercado (app/market)
+#   MARKET_MODE        off (padrão) | shadow | live — rotinas de mercado e masmorras
 #   MARKET_EMAILS      slots com mercado (o e-mail Google do dono)
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
 # Segredos NÃO ficam no Env: /root/leveling-secrets/secrets.env (GAME_USERNAME, GAME_PASSWORD,
@@ -52,7 +52,8 @@ services:
       PLAYER_EMAILS: ${PLAYER_EMAILS:-}
       PLAYER_PHONES: ${PLAYER_PHONES:-}
       # Rotina de mercado (docs/mercado/plano.md): só nos slots de MARKET_EMAILS e com a conta
-      # ativa em MARKET_GAME_USERS. off (padrão) = nada roda; shadow = lê e calcula sem agir (F1).
+      # ativa em MARKET_GAME_USERS. off (padrão) = nada roda; shadow = lê e calcula sem agir;
+      # live = age. As chaves liga/desliga ficam no painel (routines.json do slot).
       MARKET_MODE: ${MARKET_MODE:-off}
       MARKET_EMAILS: ${MARKET_EMAILS:-}
       MARKET_GAME_USERS: ${MARKET_GAME_USERS:-}

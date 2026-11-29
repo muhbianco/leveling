@@ -23,6 +23,9 @@ known-first-party = ["app", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S105", "S106", "S107", "S108", "S311", "ASYNC240"]
+# JS embutido (funções que rodam na página do jogo): linhas longas dentro das strings.
+"app/market/ui.py" = ["E501"]
+"app/routines/dungeon_ui.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

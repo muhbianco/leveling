@@ -528,8 +528,43 @@ const MARKET_STATES = {
   esperando: ["Esperando", "busy"],
   lendo: ["Lendo", "busy"],
   sombra: ["Sombra", "ok"],
+  ativo: ["Ativo", "ok"],
+  rodando: ["Rodando", "ok"],
+  "sem chaves": ["Sem chaves", "off"],
   erro: ["Erro", "bad"],
 };
+
+function setToggle(id, on) {
+  const btn = $(id);
+  btn.setAttribute("aria-pressed", String(on));
+  btn.classList.toggle("on", on);
+}
+
+async function setRoutine(key, on) {
+  showError("routines-error", "");
+  const res = await send("/api/routines", "POST", { [key]: on });
+  if (!res) return;
+  if (!res.ok) {
+    showError("routines-error", "Não foi possível mudar a rotina. Tente de novo.");
+    return;
+  }
+  marketSig = "";
+  await refreshMarket();
+}
+
+function renderDungeons(d) {
+  const [label, tone] = MARKET_STATES[d.state] || [d.state, "off"];
+  const badge = $("dungeon-state");
+  badge.textContent = label;
+  badge.className = `badge ${tone}`;
+  $("dungeon-reason").textContent = d.reason || "";
+  $("dungeon-now").textContent = d.active && d.current ? `${d.current} · ${d.hud || ""}` : "—";
+  const keys = Object.entries(d.keys || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
+  $("dungeon-keys").textContent = keys.length ? keys.join(" · ") : "—";
+  const done = Object.entries(d.done || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
+  $("dungeon-done").textContent = done.length ? done.join(" · ") : "—";
+  $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;
+}
 const LOT_STATES = { estoque: "em estoque", vendendo: "à venda", comprando: "recomprando" };
 const MATERIAL_NAMES = {
   "pedra-encantamento": "Pedra",
@@ -556,6 +591,10 @@ async function refreshMarket() {
     if (!res.ok) return;
     const m = await res.json();
     card.hidden = false;
+    current.routines = m.flags || { market: false, dungeons: false };
+    setToggle("routine-market", current.routines.market);
+    setToggle("routine-dungeons", current.routines.dungeons);
+    if (m.dungeons) renderDungeons(m.dungeons);
     const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
     const badge = $("market-state");
     badge.textContent = label;
@@ -761,6 +800,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const res = await send("/api/power", "POST", { on: !current.desired_on });
     if (res && res.ok) render(await res.json());
     await refreshEvents();
+  });
+  $("routine-market").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.market);
+    setRoutine("market", on);
+  });
+  $("routine-dungeons").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.dungeons);
+    setRoutine("dungeons", on);
   });
   $("reload").addEventListener("click", async () => {
     await send("/api/reload", "POST");
