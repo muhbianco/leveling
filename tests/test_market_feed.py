@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import base64
+import gzip
+from dataclasses import dataclass, field
+
+import pytest
+
+from app.market import model
+from app.market.feed import MarketFeed
+from app.market.model import (
+    BuyOrderFilled,
+    ListingCanceled,
+    ListingCreated,
+    MailArrived,
+    Side,
+    Sold,
+)
+from app.market.proto import Schema, SchemaError, descriptors_from_bundle
+from tests.market_fixtures import FIXTURES, encode, frame, schema, wrap_batch, wrap_lz4
+
+
+@dataclass
+class Clock:
+    now: float = 1_000.0
+    calls: list[float] = field(default_factory=list)
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def feed_with_schema(clock: Clock | None = None) -> MarketFeed:
+    feed = MarketFeed(clock or Clock())
+    feed.schema = schema()
+    return feed
+
+
+def fake_bundle() -> str:
+    """Como o cliente grava: cada descritor em base64 sem `=`, numa string de template."""
+    raw = gzip.decompress((FIXTURES / "leveling_v1.binpb.gz").read_bytes())
+    from google.protobuf import descriptor_pb2
+
+    file_set = descriptor_pb2.FileDescriptorSet()
+    file_set.ParseFromString(raw)
+    parts = []
+    for fd in file_set.file:
+        text = base64.b64encode(fd.SerializeToString()).decode().rstrip("=")
+        parts.append(f"i=t(`{text}`)")
+    junk = "`" + "A" * 120 + "`"  # base64 válido que não é descritor
+    return ";".join([*parts, junk, "`curto`"])
+
+
+def test_schema_from_the_bundle_text_matches_the_file_set() -> None:
+    files = descriptors_from_bundle(fake_bundle())
+    assert len(files) == 40
+    assert all(f.name.startswith("leveling/v1/") for f in files)
+    assert Schema(files).version == schema().version
+
+
+def test_schema_needs_descriptors() -> None:
+    with pytest.raises(SchemaError):
+        Schema.from_bundle("const x = `nada aqui`;")
+
+
+def test_load_bundle_reports_failure_without_raising() -> None:
+    feed = MarketFeed()
+    assert not feed.load_bundle("sem esquema")
+    assert feed.schema is None and feed.schema_error
+    assert feed.load_bundle(fake_bundle())
+    assert feed.schema is not None and feed.schema_error == ""
+
+
+def test_book_from_the_real_capture() -> None:
+    feed = feed_with_schema()
+    feed.on_frame(frame("market_exchange_book"))
+    book = feed.view.book
+    asks = [o for o in book if o.side is Side.ASK]
+    bids = [o for o in book if o.side is Side.BID]
+    assert (len(book), len(asks), len(bids)) == (137, 54, 83)
+    assert feed.view.book_at == 1_000.0
+    best_ask = min(o.price for o in asks if o.diamonds <= 30)
+    best_bid = max(o.price for o in bids if o.diamonds <= 30)
+    assert best_ask == 718_000  # nawkz, 9💎 (laboratório, 11:17)
+    assert best_bid == 650_000  # parede do torazinho, 30💎
+    wall = next(o for o in bids if o.seller == "torazinho")
+    assert (wall.diamonds, wall.gold) == (30, 19_500_000)
+
+
+def test_mine_config_wallet_and_materials() -> None:
+    feed = feed_with_schema()
+    for name in ("market_mine", "market_config", "character_patch_inventory"):
+        feed.on_frame(frame(name))
+    v = feed.view
+    assert (v.listing_active, v.listing_limit) == (4, 50)
+    assert sum(1 for x in v.mine if x.active) == 4
+    assert all(x.kind != model.EXCHANGE for x in v.mine if x.active)  # só itens do dono
+    assert v.config is not None
+    assert (v.config.order_limit, v.config.diamond_deposit, v.config.sale_fee) == (20, 1, 0.1)
+    assert v.wallet is not None and v.wallet.diamonds == 323
+    assert v.materials["pedra-encantamento"] == 25
+
+
+def test_envelope_batches_and_lz4_are_opened() -> None:
+    feed = feed_with_schema()
+    feed.on_frame(wrap_batch(frame("character_patch_wallet"), wrap_lz4(frame("market_config"))))
+    assert feed.view.wallet is not None and feed.view.config is not None
+    assert feed.stats.messages == 2 and feed.stats.decoded == 2
+
+
+def test_uninteresting_and_broken_frames_never_raise() -> None:
+    feed = feed_with_schema()
+    feed.on_frame(encode({"pong": {}}))  # campo fora da lista: nem decodifica
+    feed.on_frame(b"\x00\x01\x32abc")  # lote truncado
+    feed.on_frame(b"\x92\x0d\x05\x01\x02")  # campo 210 com bytes que não fecham a mensagem
+    assert feed.stats.decoded == 0
+    assert feed.stats.wire_errors == 1
+    assert feed.stats.decode_errors == 1
+
+
+def test_frames_before_the_schema_are_kept_and_replayed() -> None:
+    feed = MarketFeed()
+    feed.on_frame(
+        encode({"character_state": {"identity": {"name": "mear"}, "wallet": {"gold": "5"}}})
+    )
+    feed.on_frame(frame("market_exchange_book"))
+    feed.on_frame(encode({"pong": {}}))  # fora da lista: nem guarda
+    assert feed.view.book == () and feed.view.hunter is None
+    assert feed.load_bundle(fake_bundle())
+    assert feed.view.hunter == "mear" and feed.view.wallet is not None
+    assert len(feed.view.book) == 137
+    assert feed.stats.decoded == 2
+
+
+def test_pushes_become_events() -> None:
+    clock = Clock()
+    feed = feed_with_schema(clock)
+    sold = {
+        "market_push": {
+            "sold": {
+                "listing_id": "900",
+                "kind": "MARKET_KIND_EXCHANGE",
+                "name": "Diamante",
+                "quantity": "10",
+                "currency": "MARKET_CURRENCY_GOLD",
+                "total": "7180000",
+                "net": "7180000",
+                "def_id": "cambio:diamante",
+                "deposit": "1",
+            }
+        }
+    }
+    order = {
+        "market_push": {
+            "order": {
+                "order": {"id": "77", "def_id": "chave-ogro-tirano", "unit_price": "150000",
+                          "quantity": "100", "remaining": "90", "mine": True},
+                "quantity": "10",
+                "total": "1500000",
+            }
+        }
+    }  # fmt: skip
+    mail = {
+        "mail_push": {
+            "arrived": {"id": "5", "kind": "market", "gold": "7180000", "unclaimed": 3},
+        }
+    }
+    created = {
+        "market_response": {
+            "created": {"listing": {"id": "901", "kind": "MARKET_KIND_EXCHANGE",
+                                    "currency": "MARKET_CURRENCY_GOLD", "quantity": "5",
+                                    "total": "3600000", "mine": True}}
+        }
+    }  # fmt: skip
+    canceled = {"market_response": {"canceled": {"id": "901", "to_mail": True}}}
+    for message in (sold, order, mail, created, canceled):
+        feed.on_frame(encode(message))
+    events = [e for _, e in feed.drain_events()]
+    assert isinstance(events[0], Sold) and events[0].net == 7_180_000
+    assert isinstance(events[1], BuyOrderFilled) and events[1].order.remaining == 90
+    assert isinstance(events[2], MailArrived) and events[2].gold == 7_180_000
+    assert isinstance(events[3], ListingCreated) and events[3].order.id == 901
+    assert events[4] == ListingCanceled(901, True)
+    assert feed.view.mail_unclaimed == 3
+    assert feed.drain_events() == []
+
+
+def test_inventory_delta_tracks_stones_and_keys_only() -> None:
+    feed = feed_with_schema()
+    feed.on_frame(
+        encode(
+            {"inventory_delta": {"added": [
+                {"uid": "11", "def_id": "chave-ogro-tirano", "qty": 12},
+                {"uid": "12", "def_id": "runa-necromantica", "qty": 1},
+            ]}}
+        )
+    )  # fmt: skip
+    assert feed.view.materials == {"chave-ogro-tirano": 12}
+    feed.on_frame(encode({"inventory_delta": {"removed": ["11", "12"]}}))
+    assert feed.view.materials == {"chave-ogro-tirano": 0}

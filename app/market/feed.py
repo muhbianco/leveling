@@ -1,0 +1,321 @@
+"""Estado do mercado montado a partir dos quadros do WebSocket do jogo (passivo: nada é enviado).
+
+O `GameDriver` entrega cada quadro binário recebido (`on_frame`) e o texto do bundle do esquema
+(`load_bundle`). Tudo roda no laço do asyncio, na thread do Playwright: sem lock.
+
+Custo: o jogo manda milhares de quadros por minuto (mundo, entidades). O envelope é aberto e só as
+mensagens dos campos de `WANTED` são decodificadas; o resto passa direto.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from google.protobuf.message import DecodeError
+
+from app.market import model
+from app.market.model import (
+    BuyOrder,
+    ExchangeOrder,
+    Listing,
+    MarketConfig,
+    MarketEvent,
+    Wallet,
+)
+from app.market.proto import Schema, SchemaError
+from app.market.wire import WireError, envelope_field, unwrap
+
+logger = logging.getLogger(__name__)
+
+# Campos do ServerMessage que interessam (lab/envelope-campos.txt).
+CHARACTER_STATE = 8
+CHARACTER_PATCH = 9
+INVENTORY_DELTA = 60
+MAIL_RESPONSE = 200
+MAIL_PUSH = 201
+MARKET_RESPONSE = 210
+MARKET_PUSH = 211
+WANTED = frozenset(
+    {CHARACTER_STATE, CHARACTER_PATCH, INVENTORY_DELTA, MAIL_RESPONSE, MAIL_PUSH, MARKET_RESPONSE,
+     MARKET_PUSH}
+)  # fmt: skip
+MAX_EVENTS = 500
+MAX_HISTORY = 100
+# Mensagens de interesse que chegam antes do esquema (o estado do personagem vem logo no login e
+# pode chegar antes de o bundle terminar de ser lido): guardadas e reprocessadas quando ele chega.
+MAX_PENDING = 200
+
+
+@dataclass
+class FeedStats:
+    frames: int = 0
+    messages: int = 0
+    decoded: int = 0
+    wire_errors: int = 0
+    decode_errors: int = 0
+    last_error: str = ""
+
+
+@dataclass
+class MarketView:
+    """O último retrato de cada coisa, com a hora (epoch, s) em que chegou."""
+
+    hunter: str | None = None  # nome do caçador, do próprio jogo (identity.name)
+    wallet: Wallet | None = None
+    wallet_at: float = 0.0
+    materials: dict[str, int] = field(default_factory=dict)
+    materials_at: float = 0.0
+    book: tuple[ExchangeOrder, ...] = ()
+    book_at: float = 0.0
+    book_truncated: bool = False
+    mine: tuple[Listing, ...] = ()
+    mine_at: float = 0.0
+    listing_active: int = 0
+    listing_limit: int = 0
+    my_orders: tuple[BuyOrder, ...] = ()
+    my_orders_at: float = 0.0
+    config: MarketConfig | None = None
+    config_at: float = 0.0
+    mail_unclaimed: int | None = None
+    history: tuple[Mapping[str, Any], ...] = ()
+    history_at: float = 0.0
+
+
+class MarketFeed:
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        self.schema: Schema | None = None
+        self.schema_error = ""
+        self.view = MarketView()
+        self.stats = FeedStats()
+        self._events: deque[tuple[float, MarketEvent]] = deque(maxlen=MAX_EVENTS)
+        self._tracked_uids: dict[int, str] = {}
+        self._pending: deque[bytes] = deque(maxlen=MAX_PENDING)
+
+    # --- entrada ---------------------------------------------------------------------------------
+
+    def load_bundle(self, js: str) -> bool:
+        """Esquema a partir do bundle `proto-gen-*.js` que a página baixou."""
+        try:
+            schema = Schema.from_bundle(js)
+        except (SchemaError, TypeError, ValueError) as exc:
+            self.schema_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+            logger.warning("market schema unreadable: %s", self.schema_error)
+            return False
+        if self.schema is None or self.schema.version != schema.version:
+            logger.info("market schema %s (%s files)", schema.version, schema.files)
+        self.schema = schema
+        self.schema_error = ""
+        pending, self._pending = list(self._pending), deque(maxlen=MAX_PENDING)
+        for message in pending:
+            self._decode(schema, message)
+        return True
+
+    def on_frame(self, payload: bytes) -> None:
+        """Quadro binário recebido do servidor. Nunca sobe exceção: roda no evento do Playwright."""
+        self.stats.frames += 1
+        try:
+            messages = unwrap(payload)
+        except WireError as exc:
+            self._error("wire", exc)
+            return
+        for message in messages:
+            self.stats.messages += 1
+            if envelope_field(message) not in WANTED:
+                continue
+            schema = self.schema
+            if schema is None:
+                self._pending.append(message)
+                continue
+            self._decode(schema, message)
+
+    def _decode(self, schema: Schema, message: bytes) -> None:
+        try:
+            decoded = schema.decode_server(message)
+        except DecodeError as exc:
+            self._error("decode", exc)
+            return
+        self.stats.decoded += 1
+        try:
+            self.apply(decoded)
+        except (KeyError, TypeError, ValueError) as exc:
+            self._error("decode", exc)
+
+    def drain_events(self) -> list[tuple[float, MarketEvent]]:
+        events = list(self._events)
+        self._events.clear()
+        return events
+
+    # --- mensagens -------------------------------------------------------------------------------
+
+    def apply(self, msg: Mapping[str, Any]) -> None:
+        now = self._clock()
+        for key in ("character_state", "character_patch"):
+            if key in msg:
+                part = msg[key]
+                self._identity(part.get("identity"))
+                self._wallet(part.get("wallet"), now)
+                self._materials(part.get("inventory"), now)
+        if "inventory_delta" in msg:
+            self._inventory_delta(msg["inventory_delta"], now)
+        if "market_response" in msg:
+            self._market_response(msg["market_response"], now)
+        if "market_push" in msg:
+            self._market_push(msg["market_push"], now)
+        if "mail_push" in msg:
+            self._mail_push(msg["mail_push"], now)
+        if "mail_response" in msg:
+            page = msg["mail_response"].get("page")
+            if isinstance(page, Mapping) and "unclaimed" in page:
+                self.view.mail_unclaimed = model.as_int(page.get("unclaimed"))
+
+    def _identity(self, raw: Any) -> None:
+        if isinstance(raw, Mapping) and raw.get("name"):
+            self.view.hunter = model.as_str(raw["name"])
+
+    def _wallet(self, raw: Any, now: float) -> None:
+        if not isinstance(raw, Mapping):
+            return
+        self.view.wallet = Wallet(
+            gold=model.as_int(raw.get("gold")), diamonds=model.as_int(raw.get("diamonds"))
+        )
+        self.view.wallet_at = now
+
+    def _materials(self, raw: Any, now: float) -> None:
+        if not isinstance(raw, Mapping) or "materials" not in raw:
+            return
+        self.view.materials = {
+            model.as_str(m.get("def_id")): model.as_int(m.get("qty"))
+            for m in raw["materials"]
+            if isinstance(m, Mapping)
+        }
+        self.view.materials_at = now
+
+    def _inventory_delta(self, raw: Mapping[str, Any], now: float) -> None:
+        changed = False
+        for item in [*raw.get("added", []), *raw.get("updated", [])]:
+            def_id = model.as_str(item.get("def_id"))
+            if def_id in model.TRACKED_MATERIALS:
+                self._tracked_uids[model.as_int(item.get("uid"))] = def_id
+                self.view.materials[def_id] = model.as_int(item.get("qty"))
+                changed = True
+        for uid in raw.get("removed", []):
+            def_id = self._tracked_uids.pop(model.as_int(uid), "")
+            if def_id:
+                self.view.materials[def_id] = 0
+                changed = True
+        if changed:
+            self.view.materials_at = now
+
+    def _market_response(self, raw: Mapping[str, Any], now: float) -> None:
+        v = self.view
+        if "exchange_book" in raw:
+            book = raw["exchange_book"]
+            v.book = tuple(_orders(book.get("listings", [])))
+            v.book_truncated = bool(book.get("truncated"))
+            v.book_at = now
+        if "mine" in raw:
+            mine = raw["mine"]
+            v.mine = tuple(model.listing(x) for x in mine.get("listings", []))
+            v.listing_active = model.as_int(mine.get("active"))
+            v.listing_limit = model.as_int(mine.get("limit"))
+            v.mine_at = now
+        if "my_orders" in raw:
+            v.my_orders = tuple(model.buy_order(x) for x in raw["my_orders"].get("orders", []))
+            v.my_orders_at = now
+        if "config" in raw:
+            v.config = model.market_config(raw["config"])
+            v.config_at = now
+        if "history" in raw:
+            v.history = tuple(raw["history"].get("sales", [])[:MAX_HISTORY])
+            v.history_at = now
+        if "created" in raw and "listing" in raw["created"]:
+            self._push(now, model.ListingCreated(model.listing(raw["created"]["listing"])))
+        if "canceled" in raw:
+            canceled = raw["canceled"]
+            self._push(
+                now,
+                model.ListingCanceled(
+                    model.as_int(canceled.get("id")), bool(canceled.get("to_mail"))
+                ),
+            )
+        if "order_created" in raw and "order" in raw["order_created"]:
+            self._push(now, model.BuyOrderCreated(model.buy_order(raw["order_created"]["order"])))
+        if "order_canceled" in raw and "order" in raw["order_canceled"]:
+            oc = raw["order_canceled"]
+            self._push(
+                now,
+                model.BuyOrderCanceled(
+                    model.buy_order(oc["order"]), model.as_int(oc.get("refunded"))
+                ),
+            )
+
+    def _market_push(self, raw: Mapping[str, Any], now: float) -> None:
+        if "sold" in raw:
+            s = raw["sold"]
+            self._push(
+                now,
+                model.Sold(
+                    listing_id=model.as_int(s.get("listing_id")),
+                    kind=model.as_str(s.get("kind")),
+                    def_id=model.as_str(s.get("def_id")),
+                    name=model.as_str(s.get("name")),
+                    quantity=model.as_int(s.get("quantity")),
+                    currency=model.as_str(s.get("currency")),
+                    total=model.as_int(s.get("total")),
+                    fee=model.as_int(s.get("fee")),
+                    net=model.as_int(s.get("net")),
+                    deposit=model.as_int(s.get("deposit")),
+                ),
+            )
+        if "order" in raw and "order" in raw["order"]:
+            o = raw["order"]
+            self._push(
+                now,
+                model.BuyOrderFilled(
+                    order=model.buy_order(o["order"]),
+                    quantity=model.as_int(o.get("quantity")),
+                    total=model.as_int(o.get("total")),
+                    refunded=model.as_int(o.get("refunded")),
+                ),
+            )
+
+    def _mail_push(self, raw: Mapping[str, Any], now: float) -> None:
+        if "count" in raw:
+            self.view.mail_unclaimed = model.as_int(raw["count"].get("unclaimed"))
+        if "arrived" in raw:
+            a = raw["arrived"]
+            unclaimed = model.as_int(a.get("unclaimed"))
+            self.view.mail_unclaimed = unclaimed
+            self._push(
+                now,
+                model.MailArrived(
+                    kind=model.as_str(a.get("kind")),
+                    subject_key=model.as_str(a.get("subject_key")),
+                    gold=model.as_int(a.get("gold")),
+                    diamonds=model.as_int(a.get("diamonds")),
+                    unclaimed=unclaimed,
+                ),
+            )
+
+    def _push(self, now: float, event: MarketEvent) -> None:
+        self._events.append((now, event))
+
+    def _error(self, kind: str, exc: Exception) -> None:
+        if kind == "wire":
+            self.stats.wire_errors += 1
+        else:
+            self.stats.decode_errors += 1
+        self.stats.last_error = f"{kind}: {type(exc).__name__}"
+
+
+def _orders(raw: Iterable[Mapping[str, Any]]) -> Iterable[ExchangeOrder]:
+    for item in raw:
+        order = model.exchange_order(item)
+        if order is not None:
+            yield order

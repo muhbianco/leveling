@@ -1,0 +1,766 @@
+{
+ "_nota": "Amostras decodificadas do protocolo do jogo (laboratório F0, 29/11/2026 ~11:15 BRT, conta do dono). Câmbio: ask = currency GOLD/offer DIAMOND, quantity = 💎 oferecidos, total = ouro pedido; bid = currency DIAMOND/offer GOLD, quantity = ouro oferecido, total = 💎 pedidos. Preço por 💎 = total/quantity (ask) ou quantity/total (bid). Listagens de câmbio duram 24 h.",
+ "config": {
+  "categories": [
+   "todos",
+   "equipamentos",
+   "armas",
+   "armadura",
+   "acessorios",
+   "consumiveis",
+   "materiais",
+   "especiais",
+   "sombra"
+  ],
+  "sorts": [
+   "recentes",
+   "antigos",
+   "preco-asc",
+   "preco-desc",
+   "quantidade",
+   "raridade",
+   "poder",
+   "rank"
+  ],
+  "durations_hours": [
+   {
+    "type": "Buffer",
+    "data": [
+     24,
+     6,
+     12,
+     48
+    ]
+   }
+  ],
+  "sale_fee": 0.1,
+  "listing_limit": 20,
+  "page_size": 24,
+  "price_max": 999999999999,
+  "quantity_max": 9999,
+  "exchange_gold_min": 1000,
+  "exchange_gold_max": 2000000000,
+  "exchange_diamond_min": 1,
+  "exchange_diamond_max": 1000000,
+  "diamond_deposit": 1,
+  "vip_listing_limit": 50,
+  "expanded_listing_limit": 100,
+  "expansion_gold": 10000000,
+  "order_limit": 20
+ },
+ "book": {
+  "total": 137,
+  "asks": 54,
+  "bids": 83,
+  "melhores_asks": [
+   {
+    "id": 517116,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 6462000,
+    "quantity": 9,
+    "total": 6462000,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "nawkz",
+    "created_at_ms": 1795908593821,
+    "expires_at_ms": 1795994993821
+   },
+   {
+    "id": 516802,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 7200000,
+    "quantity": 10,
+    "total": 7200000,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "kyfer",
+    "created_at_ms": 1795905054111,
+    "expires_at_ms": 1795991454111
+   },
+   {
+    "id": 514429,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 18575000,
+    "quantity": 25,
+    "total": 18575000,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "nawkz",
+    "created_at_ms": 1795887749460,
+    "expires_at_ms": 1795974149460
+   },
+   {
+    "id": 514428,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 18575000,
+    "quantity": 25,
+    "total": 18575000,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "nawkz",
+    "created_at_ms": 1795887745940,
+    "expires_at_ms": 1795974145940
+   },
+   {
+    "id": 513282,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 18725000,
+    "quantity": 25,
+    "total": 18725000,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "nawkz",
+    "created_at_ms": 1795878897062,
+    "expires_at_ms": 1795965297062
+   }
+  ],
+  "melhores_bids": [
+   {
+    "id": 521704,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 30,
+    "quantity": 19500000,
+    "total": 30,
+    "name": "Ouro",
+    "category": "cambio",
+    "def_id": "cambio:gold",
+    "offer_currency": "MARKET_CURRENCY_GOLD",
+    "seller_name": "torazinho",
+    "created_at_ms": 1795960755777,
+    "expires_at_ms": 1796047155777
+   },
+   {
+    "id": 521703,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 30,
+    "quantity": 19500000,
+    "total": 30,
+    "name": "Ouro",
+    "category": "cambio",
+    "def_id": "cambio:gold",
+    "offer_currency": "MARKET_CURRENCY_GOLD",
+    "seller_name": "torazinho",
+    "created_at_ms": 1795960753957,
+    "expires_at_ms": 1796047153957
+   },
+   {
+    "id": 521702,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 30,
+    "quantity": 19500000,
+    "total": 30,
+    "name": "Ouro",
+    "category": "cambio",
+    "def_id": "cambio:gold",
+    "offer_currency": "MARKET_CURRENCY_GOLD",
+    "seller_name": "torazinho",
+    "created_at_ms": 1795960752058,
+    "expires_at_ms": 1796047152058
+   },
+   {
+    "id": 521701,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 30,
+    "quantity": 19500000,
+    "total": 30,
+    "name": "Ouro",
+    "category": "cambio",
+    "def_id": "cambio:gold",
+    "offer_currency": "MARKET_CURRENCY_GOLD",
+    "seller_name": "torazinho",
+    "created_at_ms": 1795960750098,
+    "expires_at_ms": 1796047150098
+   },
+   {
+    "id": 521700,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 30,
+    "quantity": 19500000,
+    "total": 30,
+    "name": "Ouro",
+    "category": "cambio",
+    "def_id": "cambio:gold",
+    "offer_currency": "MARKET_CURRENCY_GOLD",
+    "seller_name": "torazinho",
+    "created_at_ms": 1795960748240,
+    "expires_at_ms": 1796047148240
+   }
+  ],
+  "preco_ask_top10": [
+   [
+    718000,
+    9,
+    "nawkz"
+   ],
+   [
+    720000,
+    10,
+    "kyfer"
+   ],
+   [
+    743000,
+    25,
+    "nawkz"
+   ],
+   [
+    743000,
+    25,
+    "nawkz"
+   ],
+   [
+    749000,
+    25,
+    "nawkz"
+   ],
+   [
+    777778,
+    10,
+    "fobado"
+   ],
+   [
+    799999,
+    10,
+    "sue"
+   ],
+   [
+    800000,
+    100,
+    "dreiqq"
+   ],
+   [
+    949999,
+    1,
+    "vvanderlei"
+   ],
+   [
+    949999,
+    1,
+    "vvanderlei"
+   ]
+  ],
+  "preco_bid_top10": [
+   [
+    650000,
+    30,
+    "torazinho"
+   ],
+   [
+    650000,
+    30,
+    "torazinho"
+   ],
+   [
+    650000,
+    30,
+    "torazinho"
+   ],
+   [
+    650000,
+    30,
+    "torazinho"
+   ],
+   [
+    650000,
+    30,
+    "torazinho"
+   ],
+   [
+    650000,
+    30,
+    "torazinho"
+   ],
+   [
+    648424,
+    19,
+    "A.Pedro"
+   ],
+   [
+    631789,
+    26,
+    "A.Pedro"
+   ],
+   [
+    625765,
+    35,
+    "A.Pedro"
+   ],
+   [
+    611750,
+    18,
+    "locodegole"
+   ]
+  ]
+ },
+ "minhas": {
+  "active": 4,
+  "limit": 50,
+  "cambio_encerradas_exemplo": [
+   {
+    "id": 519074,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_CANCELED",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 35249950,
+    "quantity": 50,
+    "total": 35249950,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "mear",
+    "mine": true,
+    "created_at_ms": 1795925110733,
+    "expires_at_ms": 1796011510733,
+    "closed_at_ms": 1795957539006
+   },
+   {
+    "id": 518999,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_SOLD",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 50,
+    "quantity": 32999950,
+    "total": 50,
+    "name": "Ouro",
+    "category": "cambio",
+    "def_id": "cambio:gold",
+    "offer_currency": "MARKET_CURRENCY_GOLD",
+    "seller_name": "mear",
+    "mine": true,
+    "created_at_ms": 1795924595565,
+    "expires_at_ms": 1796010995565,
+    "buyer_name": "sirgar",
+    "closed_at_ms": 1795924731486,
+    "deposit": 1
+   },
+   {
+    "id": 518530,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_CANCELED",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 7180010,
+    "quantity": 10,
+    "total": 7180010,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "mear",
+    "mine": true,
+    "created_at_ms": 1795920676825,
+    "expires_at_ms": 1796007076825,
+    "closed_at_ms": 1795957540142
+   },
+   {
+    "id": 518529,
+    "kind": "MARKET_KIND_EXCHANGE",
+    "status": "MARKET_STATUS_CANCELED",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 14379920,
+    "quantity": 20,
+    "total": 14379920,
+    "name": "Diamante",
+    "category": "cambio",
+    "def_id": "cambio:diamante",
+    "offer_currency": "MARKET_CURRENCY_DIAMOND",
+    "seller_name": "mear",
+    "mine": true,
+    "created_at_ms": 1795920670747,
+    "expires_at_ms": 1796007070747,
+    "closed_at_ms": 1795957541267
+   }
+  ],
+  "item_ativo_exemplo": [
+   {
+    "id": 521675,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 19,
+    "quantity": 1,
+    "total": 19,
+    "name": "Essência da Destruição Celestial",
+    "category": "materiais",
+    "def_id": "essencia-destruicao-celestial",
+    "slot": "tesouro",
+    "rarity": "monarca",
+    "level": 1,
+    "seller_name": "mear",
+    "mine": true,
+    "created_at_ms": 1795960489587,
+    "expires_at_ms": 1796046889587,
+    "deposit": 1
+   },
+   {
+    "id": 521671,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 19,
+    "quantity": 1,
+    "total": 19,
+    "name": "Essência da Destruição Celestial",
+    "category": "materiais",
+    "def_id": "essencia-destruicao-celestial",
+    "slot": "tesouro",
+    "rarity": "monarca",
+    "level": 1,
+    "seller_name": "mear",
+    "mine": true,
+    "created_at_ms": 1795960470577,
+    "expires_at_ms": 1796046870577,
+    "deposit": 1
+   }
+  ]
+ },
+ "pedidos_de_compra_exemplo": [
+  {
+   "id": 1087,
+   "status": "MARKET_ORDER_STATUS_OPEN",
+   "def_id": "insignia-marechal",
+   "name": "Insígnia de Marechal",
+   "category": "materiais",
+   "rarity": "lendario",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 5250000,
+   "quantity": 30,
+   "remaining": 30,
+   "buyer_name": "꧁༒𝕄𝕖𝕟𝕚༒꧂",
+   "created_at_ms": 1795955478164,
+   "expires_at_ms": 1796128278164
+  },
+  {
+   "id": 1086,
+   "status": "MARKET_ORDER_STATUS_OPEN",
+   "def_id": "insignia-marechal",
+   "name": "Insígnia de Marechal",
+   "category": "materiais",
+   "rarity": "lendario",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 5000000,
+   "quantity": 8,
+   "remaining": 8,
+   "buyer_name": "lula-sem-picanha",
+   "created_at_ms": 1795954641218,
+   "expires_at_ms": 1796127441218
+  },
+  {
+   "id": 1055,
+   "status": "MARKET_ORDER_STATUS_OPEN",
+   "def_id": "insignia-marechal",
+   "name": "Insígnia de Marechal",
+   "category": "materiais",
+   "rarity": "lendario",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 4000000,
+   "quantity": 4,
+   "remaining": 1,
+   "buyer_name": "bowenjoyer",
+   "created_at_ms": 1795918277778,
+   "expires_at_ms": 1796004677778
+  },
+  {
+   "id": 1014,
+   "status": "MARKET_ORDER_STATUS_OPEN",
+   "def_id": "insignia-marechal",
+   "name": "Insígnia de Marechal",
+   "category": "materiais",
+   "rarity": "lendario",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 3500000,
+   "quantity": 80,
+   "remaining": 80,
+   "buyer_name": "⸸ᴄʜɪɴᴀ⸸",
+   "created_at_ms": 1795880164988,
+   "expires_at_ms": 1795966564988
+  }
+ ],
+ "meus_pedidos_exemplo": [
+  {
+   "id": 828,
+   "status": "MARKET_ORDER_STATUS_CANCELED",
+   "def_id": "chave-ogro-tirano",
+   "name": "Chave do Ogro Tirano",
+   "category": "materiais",
+   "rarity": "epico",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 145000,
+   "quantity": 100,
+   "remaining": 100,
+   "buyer_name": "mear",
+   "mine": true,
+   "created_at_ms": 1795724962866,
+   "expires_at_ms": 1795897762866,
+   "closed_at_ms": 1795802449509
+  },
+  {
+   "id": 827,
+   "status": "MARKET_ORDER_STATUS_CANCELED",
+   "def_id": "chave-matriarca-tumular",
+   "name": "Chave da Matriarca Tumular",
+   "category": "materiais",
+   "rarity": "epico",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 145000,
+   "quantity": 100,
+   "remaining": 100,
+   "buyer_name": "mear",
+   "mine": true,
+   "created_at_ms": 1795724916197,
+   "expires_at_ms": 1795811316197,
+   "closed_at_ms": 1795802450834
+  },
+  {
+   "id": 694,
+   "status": "MARKET_ORDER_STATUS_EXPIRED",
+   "def_id": "chave-matriarca-tumular",
+   "name": "Chave da Matriarca Tumular",
+   "category": "materiais",
+   "rarity": "epico",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "unit_price": 145000,
+   "quantity": 100,
+   "remaining": 7,
+   "buyer_name": "mear",
+   "mine": true,
+   "created_at_ms": 1795631100819,
+   "expires_at_ms": 1795717500819,
+   "closed_at_ms": 1795717543900
+  }
+ ],
+ "vitrine_exemplo": [
+  [
+   {
+    "id": 521871,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 1000000,
+    "quantity": 1,
+    "total": 1000000,
+    "name": "Capa da Tormenta",
+    "category": "armadura",
+    "def_id": "capa-de-kaisel",
+    "slot": "capa",
+    "rarity": "monarca",
+    "level": 110,
+    "seller_name": "pairosouza",
+    "created_at_ms": 1795961862582,
+    "expires_at_ms": 1796048262582
+   },
+   {
+    "id": 521870,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 10000,
+    "quantity": 1,
+    "total": 10000,
+    "name": "Botas de Assassino",
+    "category": "armadura",
+    "def_id": "botas-assassino",
+    "slot": "botas",
+    "rarity": "raro",
+    "level": 270,
+    "seller_name": "bellphegor",
+    "created_at_ms": 1795961843540,
+    "expires_at_ms": 1796048243540
+   }
+  ],
+  [
+   {
+    "id": 521814,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 1998888,
+    "quantity": 1,
+    "total": 1998888,
+    "name": "Chave da Cripta Sem Eco",
+    "category": "materiais",
+    "def_id": "chave-cripta-sem-eco",
+    "slot": "tesouro",
+    "rarity": "epico",
+    "level": 1,
+    "seller_name": "arklen",
+    "created_at_ms": 1795961574332,
+    "expires_at_ms": 1796047974332
+   },
+   {
+    "id": 521774,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 299999,
+    "quantity": 22,
+    "total": 6599978,
+    "name": "Chave do Exército do Monarca",
+    "category": "materiais",
+    "def_id": "chave-exercito-do-monarca",
+    "slot": "tesouro",
+    "rarity": "epico",
+    "level": 1,
+    "seller_name": "excravo",
+    "created_at_ms": 1795961343794,
+    "expires_at_ms": 1796047743794
+   }
+  ],
+  [
+   {
+    "id": 521575,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_GOLD",
+    "unit_price": 270000,
+    "quantity": 114,
+    "total": 30780000,
+    "name": "Pedra de Encantamento",
+    "category": "especiais",
+    "def_id": "pedra-encantamento",
+    "slot": "tesouro",
+    "rarity": "comum",
+    "level": 1,
+    "seller_name": "zardranis",
+    "created_at_ms": 1795960023983,
+    "expires_at_ms": 1796132823983
+   },
+   {
+    "id": 521539,
+    "kind": "MARKET_KIND_ITEM",
+    "status": "MARKET_STATUS_ACTIVE",
+    "currency": "MARKET_CURRENCY_DIAMOND",
+    "unit_price": 1,
+    "quantity": 119,
+    "total": 119,
+    "name": "Pedra de Encantamento",
+    "category": "especiais",
+    "def_id": "pedra-encantamento",
+    "slot": "tesouro",
+    "rarity": "comum",
+    "level": 1,
+    "seller_name": "acais",
+    "created_at_ms": 1795959800266,
+    "expires_at_ms": 1796046200266
+   }
+  ]
+ ],
+ "historico_exemplo": [
+  {
+   "id": 283730,
+   "listing_id": 517116,
+   "kind": "MARKET_KIND_EXCHANGE",
+   "def_id": "cambio:diamante",
+   "name": "Diamante",
+   "category": "cambio",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "quantity": 9,
+   "unit_price": 6462000,
+   "total": 6462000,
+   "net": 6462000,
+   "sold_at_ms": 1795961855106
+  },
+  {
+   "id": 283729,
+   "listing_id": 516802,
+   "kind": "MARKET_KIND_EXCHANGE",
+   "def_id": "cambio:diamante",
+   "name": "Diamante",
+   "category": "cambio",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "quantity": 10,
+   "unit_price": 7200000,
+   "total": 7200000,
+   "net": 7200000,
+   "sold_at_ms": 1795961855106
+  },
+  {
+   "id": 283728,
+   "listing_id": 517115,
+   "kind": "MARKET_KIND_EXCHANGE",
+   "def_id": "cambio:diamante",
+   "name": "Diamante",
+   "category": "cambio",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "quantity": 9,
+   "unit_price": 6462000,
+   "total": 6462000,
+   "net": 6462000,
+   "sold_at_ms": 1795961840859
+  },
+  {
+   "id": 283727,
+   "listing_id": 517114,
+   "kind": "MARKET_KIND_EXCHANGE",
+   "def_id": "cambio:diamante",
+   "name": "Diamante",
+   "category": "cambio",
+   "currency": "MARKET_CURRENCY_GOLD",
+   "quantity": 9,
+   "unit_price": 6462000,
+   "total": 6462000,
+   "net": 6462000,
+   "sold_at_ms": 1795961840859
+  }
+ ],
+ "correio_exemplo": [
+  {
+   "id": 786712,
+   "kind": "market",
+   "subject_key": "mail:subject.market_sale",
+   "params": [
+    {
+     "key": "total",
+     "value": "2650000"
+    },
+    {
+     "key": "fee",
+     "value": "265000"
+    },
+    {
+     "key": "deposit",
+     "value": "0"
+    },
+    {
+     "key": "item",
+     "value": "Insígnia de Comandante"
+    },
+    {
+     "key": "qty",
+     "value": "5"
+    }
+   ],
+   "created_at_ms": 1795960749228,
+   "claimed_at_ms": 1795960782360
+  }
+ ]
+}

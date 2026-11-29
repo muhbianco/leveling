@@ -21,6 +21,9 @@ from app.auth import AuthService
 from app.config import Settings
 from app.display import Display
 from app.game import GameDriver
+from app.market.feed import MarketFeed
+from app.market.ledger import Ledger
+from app.market.runner import MarketRunner
 from app.oidc import OidcClient
 from app.slots import (
     AccountStore,
@@ -47,6 +50,14 @@ def _log_supervisor_end(task: asyncio.Task[None]) -> None:
         logger.error("supervisor %s stopped: %r", task.get_name(), exc, exc_info=exc)
 
 
+def _log_market_end(task: asyncio.Task[None]) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("market %s stopped: %r", task.get_name(), exc, exc_info=exc)
+
+
 def runtime_factory(
     cfg: Settings,
     pw: Playwright,
@@ -61,8 +72,15 @@ def runtime_factory(
         display = Display(cfg, display_name, vnc_port) if cfg.manage_display else None
         if display is not None:
             await display.start()
+        # Mercado só nos slots de MARKET_EMAILS (o caçador é conferido a cada ciclo do runner).
+        feed = MarketFeed() if cfg.market_enabled_for(record.email) else None
         driver = GameDriver(
-            cfg, pw, slot_dir / "profile", display_name, proxy_pac=cfg.proxy_pac(record.id)
+            cfg,
+            pw,
+            slot_dir / "profile",
+            display_name,
+            proxy_pac=cfg.proxy_pac(record.id),
+            market=feed,
         )
         store = StateStore(slot_dir / "state.json")
         await store.load()
@@ -77,7 +95,15 @@ def runtime_factory(
         task = asyncio.create_task(supervisor.run(), name=f"supervisor-{record.id}")
         task.add_done_callback(_log_supervisor_end)
         logger.info("slot %s started (desired_on=%s)", record.id, store.power.desired_on)
-        return SlotRuntime(record, store, supervisor, driver, vnc_port, display, task)
+        runtime = SlotRuntime(record, store, supervisor, driver, vnc_port, display, task)
+        if feed is not None:
+            ledger = await asyncio.to_thread(Ledger.open, slot_dir / "market.db")
+            runner = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger)
+            runtime.market = runner
+            runtime.market_task = asyncio.create_task(runner.run(), name=f"market-{record.id}")
+            runtime.market_task.add_done_callback(_log_market_end)
+            logger.info("slot %s market %s", record.id, cfg.market_mode)
+        return runtime
 
     return build
 

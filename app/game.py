@@ -2,8 +2,12 @@
 
 Tudo aqui é observação passiva, menos o login: o sinal de vida vem dos eventos de WebSocket do
 próprio jogo (CDP, a página não vê), os textos de bloqueio vêm das respostas de locale que o jogo
-já baixa, e a sonda do DOM só lê. Nenhum script é injetado e nada é clicado dentro do jogo.
+já baixa, e a sonda do DOM só lê. Nenhum script fica injetado e o supervisor não clica no jogo.
 Seletores e textos do jogo ficam concentrados neste arquivo.
+
+Exceção (29/11/2026, só nos slots de MARKET_EMAILS): a rotina de mercado (`app/market`) recebe os
+quadros do WebSocket e o bundle do esquema por `market`, e navega no Mercado por `evaluate`
+(funções JS de uma execução, cliques sintéticos `isTrusted=false`; nada fica na página).
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from collections.abc import Callable
@@ -92,6 +97,15 @@ LOGIN_PASSWORD = "#slAuth-password"  # noqa: S105 (seletor)
 LOGIN_SUBMIT = "#slAuthForm button[type=submit]"
 
 LOCALE_PATHS = ("/locales/pt-BR/auth.json", "/locales/pt-BR/errors.json")
+# Bundle com os descritores do protocolo (nome com hash, muda a cada build do cliente).
+PROTO_BUNDLE_RE = re.compile(r"^/assets/proto-gen-[\w-]+\.js$")
+# O link de pré-carga do mesmo bundle, para buscar de novo quando a resposta não foi vista.
+PROTO_BUNDLE_HREF_JS = """() => {
+  const link = [...document.querySelectorAll('link[rel="modulepreload"]')]
+    .find((l) => /\\/assets\\/proto-gen-[\\w-]+\\.js$/.test(l.getAttribute('href') || ''));
+  return link ? link.href : null;
+}"""
+MARKET_EVAL_TIMEOUT_S = 30.0
 
 CHROMIUM_ARGS = (
     "--window-position=0,0",
@@ -112,6 +126,13 @@ CHROMIUM_ARGS = (
     # e endereço roubando 88 px nem recebendo clique por engano. F11 na tela remota sai e volta.
     "--start-fullscreen",
 )
+
+
+class MarketTap(Protocol):
+    """Quem recebe os quadros e o esquema do jogo (app.market.feed.MarketFeed)."""
+
+    def on_frame(self, payload: bytes) -> None: ...
+    def load_bundle(self, js: str) -> bool: ...
 
 
 class Driver(Protocol):
@@ -175,8 +196,10 @@ class GameDriver:
         display: str,
         clock: Callable[[], float] = time.monotonic,
         proxy_pac: str | None = None,
+        market: MarketTap | None = None,
     ) -> None:
         self._settings = settings
+        self._market = market
         self._pw = playwright
         self._profile = profile_dir
         self._display = display
@@ -293,8 +316,10 @@ class GameDriver:
         self._touch()
         ws.on("framereceived", self._on_frame)
 
-    def _on_frame(self, _payload: str | bytes) -> None:
+    def _on_frame(self, payload: str | bytes) -> None:
         self._touch()
+        if self._market is not None and isinstance(payload, bytes):
+            self._market.on_frame(payload)
 
     def _touch(self) -> None:
         self._last_signal = self._clock()
@@ -304,6 +329,19 @@ class GameDriver:
         if path in LOCALE_PATHS and response.ok:
             task = asyncio.get_running_loop().create_task(self._read_locale(path, response))
             task.add_done_callback(_log_task_error)
+        elif self._market is not None and response.ok and PROTO_BUNDLE_RE.match(path):
+            task = asyncio.get_running_loop().create_task(self._read_bundle(response))
+            task.add_done_callback(_log_task_error)
+
+    async def _read_bundle(self, response: Response) -> None:
+        if self._market is None:
+            return
+        try:
+            text = await response.text()
+        except PlaywrightError as exc:
+            logger.info("proto bundle unreadable: %s", type(exc).__name__)
+            return
+        self._market.load_bundle(text)
 
     async def _read_locale(self, path: str, response: Response) -> None:
         try:
@@ -397,6 +435,32 @@ class GameDriver:
                 await page.locator(LOGIN_SUBMIT).click(timeout=ACTION_TIMEOUT_MS)
                 return
         raise LoginFormError
+
+    # --- mercado (só nos slots de MARKET_EMAILS) --------------------------------------------------
+
+    async def evaluate(
+        self, script: str, arg: Any = None, wait_s: float = MARKET_EVAL_TIMEOUT_S
+    ) -> Any:
+        """Executa uma função JS de uma vez na página do jogo (app/market/ui.py). Sobe
+        `PlaywrightError` com o navegador fechado ou a página recarregando."""
+        page = self._page
+        if page is None or self._gone or page.is_closed():
+            raise PlaywrightError("navegador fechado")
+        return await asyncio.wait_for(page.evaluate(script, arg), wait_s)
+
+    async def fetch_proto_bundle(self) -> str | None:
+        """Busca de novo o bundle do esquema (quando a resposta da página não foi vista): o mesmo
+        arquivo estático que o jogo carrega, pelo contexto do próprio navegador."""
+        page = self._page
+        if page is None or self._gone or page.is_closed():
+            return None
+        href = await asyncio.wait_for(page.evaluate(PROTO_BUNDLE_HREF_JS), PROBE_TIMEOUT_S)
+        if not isinstance(href, str) or not PROTO_BUNDLE_RE.match(urlsplit(href).path):
+            return None
+        response = await page.context.request.get(href, timeout=NAV_TIMEOUT_MS)
+        if not response.ok:
+            return None
+        return await response.text()
 
     async def screenshot(self) -> bytes | None:
         page = self._page

@@ -400,6 +400,16 @@ def build_router(settings: Settings) -> APIRouter:
         items = [] if runtime is None else [asdict(e) for e in runtime.store.events(limit)]
         return JSONResponse({"events": items}, headers={"Cache-Control": "no-store"})
 
+    @router.get("/api/market")
+    async def market(svc: Svc, sess: ReadSession) -> JSONResponse:
+        """Rotina de mercado do slot da sessão (só nos slots de MARKET_EMAILS). Só leitura."""
+        runtime = _runtime(svc, sess)
+        if runtime.market is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
+        payload = runtime.market.status()
+        payload.update(await asyncio.to_thread(runtime.market.ledger_report))
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
     @router.get("/api/screenshot")
     async def screenshot(svc: Svc, sess: ReadSession) -> Response:
         runtime = _runtime(svc, sess)

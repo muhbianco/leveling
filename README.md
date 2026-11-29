@@ -142,6 +142,7 @@ keeper também sai e espera o dono.
 
 - **Só fica conectado.** Nenhum script injetado na página, nenhum clique dentro do jogo e nenhum
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
+  Exceção: a rotina de mercado, só na conta do dono (ver "Rotina de mercado").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -171,6 +172,43 @@ keeper também sai e espera o dono.
   sozinho continua valendo: perder a sessão depois de jogar desliga o keeper e abre o "keeper
   assume" mesmo com alguém olhando a tela (12/11/2026: o modo manual segurou o aviso).
 - **Se a caçada não continuar sozinha** depois que o servidor assume, retome pela tela remota.
+
+## Rotina de mercado (`app/market`, só a conta do dono)
+
+Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
+
+- **Exceção à regra "só fica conectado":** vale só para os slots de `MARKET_EMAILS`, com a conta
+  ativa em `MARKET_GAME_USERS`.
+- **O que muda nesses slots:** o robô navega no Mercado por cliques sintéticos no DOM
+  (`element.click()`, `isTrusted=false`; nada fica injetado).
+- **O que continua igual:** sem disfarce, sem simular presença e sem responder anti-AFK. AFK,
+  modal desconhecido ou janela aberta = não mexe.
+- **Lê pelo protocolo, age pela tela:**
+  - os quadros do WebSocket que o cliente já recebe são decodificados com o esquema que a própria
+    página baixa (`/assets/proto-gen-*.js`, envelope `wire_v2` com lote e LZ4);
+  - book inteiro, minhas vendas, venda feita, correio, saldo e pedras/chaves vêm por eles;
+  - o robô nunca monta mensagem de protocolo.
+- **F1 (este código): `MARKET_MODE=shadow`.**
+  - A cada 10 min (2 min depois de uma venda, até 15 min no frio) abre o Mercado, lê, fecha e
+    calcula o plano. A trava (`guard.py`) confere; tudo vai para o livro e para os eventos.
+  - **Não posta nem cancela nada:** a interface da F1 não tem essas ações.
+  - Só roda jogando e sem ninguém na tela remota.
+- **Livro:** `/data/slots/<n>/market.db` (SQLite, 600).
+  - O que guarda: lotes de cristal com custo, fills, decisões e a série de preços.
+  - Na primeira leitura importa o capital de giro, isto é, o saldo menos a base (100💎 + 30M de
+    ouro).
+  - Não se recupera por login: precisa de backup antes do `live` (F6).
+- **Painel:** card "Mercado" (`/api/market`), só no slot que tem mercado.
+- **Env:**
+  - `MARKET_MODE`: `off` por padrão;
+  - `MARKET_EMAILS`;
+  - `MARKET_GAME_USERS`;
+  - `MARKET_FRIENDS`: padrão `acais`, nunca ultrapassado no book;
+  - `MARKET_BASE_DIAMONDS` e `MARKET_BASE_GOLD`;
+  - `MARKET_INTERVAL_S`.
+- **Laboratório:** ferramentas em `docs/mercado/lab/ferramentas/`.
+  - O container descartável da imagem entra com a conta do dono num perfil novo.
+  - A conta não pode estar aberta em outro lugar.
 
 ## Arquitetura
 

@@ -1,0 +1,773 @@
+# Rotina de mercado dentro do keeper — plano
+
+Escrito em 29/11/2026. Fontes:
+
+- **Sessão "trade 1" do claude.ai:** 21/11 15:15 → 29/11 08:40 BRT, 165 mensagens, 2.935 execuções
+  de JS na aba do jogo. Foram lidas as regras, a memória "Leveling Idle Cambio", o `rt.js` e os
+  resultados de cada execução.
+- **Código do keeper:** `3db32fd`, o que está no ar.
+- **Esquema do protocolo do jogo:** decodificado do bundle público (`proto-gen-*.js`), em `lab/`.
+
+**Laboratório ao vivo:** 29/11, 11:10–11:22 BRT, com a conta do dono num container descartável na
+hel1, só leitura. O resultado está na seção 2b e em `lab/amostras.json`. As ações (postar e
+cancelar) ainda não foram testadas pelo robô.
+
+## 0. Resumo das decisões
+
+1. **Só a conta do dono.** Liga com três condições ao mesmo tempo:
+   - o e-mail do slot está em `MARKET_EMAILS`;
+   - o caçador ativo está em `MARKET_GAME_USERS`;
+   - o slot está jogando.
+
+   Se o dono assume o jogo no PC, o keeper sai e o mercado para junto: "enquanto o jogo estiver no
+   keeper, a rotina roda".
+2. **Lê pelo protocolo, age pela interface.** O keeper já escuta os quadros do WebSocket do jogo.
+   Passa a decodificar, de forma passiva, as mensagens de mercado, correio e inventário: book
+   inteiro, ordem criada ou cancelada com id, venda com valor exato e correio que chegou. As
+   ações continuam sendo cliques no DOM, o mesmo caminho do jogador e do `rt.js`. O keeper nunca
+   monta mensagem de protocolo à mão.
+3. **Motor determinístico + Claude como conselheiro.** A rotina de 2 em 2 min a 15 em 15 min
+   (correio, reposicionar, vender pedra) é código puro e testável. O Claude (API, Opus 5.5) entra
+   só nas decisões de julgamento:
+   - quantos lotes de cada tamanho;
+   - declarar pivô;
+   - teto das chaves;
+   - relatório e perguntas pelo painel.
+
+   Toda saída do Claude passa por esquema JSON e por uma trava em código antes de virar clique.
+4. **Trava dura (guard) em código.** Ela vale acima de qualquer plano, inclusive do Claude:
+   - nunca vender cristal abaixo do custo, salvo pivô (seção 4b);
+   - nunca mexer no que não foi o robô que criou;
+   - nunca aceitar ordem de outro, salvo chave barata na vitrine (seção 4b);
+   - nunca tocar na base: **100💎 + 30M de ouro**.
+5. **API sem teto de gasto por enquanto** (decisão do dono, 29/11). Usa a mesma chave da
+   api-agents e do study-bot. Ela é copiada para o keeper do lado da hel1, sem passar pelo Claude.
+   - O custo diário aparece no painel.
+   - Há só uma trava contra disparo (bug em laço): no máximo 60 chamadas por hora.
+   - O crédito é o mesmo da api-agents dos clientes. O custo é revisto quando a rotina
+     estabilizar.
+6. **Sombra antes de valer.** O modo `shadow` calcula e registra tudo sem clicar. Ele roda 24–48 h
+   comparando com o que a trade 1 faria, antes do modo `live`.
+7. **O que muda na linha do keeper.** Hoje ele "só fica conectado: nenhum script injetado e nenhum
+   clique dentro do jogo". Para a conta do dono isso muda. Continua valendo:
+   - sem disfarce;
+   - sem forjar header, UA ou fingerprint;
+   - sem simular presença;
+   - sem responder anti-AFK.
+
+   Ver seção 1.
+
+## 1. Escopo e limites
+
+**Entra no v1:**
+
+- câmbio cristal↔ouro (book);
+- correio do mercado;
+- venda de Pedra de Encantamento na vitrine;
+- pedidos de compra de pedra e de chaves ("pescar chave barata");
+- livro de lotes e lucro;
+- card no painel.
+
+**Fica de fora do v1 (só com pedido):**
+
+- rodar masmorra (o `dg.js` da trade 1);
+- vender equipamento;
+- sombras;
+- comprar anúncio de vitrine de outro jogador, **exceto as 4 chaves de pedra abaixo do teto**
+  (seção 4b);
+- Recompensa Diária (nunca);
+- essência.
+
+**Regra 16 ("evitar comportamento de bot").** É lida como cadência contida, para não martelar o
+servidor. Não é disfarce. Na prática:
+
+- Os cliques são `element.click()` disparados no DOM pela página (`isTrusted=false`), como no
+  `rt.js`. O jogo só conta presença com evento `isTrusted` (lido do cliente em 02/11), então a
+  rotina não "parece" um jogador ativo e não segura sessão por presença.
+- Mouse e teclado do Playwright (eventos confiáveis) não são usados.
+- Nada de atraso aleatório "humano" para enganar detecção. As pausas existem porque a interface
+  precisa delas.
+- AFK ou modal estranho: a rotina **para e avisa**, como a trade 1 fazia ("Anti-AFK: nunca clico").
+  Em 8 dias de trade 1 com cliques sintéticos: **0** AFK.
+
+**Risco de conta.** Não se sabe se o jogo proíbe automação de mercado. A conta é a principal do
+dono. A decisão de rodar é dele. A condição combinada com o dev (Jumpy, 06/11) continua: **sem
+troca de itens ou gold entre as contas do keeper**. O robô nunca toma ordem de ninguém. Ele só
+posta, então um jogador do keeper pode até levar uma ordem nossa, mas o robô nunca negocia direto
+com Acais ou Erudhir.
+
+## 2. O que a trade 1 ensinou (laboratório offline)
+
+### Mecânica do câmbio
+
+- **Dois lados simétricos.** "Anunciar Diamante" é vender cristal por ouro (ask). "Anunciar
+  Ouro" é oferecer ouro por cristal (bid). O preço é por 💎.
+- **O lote sai inteiro.** A contraparte leva a ordem toda: "a ordem só casa com o tamanho exato".
+  Por isso as paredes de 100 não competem com lote de 5/10, e um lote de 50 só enche com quem quer
+  50.
+- **Garantia.** Cada ordem do book, compra ou venda, prende 1💎 de garantia (`deposit` no
+  protocolo).
+- **Sem taxa.** O câmbio não cobra. A vitrine cobra 10% (`sale_fee`).
+- **Página 1 = 10 linhas por lado** (o `cp()` da trade 1 lê 10). O protocolo devolve o book
+  inteiro (`MarketExchangeBookResult.listings`, `truncated`).
+- **Onde aparece o fill:**
+  - **Minhas vendas → ENCERRADOS:** cada ordem fechada com contraparte e valor ("10 Diamante /
+    vendido para Milkerr / 5.079.600").
+  - **Correio:** o dinheiro chega como "Venda no Mercado: Diamante" e precisa ser reivindicado.
+- **Correio misturado.** Recompensa Diária e itens devolvidos dividem a caixa. Com Recompensa
+  pendente, "REIVINDICAR TUDO" pegaria a Recompensa. A trade 1 resolveu assim: reivindicar só as
+  linhas Mercado/Devolução (regra 17 vale mais que a 19).
+- **Badge do SOCIAL.** Pode ser da Guilda. O número do Correio está no item do menu (ou em
+  `MailPush.count.unclaimed`).
+- **Ordens expiram** (`expires_at_ms`). Vitrine e pedido de compra: 2 dias.
+
+### Chaves e pedra
+
+Lido da tela de drops pela trade 1 em 21–22/11. Confirmado no laboratório para as 4 chaves
+(seção 2b).
+
+- **Ogro Tirano e Matriarca Tumular dão o mesmo pacote.**
+  - 25% por vitória de Pacote Épico (3 Pedras + 2 épicas).
+  - Na 3ª vitória sem pacote, ele vem garantido.
+  - **Piso:** 1 pedra/chave.
+  - **Média:** 1/(0,25·1 + 0,1875·2 + 0,5625·3) = 0,432 pacote/chave ≈ **1,30 pedra/chave**.
+- **Ninho da Tormenta (capa):** 4%/vitória, pity 30. É aposta, não piso.
+- **Teto da chave pelo piso, com a taxa da vitrine e margem m:**
+  `chave_max = P_pedra × 0,9 × 1 / (1+m)`. Com m = 10% dá **0,818 × P_pedra**. Com a pedra a
+  195k (27/11): ~159k. Bate com "antes pagávamos até 150k".
+- **Preço de venda da pedra (regra da trade 1):** 1 abaixo do anúncio onde a vitrine soma 150
+  pedras. Piso: 150k e `custo ÷ 0,9`.
+
+### Mercado
+
+- O cristal subiu de ~470k (21/11) para ~705k (29/11) no menor ask de lote ≤ 30.
+- Spread dos lotes pequenos: 9–18%.
+- Madrugada quase parada.
+- Baleias põem paredes de 100 (ds_, dreiqq, lost-from-light).
+
+### Resultado da trade 1
+
+- Câmbio acumulado ≈ **+105M** de ouro, com a base de cristal preservada.
+- Pedras das chaves: dezenas de milhões. Exemplos:
+  - 21/11: +9,1M (Matriarca);
+  - 23/11: ~+12,5M (Ogro);
+  - 27/11: 212 pedras por ~37,2M líquidos.
+
+### O que quebrou
+
+- **Quase toda parada veio da ponte claude.ai↔Chrome:**
+  - extensão desconectada;
+  - turno interrompido;
+  - aba recarregada (pedia para reinjetar o `rt.js`);
+  - noite inteira parada.
+
+  O keeper elimina isso: a página é dele.
+- **Interface, em ~2.900 execuções:**
+  - "cotação diferente da esperada" 3× (a checagem barrou);
+  - ordem não achada 4×;
+  - modal ausente 2–3×;
+  - botão ausente 6×;
+  - dock ausente 2×.
+- **Janela do usuário aberta: 312 ciclos.** Receptáculos, Guilda, Exército, Forja… A rotina
+  pausou certo.
+- **Modais desconhecidos:** sobretudo aviso de Guerra de Times e modal de anúncio que ficou
+  aberto.
+
+### Estado herdado (laboratório, 11:15 de 29/11)
+
+- **Saldo:** 38,5M de ouro e 323💎.
+- **Nenhuma ordem de câmbio aberta.** Os 4 asks da trade 1 aparecem como **cancelados** em
+  ENCERRADOS: 50@704.999, 20@718.996, 10@718.001 e 5@720.701, cancelados depois das 09:09.
+  Os lotes (custos 659.999, 673.996, 673.001 e 675.701) voltaram para o cristal livre.
+- **Anúncios ativos (4/50) são do dono:** Essência da Destruição Celestial ×2 (19💎), Insígnia de
+  Comandante ×2 (530k) e a sombra Louva-a-deus Imperial (10💎). O robô **não** toca.
+- **Pedidos de compra abertos:** 0/20.
+- **Chaves na mão:** Rei da Ruína 180, Imperatriz Louva-a-deus 69, Exército do Monarca 49,
+  Colmeia Rubra 37, Capitão Amaldiçoado 31. **Nenhuma das 4 de pedra.**
+- **Pity das 4 chaves de pedra:** Ogro 0/3, Matriarca 1/3, Colosso 0/3, Minotauro 1/3.
+
+## 2b. Laboratório ao vivo (29/11)
+
+**Como foi feito:**
+
+- **Ambiente:** container descartável da imagem do keeper (`3db32fd`), com teto de 2,5 núcleos como
+  o slot, perfil novo e o arquivo de segredos montado só leitura.
+- **Entrada:** login com senha em ~15 s; depois do reinício, retomada pela sessão sem senha.
+- **Ações no jogo:** só navegação e leitura, por cliques sintéticos. Nada foi postado,
+  cancelado, reivindicado ou comprado.
+- **Limpeza no fim:** container removido, perfil (com o token) e quadros apagados com `shred`. O
+  slot 1 de produção ficou desligado o tempo todo.
+- **Ferramentas:** `lab/ferramentas/` (script do container, envio sem corrida, decodificador).
+
+**Protocolo (confirmado ao vivo):**
+
+- **Quadro do servidor:**
+  - começa com byte ≠ 0: é `ServerMessage` protobuf cru;
+  - `00 03`: LZ4 em bloco (varint do tamanho + dados);
+  - `00 01`: lote de subquadros com prefixo varint;
+  - `00 04`/`00 05`: estado de entidades, fora do interesse.
+
+  O book, "minhas vendas" e o histórico chegam em lote LZ4 (8–11 KB). O decodificador do keeper
+  precisa abrir esse envelope. São ~30 linhas, como o `sj`/`Die` do cliente (já validado no
+  laboratório, em Python).
+- **Book inteiro em `market_response.exchange_book`:** 137 ordens, 54 vendas e 83 compras.
+  - **Venda (ask):** `currency=GOLD`, `offer_currency=DIAMOND`, `quantity` = 💎 oferecidos,
+    `total` = ouro pedido.
+  - **Compra (bid):** `currency=DIAMOND`, `offer_currency=GOLD`, `quantity` = ouro oferecido,
+    `total` = 💎 pedidos.
+  - **Preço por 💎:** `total/quantity` (ask) ou `quantity/total` (bid).
+  - Cada ordem traz `id`, `seller_name`, `created_at_ms`, `expires_at_ms` e `mine`.
+- **Ordem de câmbio dura 24 h.** O formulário do câmbio não tem escolha de duração. O motor
+  precisa renovar antes de vencer (ou tratar a devolução).
+- **A tela agrupa ordens iguais** do mesmo jogador ("×3"). A página 1 tem 10 linhas por lado e
+  setas ‹ ›. O protocolo traz cada ordem separada.
+- **`MarketConfig` real:**
+  - `order_limit` = 20 pedidos de compra;
+  - `listing_limit` = 20, `vip_listing_limit` = 50 (a conta tem 50) e
+    `expanded_listing_limit` = 100 por 10M de ouro;
+  - `diamond_deposit` = 1;
+  - `sale_fee` = 0,1;
+  - `durations_hours` = 6/12/24/48;
+  - câmbio: ouro 1.000–2.000.000.000, 💎 1–1.000.000;
+  - `page_size` = 24.
+- **Confirmações com id:**
+  - `MarketCreated` traz o anúncio completo;
+  - `MarketCanceled` traz `id` e `to_mail`;
+  - `MarketOrderDone` e `MarketOrderCanceled` (com `refunded`) servem para pedido de compra.
+- **Correio estruturado.** Exemplo de entrada: `kind=market`,
+  `subject_key=mail:subject.market_sale`, params total/fee/deposit/item/qty. O total histórico
+  da caixa: 1.386 entradas.
+- **`history` = as últimas 100 vendas do mercado inteiro** (câmbio, itens, chaves), com preço e
+  hora. Serve de cotação.
+- **Volume de quadros:** ~5 mil quadros de lote em 7 min de jogo. O filtro por campo é
+  obrigatório.
+
+**Interface e tempos** (teto de 2,5 núcleos, CPU do container a 250% e 99% dos períodos
+estrangulados pelo WebGL em software):
+
+| Passo | Tempo |
+|---|---|
+| abrir o Mercado | 0,9–1,5 s |
+| Câmbio, os 2 lados + página 2 | 6,2 s |
+| Pedidos de compra (abertos + meus) | 8,9 s |
+| Vitrine, 2 buscas | 8,3 s |
+| Histórico | 3,0 s |
+| volta completa | 28 s |
+
+- **Timeouts:** 30 s por passo e 120 s por ciclo.
+- **No login abre a janela "Jornal"** (`.slPanel-news`). A trade 1 tratava qualquer janela aberta
+  como "do usuário" e pausava. O keeper fecha as janelas do sistema conhecidas quando ninguém está
+  na tela remota.
+
+**Mercado às 11:17:**
+
+- **Câmbio:** melhor ask de lote ≤ 30 = 718.000 (nawkz, 9💎). Melhor bid = 650.000 (parede do
+  torazinho, 6 × 30💎). Spread de ~68k (9,5%).
+- **Pedra de Encantamento:** menor anúncio em ouro = **250.000** (leozinho, ×212). Os outros
+  estão a 270–295k. Há anúncios a "1" por unidade (outra moeda, ou só oferta): a cotação filtra
+  por `currency=GOLD`.
+- **Pedidos de compra de chave** de outros jogadores:
+  - Ogro Tirano a 175k (×200) e 170k (×50);
+  - Minotauro a 225k (×60);
+  - Matriarca Tumular: nenhum pedido; na vitrine, 420k (×141).
+
+**As 4 chaves de pedra** (tela de masmorras):
+
+| Chave | Rank | Pacote a cada vitória (25%, garantido em 3) |
+|---|---|---|
+| Ogro Tirano | Pesadelo, Nv 141 | Épico (Luvas/Botas) + 3 Pedras |
+| Matriarca Tumular | Pesadelo, Nv 191 | Épico (Cinto/Capa) + 3 Pedras |
+| Minotauro do Labirinto | Infernal, Nv 241 | Lendário (Arma/Luvas) + 3 Pedras |
+| Colosso Glacial | Monarca, Nv 291 | Lendário (Peitoral/Capacete) + 3 Pedras |
+
+Com a pedra a 250k:
+
+- **Teto pelo piso** (1 pedra/chave, taxa de 10%, margem de 10%): **~205k por chave**.
+- **Pela média** (1,3 pedra/chave): ~265k.
+- A peça Lendária do Colosso e do Minotauro tem valor à parte, e o teto não conta com ela.
+
+O Ogro a 175k nos pedidos alheios está abaixo do teto. A Matriarca a 420k e o Minotauro a 490k
+na vitrine estão muito acima.
+
+## 3. Protocolo do jogo (o que dá para ler sem clicar)
+
+Do bundle público (`lab/market-mail-proto.txt`, `lab/envelope-campos.txt`,
+`lab/inventory-proto.txt`). O `ServerMessage` carrega, entre outros:
+
+| Campo do envelope | Mensagem | Para quê |
+|---|---|---|
+| 210 `market_response` | `MarketResponse` | book inteiro (`exchange_book`), minhas ordens (`MarketMyListings`), criada/cancelada (com id), preço médio (`MarketPriceHintResult`), configuração (`MarketConfig`) |
+| 211 `market_push` | `MarketPush` | `sold` (listing_id, quantidade, total, taxa, líquido, garantia) e `order` (pedido de compra que encheu, com quantidade, total e reembolso) **em tempo real** |
+| 200/201 `mail_*` | `MailPage`, `MailPush` | o que chegou (ouro, 💎, itens, tipo) e quantos não reivindicados |
+| 60 `inventory_delta` | `InventoryDelta` | pedra e chave entrando ou saindo da mochila, com `def_id`, `qty`, `locked`, `equipped_slot` |
+| 9 `character_patch` | `CharacterPatch` | saldos (a confirmar no laboratório) |
+
+`MarketConfig` traz `order_limit`, `listing_limit`, `diamond_deposit`, `sale_fee`,
+`exchange_*_min/max` e `durations_hours`. Os limites do jogo saem daí, não de número chutado.
+
+**Por que isso importa:**
+
+- Fill exato por id: o livro de lotes fecha sem parsear texto.
+- Fill na hora, sem abrir o correio de 2 em 2 min.
+- O robô sabe quais ordens criou: guarda o `listing_id` que volta no `MarketCreated` logo depois
+  do próprio clique.
+- O book vem inteiro, não só a página visível.
+
+**Como ler sem pesar:**
+
+- Abre o envelope `wire_v2` (lote `00 01` e LZ4 `00 03`; seção 2b). Despreza os quadros de
+  entidades (`00 04`/`00 05`).
+- Só decodifica a mensagem inteira quando o primeiro campo depois do `request_id` é 9, 60, 200,
+  201, 210 ou 211. Os quadros de mundo, que são a maioria, passam direto.
+- Os descritores saem do próprio bundle que a página baixa. A troca de versão do jogo entra
+  sozinha.
+- Se a decodificação falhar, a rotina fica só-leitura pelo DOM e pausa as ações.
+
+**Por que não mandar mensagem pelo protocolo:**
+
+- pularia a validação do cliente;
+- seria outro tipo de automação, mais fácil de distinguir de um jogador;
+- erro de campo vira ordem errada sem a tela de confirmação.
+
+As ações ficam na interface, com a checagem de "SUA COTAÇÃO" e "RESUMO" antes de confirmar
+(como no `rt.js`).
+
+## 4. Arquitetura no keeper
+
+```
+app/market/
+  wire.py      envelope wire_v2 do cliente: lote 00 01, LZ4 em bloco 00 03 (sem dependência)
+  feed.py      quadros WS -> eventos tipados (BookSeen, OrderCreated/Canceled, Sold, OrderFilled,
+               MailArrived, InventoryChanged, ConfigSeen); filtro barato por número de campo
+  proto.py     descritores do bundle -> classes protobuf (pacote `protobuf`, oficial)
+  ui.py        ações pela interface: post, cancel, collect, new_request, cancel_request, sell_item,
+               open_market/close; port do rt.js com seletores num lugar só e textos do locale
+  ledger.py    SQLite em /data/slots/<n>/market.db (WAL): lots, orders, fills, decisions,
+               llm_calls; fills só por append
+  engine.py    função pura (como policy.py): estado + book + regras -> plano de ordens
+  guard.py     função pura: plano -> plano permitido + motivos de recusa
+  brain.py     Claude (API nativa): alocação, pivô, chaves, relatório; JSON com esquema
+  runner.py    laço por slot: cadência, condições de rodar, execução com reconciliação
+```
+
+### Integração com o que existe
+
+- **`GameDriver` (`app/game.py`):** o `_on_frame` hoje só marca sinal de vida. Passa a entregar
+  o payload binário ao `MarketFeed` do slot, quando o mercado está liberado nele.
+- **Página compartilhada:** um "empréstimo da página" (lock no driver):
+  - a ação do mercado pega o lock;
+  - `reload`/`close` do supervisor cancelam quem está com ele;
+  - a ação cancelada no meio vira "resultado desconhecido" e é reconciliada antes de qualquer
+    ação nova.
+- **Quando o runner roda:**
+  - o supervisor está em `jogando`;
+  - ninguém está na tela remota (`viewers == 0`): tela remota é modo manual, o mercado pausa;
+  - não há janela do usuário nem modal desconhecido aberto;
+  - a conta ativa está em `MARKET_GAME_USERS`.
+- **Painel:**
+  - **Card "Mercado"** (só para o dono e só com o mercado liberado): chave própria
+    off/shadow/live, lucro do dia e acumulado, lotes, ordens, últimas decisões e eventos,
+    "pausar".
+  - **Pergunta livre** ("como estamos de lucro?"), respondida pelo Claude com o livro.
+- **Config (Env da stack):** `MARKET_EMAILS`, `MARKET_GAME_USERS`, `MARKET_MODE`
+  (`off|shadow|live`), `MARKET_BASE_DIAMONDS` (100), `MARKET_BASE_GOLD` (30000000),
+  `MARKET_LLM_MODEL` (padrão `claude-opus-5-5`), `MARKET_LLM_MAX_CALLS_HOUR` (60, trava contra
+  disparo; não é teto de gasto).
+- **Segredo:** `ANTHROPIC_API_KEY` no arquivo de segredos do keeper, relido a cada uso como os
+  outros.
+  - É a mesma chave da api-agents e do study-bot.
+  - Um script **na hel1** copia o valor do Env do serviço da api-agents para o arquivo do keeper,
+    como o `install-secrets.sh --wuzapi` faz com a WuzAPI (um `--anthropic` novo).
+  - O valor nunca passa pelo Claude nem aparece em log.
+- **Dependências novas:**
+  - `protobuf`: decodificar o protocolo do jogo com o esquema dele;
+  - `anthropic`: SDK oficial, a mesma versão da api-agents;
+  - SQLite já vem com o Python.
+
+### Ciclo
+
+1. **Passivo, contínuo, sem clique:** o feed atualiza o estado (fill, correio, inventário).
+2. **Correio:** houve venda ou devolução → espera 30–60 s para juntar → reivindica (tudo, ou só
+   Mercado/Devolução se houver Recompensa Diária).
+3. **Book:** abre o mercado e lê o book (o protocolo entrega) a cada 10 min no padrão. Sobe para
+   2 min depois de um fill e volta até 15 min com o mercado frio (regra 15). Motor → guard →
+   ações. Fecha o mercado.
+4. **Materiais:** pedra entrou na mochila → anuncia 100% no preço de agora (regra 13). Devolução
+   → reanuncia. Uma vez por hora, revisa os pedidos de compra de pedra e chave.
+5. **Cérebro:** a cada 60 min, ou quando o motor pede (pivô, conflito de regra, mudança de
+   regime), Claude revisa a alocação. Sem resposta, vale o plano anterior.
+
+## 4b. Regras fechadas com o dono (29/11)
+
+Esta seção **vale acima** da tabela da seção 5 e do guard quando os dois discordarem.
+
+### Capital
+
+- **Base (intocável):** 100💎 + 30M de ouro. O robô nunca deixa o saldo livre abaixo disso.
+  - O dono pode gastar jogando. Se o saldo cair abaixo da base, o robô só para de comprar e de
+    pôr ordem nova.
+- **Capital de giro:** todo o resto. Hoje: 323 − 100 = **223💎** e 38,5 − 30 = **~8,5M de ouro**.
+- **Sem teto de %.** O robô usa o giro inteiro. Cresce o capital, cresce a mão:
+  - mais lotes e lotes maiores (5/10/15/50, até 6 por lado);
+  - limitado só pelo `listing_limit` (50, menos os anúncios do dono) e pela garantia de 1💎 por
+    ordem, que sai do giro.
+- **Custo do cristal sem histórico.** É o caso dos ~138💎 que eram base da trade 1. Esse cristal
+  entra no livro pelo preço do meio do book na hora da importação: é o "custo" para medir lucro.
+- **Os 85💎 dos 4 lotes cancelados** entram com o custo que já têm (659.999, 673.996, 673.001 e
+  675.701).
+
+### Lucro sem margem mínima
+
+- **Piso de venda = custo + 1 ouro por 💎.** Lucro estrito, sem margem fixa.
+- **Teto de recompra = preço médio das vendas** que liberaram aquele ouro, − 1.
+- **Preço:** **topo acessível** do lado: 1 melhor que o melhor lote de até 30💎 de outro jogador,
+  dentro da página 1 e sem cruzar o outro lado. A margem sai da concorrência, não de uma regra.
+  - Corrigido na F1 (29/11). A versão anterior ("contra os lotes do mesmo tamanho") daria, no book
+    real, compra de 10💎 a 580.001 com o topo acessível em 650.000.
+- **Parede (> 30💎) não define preço nem se disputa** (regra 9). No book real, a parede de 100 do
+  dreiqq a 800k puxaria o nosso lote de 50 para fora da faixa.
+- **Amigos nunca são ultrapassados, no máximo empatam** (`MARKET_FRIENDS`, padrão `acais`). Vem do
+  pedido de 25/11 para a ordem de 50 do acais: "dá pra cobrir… deixa igual, somos amigos".
+
+### Pivô
+
+Decidido pelo histórico de 21–29/11:
+
+- o cristal subiu em média **5,45%/dia**;
+- todas as quedas, de 3% a 13%, voltaram ao topo anterior **em 1 a 3 dias**.
+
+**Pivô de venda** (cristal comprado ficou sem venda com lucro):
+
+- **Segura.** Não vende com prejuízo e continua comprando com o ouro livre. Quem segura cristal
+  num mercado em alta ganha quando ele volta.
+- **Exceção:** vende com perda (≤ 5% do lote, no máximo 1 lote por dia) só com as duas condições:
+  - a tendência de 3 dias está em **queda** (mediana do ask caindo > 2%/dia, 2 dias seguidos);
+  - o lote está no prejuízo há > 72 h.
+
+**Pivô de compra** (vendemos e o mercado subiu acima do teto de recompra):
+
+- **Até 3% acima do teto:** com a tendência em alta e o preço acima do teto há ≥ 12 h, recompra
+  no topo da página 1, aceitando a perda. No máximo 2 lotes por dia.
+  - **Por quê:** parado em ouro, o giro perde ~1,4% a cada 6 h de alta.
+- **Mais de 3% acima:** espera o recuo, porque no histórico ele veio em 1–3 dias. Enquanto isso o
+  lado da venda segue ativo com o cristal que houver.
+
+Cada pivô vira evento no painel, com a perda e o motivo. O Claude pode antecipar ou segurar um
+pivô dentro desses tetos, nunca além.
+
+### Reposicionar
+
+- **Câmbio:** saiu da página 1 do book (10 linhas por lado, entre os lotes do mesmo lado), pode
+  reposicionar no ciclo seguinte. Os limites são o piso e o teto acima e a cadência da regra 15.
+- **Pedidos de compra de chave:** o preço segue a pedra.
+  - O teto é recalculado a cada ciclo de materiais com o preço atual da pedra.
+  - O pedido acima do teto novo é reposicionado para baixo.
+  - O pedido que saiu do topo entre os pedidos da mesma chave sobe até o teto, nunca além.
+
+### Chaves na vitrine
+
+- **Pode comprar** anúncio de outro jogador das 4 chaves de pedra se:
+  - o preço por chave estiver ≤ teto (pelo piso de 1 pedra/chave com a pedra a preço de agora,
+    sem margem extra além do lucro);
+  - o estoque daquela chave estiver abaixo de 100.
+- É a única compra de ordem alheia que o código tem. Cada compra vira evento.
+
+## 5. Regras → implementação
+
+| # | Regra | Onde | Como |
+|---|---|---|---|
+| 1 | Cristal é o ativo base; o estoque base não diminui | guard | base fixa de 100💎 + 30M de ouro (seção 4b); nenhuma ação deixa o saldo livre abaixo dela |
+| 2 | Lucro em ouro e em cristal separados; vender não recomprado não é lucro | ledger | lote = ciclo compra→venda; lucro só em ciclo fechado; relatório separa as duas moedas |
+| 3 | Vender só cristal comprado mais barato; se não entrou, não vende | engine + guard | ask só para lote do giro com custo conhecido (cristal sem histórico entra pelo meio do book na importação); preço ≥ custo + 1 |
+| 4 | Recompra ≤ preço médio de venda; pivô → aceita perda | engine + brain + guard | teto = média das vendas que liberaram o ouro − 1; pivô pelas regras da seção 4b |
+| — | Preço mínimo de venda = custo + 1 (mesma exceção) | guard | sem margem mínima (dono, 29/11): lucro estrito |
+| 5 | Estoque base | ledger | 100💎 + 30M de ouro (seção 4b) |
+| 6 | Capital em ordens | guard | todo o giro (saldo − base); sem teto de %; cresce com o capital |
+| 7 | Nunca zerar ouro nem cristal | guard | coberto pela base |
+| 8 | Lotes 5/10/15/50, até 6 por lado, diversificado | engine + brain | tamanhos permitidos no guard; mistura proposta pelo brain, padrão do motor sem ele; teto também pelo `order_limit` do jogo |
+| 9 | Não disputar parede > 30; pegar fill do pequeno e do grande | engine | compete só com lote do mesmo tamanho; lote de 50 empata com parede, nunca passa (precedente do acais em 25/11) |
+| 10 | Reposicionar quando sair da página 1 | engine | fora da página 1 → reposiciona no ciclo seguinte, dentro do piso e do teto; o piso vale mais que a página 1 (decisão da trade 1 em 27/11); pedidos de chave seguem o preço da pedra (seção 4b) |
+| — | Ordem de câmbio vence em 24 h (laboratório) | engine | renova a ordem do robô antes de vencer, no preço do momento e com as mesmas travas; vencida, trata a devolução |
+| 11 | Pedidos: chaves 100 de cada, pedra 30; repor só quando vender/usar | engine | estoque pelo `InventoryDelta`; repõe a diferença usada |
+| 12 | Vender 100% na vitrine | engine | toda pedra que entra é anunciada (nunca equipamento: `def_id` em lista fechada, `locked`/`equipped_slot` fora) |
+| 13 | Preço atual antes de vender ou repor | engine | lê a vitrine na hora; `MarketPriceHintResult` como referência |
+| 14 | Vitrine cobra 10% | engine | piso de venda = custo ÷ 0,9 + 1 |
+| 14.5 | Coletar devolvidos e reanunciar | engine | `MailArrived` tipo devolução → coleta → reanuncia no preço do momento |
+| 14.6/14.7 | Chave é para farmar pedra; comprar só se valer (3 pedras a cada 3 chaves) | engine + brain | teto pelo piso (seção 2); pesca abaixo do teto (seção 6) |
+| 15 | Cadência 2–15 min, volta a 2 com ordem | runner | seção 4; o correio vem pelo push, sem olhar badge |
+| 16 | Sem cara de bot, respeitar cadência | runner | limites de ação por ciclo e por hora; sem disfarce (seção 1) |
+| 17 | Não mexer em equipamento, anúncios do dono nem Recompensa | guard + ui | só cancela id que o robô criou; a interface não tem ação de equipamento; reivindicação seletiva |
+| 18 | Registrar cada fill e o saldo dos lotes | ledger | fill por `MarketSold`/`MarketOrderUpdate` + ENCERRADOS na reconciliação |
+| 19 | Correio sempre "Reivindicar tudo" | runner | exceto com Recompensa pendente (17 vale mais) |
+
+### Trava dura (guard)
+
+Testada com casos de borda, nunca desligável pelo brain:
+
+- **G1** Venda ≥ custo + 1. Única exceção: pivô de venda pela seção 4b (perda ≤ 5%, 1 lote/dia).
+- **G2** Recompra ≤ teto. Única exceção: pivô de compra pela seção 4b (≤ 3% acima, 2 lotes/dia).
+- **G3** Depois de qualquer ação, o saldo livre continua ≥ base (100💎 + 30M de ouro). Isso
+  inclui as garantias.
+- **G4** Chave só abaixo do teto pelo piso (preço da pedra de agora). Estoque de cada chave ≤
+  100, e de pedra comprada ≤ 30.
+- **G5** Cancelar só `listing_id`/`order_id` que o robô criou (gravado no livro na hora do
+  `MarketCreated`). Tudo o mais em "Minhas vendas" é do dono.
+- **G6** A única compra de ordem alheia que o código tem é anúncio de vitrine das 4 chaves de
+  pedra, com G4. Não existe código para tomar ordem de câmbio, item ou pedido de outro jogador.
+- **G7** Até 6 ações por ciclo e 40 por hora. Mais que isso pausa.
+- **G8** Tamanho no conjunto permitido. Câmbio ≤ 6 ordens por lado. Anúncios ≤ `listing_limit`
+  menos os do dono. Pedidos de compra ≤ `order_limit`.
+- **G9** Preço dentro de ±15% do meio do book. Total = quantidade × unitário. A cotação da tela
+  confere antes de confirmar.
+- **G10** Estado desconhecido → nenhuma ação, só evento. Inclui:
+  - snapshot fora do esquema;
+  - modal desconhecido;
+  - AFK;
+  - janela do usuário;
+  - tela remota;
+  - fase ≠ jogando;
+  - livro que não bate com o jogo.
+
+### Reconciliação e idempotência
+
+- Toda ação espera a resposta no feed (`MarketCreated`/`MarketCanceled`/pedido criado) por até
+  20 s.
+- Sem resposta = resultado desconhecido: lê "Minhas vendas" (`MarketMyListings`) antes da próxima
+  ação. Nunca reposta às cegas.
+- No começo de cada ciclo, o livro é comparado com as ordens abertas do jogo:
+  - ordem do robô que sumiu sem fill vira evento;
+  - ordem que o robô não conhece é do dono.
+
+## 6. Pescar chaves
+
+Pedido de 29/11.
+
+- **Para cada chave da lista** (Ogro Tirano, Matriarca Tumular, Minotauro do Labirinto, Colosso
+  Glacial; seção 2b): teto pelo piso garantido (seção 2), recalculado a cada hora com o preço da
+  pedra de agora. Hoje, com a pedra a 250k, o teto fica em ~205k.
+- **Concorrência:** há pedidos alheios de Ogro a 170–175k e de Minotauro a 225k. A escada não
+  passa do teto para ganhar fila.
+- **Escada de pesca:** pedidos de compra em 2–3 degraus abaixo do teto, por exemplo 70%, 80% e
+  90%, somando até 100 por chave (regra 11). O degrau mais alto só existe se houver margem.
+  Pedidos expiram em 2 dias e o robô renova. Faltou capital de giro, corta primeiro o degrau mais
+  alto.
+- **O preço segue a pedra** (seção 4b, "Reposicionar"): a pedra caiu e a escada desce; a pedra
+  subiu e a escada pode subir até o teto novo.
+- **Repor só o que foi usado ou vendido** (regra 11, via `InventoryDelta`).
+- **Anúncio barato na vitrine** das 4 chaves:
+  - compra se o preço estiver ≤ teto e o estoque < 100 (seção 4b);
+  - olha a vitrine a cada ciclo de materiais;
+  - cada compra vira evento.
+- **A pedra que cair** das masmorras que o dono roda entra pelo `InventoryDelta` e vai à venda
+  (regra 12).
+
+## 7. Claude pela API
+
+- **Modelo e chamada:**
+  - `claude-opus-5-5` pelo SDK oficial `anthropic`;
+  - `thinking` adaptativo;
+  - `output_config.effort`: `high` nas decisões, `low` no texto do relatório;
+  - saída por `output_config.format` com esquema JSON → pydantic → guard;
+  - `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`);
+  - sem `temperature` (dá 400 no 5.x).
+- **Cache:**
+  - prompt de sistema estável (regras, mecânica, formato) com `cache_control` de 1 h;
+  - estado do momento depois do ponto de cache;
+  - confirmar `cache_read_input_tokens` > 0 no laboratório.
+- **Falha:**
+  - timeout de 120 s, 2 tentativas do SDK;
+  - a chamada roda fora do laço do mercado e nunca o segura;
+  - sem resposta, vale o último plano;
+  - recusa ou `max_tokens` = nada muda.
+- **Custo** (preços de 29/11: US$ 4 entrada, US$ 20 saída, US$ 0,20 cache lido, por milhão de
+  tokens):
+  - Por chamada: ~8k em cache + ~4k novos + 2–3,5k de saída ≈ **US$ 0,06–0,09**.
+  - **Híbrido** (este plano): 20–30 chamadas/dia ≈ US$ 1,2–2,7/dia, **US$ 35–80/mês**.
+  - **Sem teto de gasto por enquanto** (dono, 29/11). O custo do dia fica no painel, e a única
+    trava é a de disparo: 60 chamadas/h.
+  - **Claude em todo ciclo** (o jeito da trade 1): ~150 ciclos/dia ≈ US$ 10+/dia, **> US$
+    300/mês**. Passa o crédito inteiro de US$ 200 e derrubaria a api-agents dos clientes.
+    Descartado.
+  - **Sonnet 5.5 corta pela metade.** A escolha de modelo é do dono.
+- **Registro:** cada chamada vai ao livro com:
+  - modelo;
+  - tokens (entrada, saída, cache lido, cache gravado);
+  - latência;
+  - custo estimado;
+  - `request_id`;
+  - `stop_reason`.
+
+  O prompt não leva segredo: só o estado do mercado e os apelidos públicos do book.
+
+### O que o Claude decide
+
+1. **Alocação** (a cada 60 min ou mudança de regime): mistura de tamanhos por lado, orçamento por
+   lado e margem alvo dentro da faixa permitida.
+2. **Pivô:** o motor detecta lote travado (sem fill há X h e o mercado além do teto ou do piso há
+   Y h). O Claude decide se declara pivô e a perda aceita, dentro dos tetos da seção 4b.
+3. **Chaves:** revisão do teto e da escada com a média e a mediana de 30 dias.
+4. **Relatório e perguntas** do painel.
+
+O Claude nunca clica e nunca vê credencial.
+
+## 8. Dados
+
+- **`market.db` por slot**, no volume `leveling_data`:
+  - `lots`: tamanho, estado comprando/estoque/vendendo, custo, última venda;
+  - `orders`: id do jogo, lado, quantidade, preço, quem criou (robô/importado/dono), lote,
+    criada/fechada;
+  - `fills`: só por append;
+  - `decisions`: origem, plano, recusas do guard;
+  - `llm_calls`.
+- **Importação do estado herdado (seção 2):** não há ordem de câmbio aberta. Os 85💎 dos 4 lotes
+  cancelados entram no giro com o custo que já têm (P10). O resto do giro entra pelo meio do book
+  na hora da importação. A base é 100💎 + 30M de ouro (P1).
+- **Backup:** o volume do keeper está **fora** do B2 de propósito ("um login novo recupera
+  tudo"). O livro não se recupera: sem ele some o custo dos lotes, e o robô venderia sem piso.
+  Proposta: exportar o `market.db` (cópia consistente com `.backup`) para o B2 pelo
+  `muhbianco-backup` (03:45 UTC).
+
+## 9. Fases
+
+Cada fase só começa com a anterior aceita.
+
+### F0 — Laboratório ao vivo
+
+**Situação em 29/11:**
+
+- **Feitos** (seção 2b): L1, L2, L3, L4, L5 e L6 (nesta, só os arquivos de locale carregados).
+- **Pendentes:** L7 e L8, com ok explícito. Podem ficar para o começo do F2, na sombra.
+
+**Plano original:**
+
+- **Precisa:** ~1 h com a conta do dono fora do PC.
+- **Onde:** container descartável da imagem, cópia do perfil do slot 1 e segredo montado só
+  leitura (mesmo método das sondas de 12/11). Com o token apagado (o dono assumiu), a primeira
+  abertura entra com senha.
+- **Só leitura:**
+  - **L1** formato dos quadros: `ServerMessage` cru? compressão? Decodificar 210/211/200/201/60/9
+    ao abrir mercado, book, minhas vendas, correio e mochila.
+  - **L2** `MarketConfig` real: `order_limit`, `listing_limit`, `diamond_deposit`, `sale_fee`,
+    `exchange_*`, `durations_hours`.
+  - **L3** tamanho da página do book na tela e relação com o book inteiro do protocolo.
+  - **L4** tempos de cada passo da interface com a CPU do slot no teto (2,5 núcleos, WebGL em
+    software). Daí saem os timeouts.
+  - **L5** tela de drops das chaves (Ogro, Matriarca, Colosso, a 4ª): chance, pity e conteúdo do
+    pacote. Preço atual da pedra e das chaves, com `MarketPriceHintResult`.
+  - **L6** textos do locale do mercado e do correio para casar sem texto fixo, como o keeper já
+    faz com os bloqueios.
+- **Com ok explícito, uma ação por vez:**
+  - **L7** postar e cancelar 1 bid de 5💎 bem abaixo do book (sem chance de fill): ver
+    `MarketCreated`, garantia e `MarketCanceled`.
+  - **L8** criar e cancelar 1 pedido de compra de chave a preço baixo.
+- **Saída:**
+  - quadros de exemplo, sem segredo, como fixtures de teste;
+  - tabela de tempos;
+  - `MarketConfig`;
+  - drops.
+
+### F1 — Leitura e sombra
+
+- **Escopo:** feed + ledger + reconciliação + card do painel só-leitura + importação do estado.
+  `MARKET_MODE=shadow`: o motor calcula, o guard filtra e tudo vai para eventos, sem clique.
+- **Aceite:** 24–48 h sem divergência entre o livro e o jogo. As decisões em sombra fazem sentido
+  para o dono.
+- **Situação em 29/11:** código pronto, sem commit e sem deploy.
+  - **Verificado:** ruff, mypy estrito e 276 testes. O feed usa os quadros reais do laboratório;
+    sobre o book real, o motor quer 6 vendas acima do custo e 1 compra a 650.001, e a trava deixa
+    6 e manda a 7ª para o ciclo seguinte.
+  - **Falta:** a sombra ao vivo.
+    - É deploy com `MARKET_MODE=shadow`, `MARKET_EMAILS` e `MARKET_GAME_USERS` no Env da stack.
+    - Com `off` (padrão), a imagem nova não muda nada.
+    - Na sombra o robô abre o Mercado a cada 10 min na sua conta, só quando o keeper está jogando.
+  - **Na sombra não há:** a reconciliação das ordens do robô (ele ainda não cria nenhuma). Entra na
+    F2.
+
+### F2 — Câmbio ao vivo
+
+- **Escopo:** interface (post/cancel/collect) + motor + guard.
+- **Rampa de validação:** só para provar o código, não é regra de capital. As primeiras 24 h vão
+  com 2 ordens por lado. Depois, o giro inteiro (seção 4b).
+- **Aceite:**
+  - 48 h sem ação recusada pelo jogo;
+  - nenhuma ordem do dono tocada;
+  - lucro por ciclo ≥ margem.
+
+### F3 — Correio e materiais
+
+- **Escopo:** reivindicação seletiva, venda de pedra, devoluções e pedidos de pedra.
+
+### F4 — Pescar chaves
+
+- **Escopo:** escada de pedidos seguindo o preço da pedra, reposição pelo uso e compra na vitrine
+  abaixo do teto.
+
+### F5 — Cérebro
+
+- **Escopo:**
+  - alocação;
+  - pivô;
+  - revisão das chaves;
+  - relatório e pergunta no painel;
+  - custo do dia;
+  - trava de disparo.
+
+  Até aqui o motor roda com a mistura padrão e com as regras de pivô fixas da seção 4b.
+
+### F6 — Operação
+
+- **Escopo:**
+  - backup do livro no B2;
+  - alertas no painel;
+  - README e memória atualizados.
+
+### Testes
+
+- **Motor e guard:** funções puras com casos de borda:
+  - venda abaixo do custo;
+  - base;
+  - tetos;
+  - pivô;
+  - guerra de +1;
+  - parede;
+  - página 1 contra preço mínimo.
+- **Decodificador:** fixtures reais do F0.
+- **Interface:** página do mercado imitada servida por `page.route` na origem do jogo, no
+  container (como o teste do login de 10/11).
+- **CI:** o de sempre (ruff, mypy estrito, pytest com teto de tempo).
+
+## 10. Riscos
+
+| Risco | Efeito | Mitigação |
+|---|---|---|
+| Jogo punir automação | conta principal | decisão do dono; sem disfarce; cadência contida; para em AFK e em modal estranho |
+| Bug vender abaixo do custo, duplicar ou cancelar ordem do dono | perda | guard (G1–G10), id do robô no livro, reconciliação, sombra antes, teto de capital subindo por etapa |
+| Interface do jogo mudar | ação errada | leitura pelo protocolo; checagem de cotação e resumo antes de confirmar; seletor que falha pausa |
+| Bundle novo mudar o protocolo | leitura errada | descritores lidos do bundle da página; falha de decodificação → só leitura |
+| Crédito da API acabar | api-agents dos clientes fora | custo do dia no painel; trava de disparo de 60 chamadas/h; sem teto de gasto por decisão do dono (P7), a rever |
+| CPU da hel1 | tela remota e outras stacks mais lentas | decodificação filtrada; o mercado fica aberto só o tempo da ação; medir no F0 (L4) |
+| Livro perdido | venda sem piso | backup no B2; reconstrução parcial pelo histórico do jogo |
+| Guerra de +1 com outro robô | margem some | a cadência limita (no máximo 1 reposição por ordem por ciclo) e o piso/teto param a guerra; o painel mostra quem nos passou |
+| Dono jogando pela tela remota | clique cruzado | tela remota = mercado pausado |
+
+## 11. Decisões do dono (respondidas em 29/11)
+
+As regras que saem daqui estão na seção 4b.
+
+- **P1 — Base:** 100💎 + ~30M de ouro. O resto é capital de giro. Lucro é prioridade.
+- **P2 — Vitrine:** pode comprar chave na vitrine quando compensar ("é raro, mas aparece").
+- **P3 — As 4 chaves:** Ogro Tirano, Matriarca Tumular, Minotauro do Labirinto e Colosso Glacial
+  (laboratório).
+- **P4 — Margem:** sem margem mínima, "temos que lucrar". Fica o piso de custo + 1.
+- **P5 — Pivô:** é o cristal comprado que perdeu a venda com lucro. A decisão de aceitar perda
+  ficou com o Claude, que decidiu pelo histórico (seção 4b):
+  - na venda, segura;
+  - na recompra, volta ao mercado com perda ≤ 3% depois de 12 h, se a alta continuar.
+- **P6 — Capital:** só respeitar a base. Todo o resto é giro, e a mão cresce com o capital.
+- **P7 — API:** a mesma chave da api-agents e do study-bot, sem teto de gasto por agora. O custo é
+  revisto depois que a rotina estabilizar.
+- **P8 — Reposicionar:** saiu da página 1, pode reposicionar. Os pedidos de chave seguem o preço
+  da pedra.
+- **P9 — Laboratório (F0):** feito em 29/11, só leitura. L7 e L8 (postar e cancelar de teste)
+  ainda pedem ok.
+- **P10 — Os 85💎:** são capital de giro, com o custo que já têm.

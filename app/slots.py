@@ -21,6 +21,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import Any, Protocol
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -395,6 +396,14 @@ def credentials_provider(
 # --- instâncias em execução -------------------------------------------------------------------
 
 
+class MarketRuntime(Protocol):
+    """A rotina de mercado do slot (app.market.runner.MarketRunner), quando o slot tem mercado."""
+
+    def status(self) -> dict[str, Any]: ...
+    def ledger_report(self) -> dict[str, Any]: ...
+    def close(self) -> None: ...
+
+
 @dataclass
 class SlotRuntime:
     record: SlotRecord
@@ -405,13 +414,22 @@ class SlotRuntime:
     display: Display | None = None
     task: asyncio.Task[None] | None = None
     last_screenshot: float = 0.0
+    market: MarketRuntime | None = None
+    market_task: asyncio.Task[None] | None = None
 
     def healthy(self) -> bool:
+        # O mercado não entra: ele parar não deve derrubar o keeper (o trabalho principal é ficar
+        # conectado). O fim inesperado dele fica no log.
         task_ok = self.task is None or not self.task.done()
         display_ok = self.display is None or self.display.alive()
         return task_ok and display_ok
 
     async def stop(self) -> None:
+        if self.market_task is not None:
+            self.market_task.cancel()
+            await asyncio.gather(self.market_task, return_exceptions=True)
+        if self.market is not None:
+            await asyncio.to_thread(self.market.close)
         if self.task is not None:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)

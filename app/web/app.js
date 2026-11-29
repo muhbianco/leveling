@@ -523,6 +523,109 @@ async function refreshEvents() {
   }
 }
 
+const MARKET_STATES = {
+  parado: ["Parado", "off"],
+  esperando: ["Esperando", "busy"],
+  lendo: ["Lendo", "busy"],
+  sombra: ["Sombra", "ok"],
+  erro: ["Erro", "bad"],
+};
+const LOT_STATES = { estoque: "em estoque", vendendo: "à venda", comprando: "recomprando" };
+const MATERIAL_NAMES = {
+  "pedra-encantamento": "Pedra",
+  "chave-ogro-tirano": "Ogro",
+  "chave-matriarca-tumular": "Matriarca",
+  "chave-minotauro-do-labirinto": "Minotauro",
+  "chave-colosso-glacial": "Colosso",
+};
+const fmtInt = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleString("pt-BR"));
+let marketSig = "";
+
+async function refreshMarket() {
+  const card = $("market");
+  if (!current || !current.slot) {
+    card.hidden = true;
+    return;
+  }
+  try {
+    const res = await api("/api/market");
+    if (res.status === 404) {
+      card.hidden = true;
+      return;
+    }
+    if (!res.ok) return;
+    const m = await res.json();
+    card.hidden = false;
+    const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
+    const badge = $("market-state");
+    badge.textContent = label;
+    badge.className = `badge ${tone}`;
+    $("market-reason").textContent = m.reason || "";
+    $("market-wallet").textContent = m.wallet
+      ? `${fmtInt(m.wallet.diamonds)}💎 · ${fmtInt(m.wallet.gold)} ouro`
+      : "—";
+    $("market-working").textContent = m.working
+      ? `${fmtInt(m.working.diamonds)}💎 · ${fmtInt(m.working.gold)} ouro`
+      : "—";
+    $("market-book").textContent =
+      m.best_ask || m.best_bid ? `${fmtInt(m.best_ask)} / ${fmtInt(m.best_bid)}` : "—";
+    $("market-trend").textContent =
+      m.trend_per_day === null || m.trend_per_day === undefined
+        ? "sem série ainda"
+        : `${(m.trend_per_day * 100).toFixed(2)}% ao dia`;
+    const mats = Object.entries(m.materials || {}).map(
+      ([k, v]) => `${MATERIAL_NAMES[k] || k} ${fmtInt(v)}`,
+    );
+    $("market-materials").textContent = mats.length ? mats.join(" · ") : "—";
+    $("market-profit").textContent = m.profit
+      ? `${fmtInt(m.profit.gold)} ouro em ${fmtInt(m.profit.cycles)} ciclos`
+      : "—";
+    // Listas só redesenham quando mudam.
+    const sig = JSON.stringify([m.plan, m.refused, m.lots]);
+    if (sig !== marketSig) {
+      marketSig = sig;
+      const plan = (m.plan || []).map((a) => {
+        const verb = a.side === "venda" ? "Vender" : "Comprar";
+        const kind = a.kind === "cancelar" ? "Cancelar" : verb;
+        const li = el("li", "", "");
+        li.append(
+          el("span", "name", `${kind} ${a.diamonds}💎 a ${fmtInt(a.unit)}`),
+          el("span", "origin", a.reason + (a.pivot ? " (pivô)" : "")),
+        );
+        return li;
+      });
+      for (const r of m.refused || []) {
+        const li = el("li", "pending", "");
+        li.append(
+          el("span", "name", `Recusado (${r.code})`),
+          el("span", "origin", `${r.detail}: ${r.action.side} ${r.action.diamonds}💎 a ${fmtInt(r.action.unit)}`),
+        );
+        plan.push(li);
+      }
+      if (!plan.length) plan.push(el("li", "empty", (m.notes || [])[0] || "Nada a fazer."));
+      $("market-plan").replaceChildren(...plan);
+      const lots = (m.lots || []).map((lot) => {
+        const li = el("li", "", "");
+        const cost = lot.cost_unit ? `custo ${fmtInt(lot.cost_unit)}` : "";
+        const sale = lot.sale_unit ? `vendido a ${fmtInt(lot.sale_unit)}` : "";
+        const stuck = lot.stuck_since ? " · sem venda com lucro" : "";
+        li.append(
+          el("span", "name", `${fmtInt(lot.diamonds)}💎 ${LOT_STATES[lot.state] || lot.state}`),
+          el("span", "origin", [cost, sale, lot.origin].filter(Boolean).join(" · ") + stuck),
+        );
+        return li;
+      });
+      if (!lots.length) lots.push(el("li", "empty", "Livro ainda não iniciado."));
+      $("market-lots").replaceChildren(...lots);
+    }
+    const read = m.last_read_at ? `última leitura ${fmtTime(m.last_read_at)}` : "sem leitura ainda";
+    const schema = m.schema ? `esquema ${m.schema}` : "sem esquema";
+    $("market-meta").textContent = `${read} · ${schema} · modo ${m.mode}`;
+  } catch (err) {
+    // idem
+  }
+}
+
 async function refreshShot(force = false) {
   const empty = $("shot-empty");
   if (!current || !current.slot || !current.desired_on) {
@@ -648,6 +751,7 @@ async function tick(force = false) {
   await refreshStatus();
   if (document.hidden && !force) return;
   await refreshEvents();
+  await refreshMarket();
   await refreshShot(force);
 }
 

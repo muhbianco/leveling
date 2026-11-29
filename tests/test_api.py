@@ -871,6 +871,38 @@ def test_screenshot_without_browser(client: TestClient, google: FakeGoogle) -> N
     assert client.get("/api/screenshot").status_code == 429  # 1 a cada 2 s
 
 
+@dataclass
+class FakeMarket:
+    closed: bool = False
+
+    def status(self) -> dict[str, Any]:
+        return {"mode": "shadow", "state": "sombra", "plan": [{"kind": "postar"}]}
+
+    def ledger_report(self) -> dict[str, Any]:
+        return {"lots": [{"id": 1, "diamonds": 50}], "decisions": []}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_market_card_only_for_the_slot_that_has_it(
+    client: TestClient, other: TestClient, google: FakeGoogle, world: World
+) -> None:
+    assert client.get("/api/market").status_code == 401
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    assert client.get("/api/market").json()["detail"] == "sem_mercado"
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    runtime.market = FakeMarket()
+    body = client.get("/api/market").json()
+    assert body["state"] == "sombra" and body["lots"] == [{"id": 1, "diamonds": 50}]
+    # Outro jogador não alcança o mercado do dono: o slot sai da sessão dele.
+    other_csrf = login(other, google, PLAYER)
+    create_instance(other, other_csrf, username="outro")
+    assert other.get("/api/market").status_code == 404
+
+
 def test_logout_ends_session(client: TestClient, google: FakeGoogle) -> None:
     csrf = login(client, google)
     res = client.post("/auth/logout", headers=write(csrf))

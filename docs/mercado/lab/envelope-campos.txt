@@ -1,0 +1,16 @@
+character_patch=9:CharacterPatch
+inventory_delta=60:InventoryDelta
+inventory_page=50:InventoryPage
+inventory_page=50:InventoryPageRequest
+mail_push=201:MailPush
+mail_request=200:MailRequest
+mail_response=200:MailResponse
+market_push=211:MarketPush
+market_request=210:MarketRequest
+market_response=210:MarketResponse
+resend_email_code=162:ResendEmailCode
+resend_email_code_result=162:ResendEmailCodeResult
+set_email=161:SetEmail
+set_email_result=161:SetEmailResult
+verify_email=163:VerifyEmail
+verify_email_result=163:VerifyEmailResult

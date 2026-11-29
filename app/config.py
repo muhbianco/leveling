@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
@@ -84,6 +85,38 @@ class Settings(BaseSettings):
     vnc_frame_rate: int = Field(default=30, ge=5, le=60)
 
     tick_seconds: float = 5.0
+
+    # Rotina de mercado (app/market, docs/mercado/plano.md). Só os slots destes e-mails e só com a
+    # conta ativa nestes caçadores. "shadow" calcula e registra sem clicar em postar/cancelar (F1).
+    market_emails: str = ""
+    market_game_users: str = ""
+    market_mode: Literal["off", "shadow"] = "off"
+    # Jogadores que o robô nunca ultrapassa no book, no máximo empata (o acais, 25/11).
+    market_friends: str = "acais"
+    # Base intocável (decisão do dono, 29/11): o resto é capital de giro.
+    market_base_diamonds: int = Field(default=100, ge=0)
+    market_base_gold: int = Field(default=30_000_000, ge=0)
+    # Cadência da leitura do book (regra 15): volta ao mínimo quando entra venda, cresce até o teto.
+    market_interval_s: float = Field(default=600.0, ge=60, le=3600)
+    market_min_interval_s: float = Field(default=120.0, ge=60, le=3600)
+    market_max_interval_s: float = Field(default=900.0, ge=60, le=3600)
+
+    @cached_property
+    def market_email_set(self) -> frozenset[str]:
+        return frozenset(_emails(self.market_emails))
+
+    @cached_property
+    def market_user_set(self) -> frozenset[str]:
+        return frozenset(
+            u.strip().casefold() for u in self.market_game_users.split(",") if u.strip()
+        )
+
+    @cached_property
+    def market_friend_set(self) -> frozenset[str]:
+        return frozenset(u.strip().casefold() for u in self.market_friends.split(",") if u.strip())
+
+    def market_enabled_for(self, email: str) -> bool:
+        return self.market_mode != "off" and email in self.market_email_set
 
     @cached_property
     def admin_email_list(self) -> tuple[str, ...]:

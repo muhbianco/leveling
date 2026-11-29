@@ -8,3 +8,5 @@ PyJWT==2.15.0
 cryptography==50.0.1
 # Drives the real Chromium that keeps the game open (browser binary installed in the Dockerfile).
 playwright==1.64.1
+# Decodes the game's own protocol (schema read from the game's bundle) for the market routine.
+protobuf==7.36.2

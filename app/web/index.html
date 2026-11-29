@@ -62,6 +62,26 @@
         </dl>
       </section>
 
+      <section class="card facts" id="market" hidden>
+        <h2>Mercado <span class="badge" id="market-state">…</span></h2>
+        <p class="reason" id="market-reason"></p>
+        <dl>
+          <div><dt>Saldo</dt><dd id="market-wallet">—</dd></div>
+          <div><dt>Capital de giro</dt><dd id="market-working">—</dd></div>
+          <div><dt>Câmbio (venda / compra)</dt><dd id="market-book">—</dd></div>
+          <div><dt>Tendência (3 dias)</dt><dd id="market-trend">—</dd></div>
+          <div><dt>Pedras e chaves</dt><dd id="market-materials">—</dd></div>
+          <div><dt>Lucro (ciclos fechados)</dt><dd id="market-profit">—</dd></div>
+        </dl>
+        <h2>O que faria agora</h2>
+        <ul class="accounts" id="market-plan"></ul>
+        <h2>Lotes</h2>
+        <ul class="accounts" id="market-lots"></ul>
+        <p class="hint" id="market-meta"></p>
+        <p class="hint">Modo sombra: o robô lê o mercado e calcula, mas não posta nem cancela
+          nada. Base intocável e regras em docs/mercado/plano.md.</p>
+      </section>
+
       <section class="card shot">
         <img id="shot" alt="Tela do jogo no servidor" hidden>
         <p class="muted" id="shot-empty">Sem imagem: o navegador do servidor está fechado.</p>

@@ -1,0 +1,88 @@
+#### leveling/v1/market.proto
+MarketConfig { categories=1:repeated string, sorts=2:repeated string, durations_hours=3:repeated uint32, sale_fee=4:double, listing_limit=5:uint32, page_size=6:uint32, price_max=7:uint64, quantity_max=8:uint32, exchange_gold_min=9:uint64, exchange_gold_max=10:uint64, exchange_diamond_min=11:uint64, exchange_diamond_max=12:uint64, diamond_deposit=13:uint64, vip_listing_limit=14:uint32, expanded_listing_limit=15:uint32, expansion_gold=16:uint64, order_limit=17:uint32 }
+MarketShadowInfo { monster_id=1:string, rank=2:string, level=3:uint32, power=4:uint32, awakened_serial=10:uint32, potential=11:uint32, sealed=12:bool, monarch=13:bool }
+MarketListing { id=1:uint64, kind=2:MarketKind, status=3:MarketStatus, currency=4:MarketCurrency, unit_price=5:uint64, quantity=6:uint64, total=7:uint64, name=8:string, category=9:string, def_id=10:string, slot=11:string, rarity=12:string, level=13:uint32, enchant=14:uint32, shadow=15:MarketShadowInfo, offer_currency=16:MarketCurrency, seller_name=17:string, mine=18:bool, created_at_ms=19:int64, expires_at_ms=20:int64, buyer_name=21:string, closed_at_ms=22:int64, item=23:ItemInstance, shadow_full=24:Shadow, offer_only=25:bool, pending_offers=26:uint32, my_offer=27:MarketOffer, best_offer=28:uint64, best_offer_diamonds=29:uint64, min_offer_gold=30:uint64, min_offer_diamonds=31:uint64, deposit=32:uint64 }
+MarketSearch { category=1:string, kind=2:MarketKind, currency=3:MarketCurrency, name=4:string, def_ids=5:repeated string, rarity=6:string, slot=7:string, def_id=8:string, price_min=9:uint64, price_max=10:uint64, level_min=11:uint32, level_max=12:uint32, enchant_min=13:uint32, enchant_max=14:uint32, quantity_min=15:uint64, shadow_rank=16:string, shadow_monster=18:string, shadow_level_min=19:uint32, shadow_level_max=20:uint32, shadow_power_min=21:uint32, shadow_power_max=22:uint32, sort=24:string, page=25:uint32, offer_only=26:bool, class_id=27:string, awakened_only=30:bool }
+MarketPage { listings=1:repeated MarketListing, total=2:uint32, page=3:uint32, page_size=4:uint32, pages=5:uint32 }
+MarketGet { id=1:uint64 }
+MarketPriceStats { sales=1:uint32, lowest_sold=2:uint64, highest_sold=3:uint64, average_sold=4:uint64, active_listings=5:uint32, units_on_sale=6:uint64, lowest_now=7:uint64, highest_now=8:uint64 }
+MarketDetail { listing=1:MarketListing, prices=2:MarketPriceStats }
+MarketMine {  }
+MarketMyListings { listings=1:repeated MarketListing, active=2:uint32, limit=3:uint32, expanded=4:bool, expanded_limit=5:uint32, expansion_gold=6:uint64 }
+MarketHistory {  }
+MarketSale { id=1:uint64, listing_id=2:uint64, kind=3:MarketKind, def_id=4:string, name=5:string, category=6:string, rarity=7:string, enchant=8:uint32, currency=9:MarketCurrency, quantity=10:uint64, unit_price=11:uint64, total=12:uint64, fee=13:uint64, net=14:uint64, sold_at_ms=15:int64, seller_name=16:string, buyer_name=17:string, buy_order_id=18:uint64 }
+MarketSales { sales=1:repeated MarketSale }
+MarketOverviewRequest {  }
+MarketOverview { active_listings=1:uint32, total_sales=2:uint64, gold_moved=3:uint64, diamonds_moved=4:uint64 }
+MarketGetConfig {  }
+MarketCreate { kind=1:MarketKind, item_uid=2:uint64, quantity=3:uint32, shadow_uid=4:uint64, currency=5:MarketCurrency, unit_price=6:uint64, hours=7:uint32, offer_currency=8:MarketCurrency, offer_amount=9:uint64, offer_only=10:bool, min_offer_gold=11:uint64, min_offer_diamonds=12:uint64 }
+MarketCreated { listing=1:MarketListing }
+MarketBuy { id=1:uint64, quantity=2:uint64 }
+MarketBought { id=1:uint64, kind=2:MarketKind, currency=3:MarketCurrency, total=4:uint64, to_mail=5:bool, quantity=6:uint64, remaining=7:uint64 }
+MarketExchangeBundle { listing_ids=1:repeated uint64, max_total=2:uint64, currency=3:MarketCurrency }
+MarketBundleBought { ids=1:repeated uint64, currency=2:MarketCurrency, total=3:uint64, received_currency=4:MarketCurrency, received=5:uint64, listings=6:uint32, sellers=7:uint32 }
+MarketCancel { id=1:uint64 }
+MarketCanceled { id=1:uint64, to_mail=2:bool }
+MarketOffer { id=1:uint64, listing_id=2:uint64, status=3:MarketOfferStatus, currency=4:MarketCurrency, amount=5:uint64, buyer_name=6:string, created_at_ms=7:int64, closed_at_ms=8:int64, mine=9:bool, listing=10:MarketListing }
+MarketOfferMake { listing_id=1:uint64, amount=2:uint64, currency=3:MarketCurrency }
+MarketOfferWithdraw { id=1:uint64 }
+MarketListingOffers { listing_id=1:uint64 }
+MarketOfferRespond { id=1:uint64, accept=2:bool }
+MarketMyOffers {  }
+MarketOfferList { offers=1:repeated MarketOffer }
+MarketOfferDone { offer=1:MarketOffer }
+MarketExpandListings { expected_gold=1:uint64 }
+MarketListingsExpanded { gold_spent=1:uint64, limit=2:uint32 }
+MarketExchangeBook {  }
+MarketExchangeBookResult { listings=1:repeated MarketListing, truncated=2:bool }
+MarketBuyOrder { id=1:uint64, status=2:MarketOrderStatus, def_id=3:string, name=4:string, category=5:string, rarity=6:string, level=7:uint32, currency=8:MarketCurrency, unit_price=9:uint64, quantity=10:uint64, remaining=11:uint64, buyer_name=12:string, mine=13:bool, created_at_ms=14:int64, expires_at_ms=15:int64, closed_at_ms=16:int64 }
+MarketOrderCreate { def_id=1:string, rarity=2:string, level=3:uint32, quantity=4:uint32, unit_price=5:uint64, currency=6:MarketCurrency, hours=7:uint32 }
+MarketOrderDone { order=1:MarketBuyOrder }
+MarketOrderSearch { category=1:string, currency=2:MarketCurrency, name=3:string, def_ids=4:repeated string, rarity=5:string, def_id=6:string, page=7:uint32 }
+MarketOrderPage { orders=1:repeated MarketBuyOrder, total=2:uint32, page=3:uint32, page_size=4:uint32, pages=5:uint32 }
+MarketOrderMine {  }
+MarketMyOrders { orders=1:repeated MarketBuyOrder, open=2:uint32, limit=3:uint32 }
+MarketOrderCancel { id=1:uint64 }
+MarketOrderCanceled { order=1:MarketBuyOrder, refunded=2:uint64 }
+MarketOrderFill { id=1:uint64, item_uid=2:uint64, quantity=3:uint32 }
+MarketOrderFilled { order=1:MarketBuyOrder, quantity=2:uint64, total=3:uint64, fee=4:uint64, net=5:uint64, to_mail=6:bool }
+MarketOrderBest { def_id=1:string, rarity=2:string, level=3:uint32 }
+MarketOrderBestResult { best_gold=1:uint64, units_gold=2:uint64, best_diamonds=3:uint64, units_diamonds=4:uint64, orders=5:uint32 }
+MarketRequest { config=1:MarketGetConfig, search=2:MarketSearch, get=3:MarketGet, mine=4:MarketMine, history=5:MarketHistory, create=6:MarketCreate, buy=7:MarketBuy, cancel=8:MarketCancel, overview=9:MarketOverviewRequest, offer_make=10:MarketOfferMake, offer_withdraw=11:MarketOfferWithdraw, listing_offers=12:MarketListingOffers, offer_respond=13:MarketOfferRespond, my_offers=14:MarketMyOffers, exchange_bundle=15:MarketExchangeBundle, look_search=16:LookSearch, look_mine=17:LookMine, look_sell=18:LookSell, look_buy=19:LookBuy, look_cancel=20:LookCancel, price_hint=22:MarketPriceHint, look_sellable=23:LookSellable, exchange_book=24:MarketExchangeBook, expand_listings=25:MarketExpandListings, order_create=26:MarketOrderCreate, order_search=27:MarketOrderSearch, order_mine=28:MarketOrderMine, order_cancel=29:MarketOrderCancel, order_fill=30:MarketOrderFill, order_best=31:MarketOrderBest }
+MarketResponse { config=1:MarketConfig, page=2:MarketPage, detail=3:MarketDetail, mine=4:MarketMyListings, history=5:MarketSales, created=6:MarketCreated, bought=7:MarketBought, canceled=8:MarketCanceled, overview=9:MarketOverview, offer_made=10:MarketOfferDone, offer_withdrawn=11:MarketOfferDone, listing_offers=12:MarketOfferList, offer_responded=13:MarketOfferDone, my_offers=14:MarketOfferList, bundle_bought=15:MarketBundleBought, look_page=16:LookPage, look_mine=17:LookPage, look_done=18:LookDone, price_hint=19:MarketPriceHintResult, look_sellable=20:LookSellableResult, exchange_book=21:MarketExchangeBookResult, listings_expanded=22:MarketListingsExpanded, order_created=23:MarketOrderDone, order_page=24:MarketOrderPage, my_orders=25:MarketMyOrders, order_canceled=26:MarketOrderCanceled, order_filled=27:MarketOrderFilled, order_best=28:MarketOrderBestResult }
+MarketPriceHint { def_id=1:string, rarity=2:string, currency=3:MarketCurrency, days=4:uint32, level=5:uint32 }
+MarketPriceHintResult { sales=1:uint32, average=2:uint64, median=3:uint64, lowest_sold=4:uint64, highest_sold=5:uint64, lowest_now=6:uint64, days=7:uint32 }
+LookItem { kind=1:string, id=2:string }
+LookListing { id=1:uint64, look_id=2:string, seller=3:string, currency=4:MarketCurrency, price=5:uint64, expires_at_ms=6:int64, mine=7:bool, status=8:uint32, buyer=9:string, closed_at_ms=10:int64, fee=11:uint64, created_at_ms=12:int64, package_id=13:string, items=14:repeated LookItem }
+LookSearch { look_ids=1:repeated string, page=2:uint32, package_ids=3:repeated string, currency=4:MarketCurrency, sort=5:LookSort }
+LookMine {  }
+LookPage { listings=1:repeated LookListing, total=2:uint32, page=3:uint32, page_size=4:uint32, max_open=5:uint32, fee_percent=6:uint32 }
+LookSell { look_id=1:string, currency=2:MarketCurrency, price=3:uint64, hours=4:uint32, package_id=5:string }
+LookBuy { id=1:uint64 }
+LookCancel { id=1:uint64 }
+LookDone { look_id=1:string, listing_id=2:uint64, price=3:uint64, currency=4:MarketCurrency, to=5:string, package_id=6:string }
+LookSellable {  }
+LookSellablePackage { package_id=1:string, items=2:repeated LookItem, sellable=3:bool, reason=4:string, missing=5:repeated LookItem, bound=6:repeated LookItem }
+LookSellableResult { packages=1:repeated LookSellablePackage, max_open=2:uint32, fee_percent=3:uint32, open=4:uint32 }
+MarketSold { listing_id=1:uint64, kind=2:MarketKind, name=3:string, quantity=4:uint64, currency=5:MarketCurrency, total=6:uint64, fee=7:uint64, net=8:uint64, def_id=9:string, deposit=10:uint64 }
+MarketOfferUpdate { offer=1:MarketOffer }
+MarketOrderUpdate { order=1:MarketBuyOrder, quantity=2:uint64, total=3:uint64, refunded=4:uint64 }
+MarketPush { sold=1:MarketSold, offer=2:MarketOfferUpdate, order=3:MarketOrderUpdate }
+MarketLogEntry { id=1:uint64, listing_id=2:uint64, action=3:string, actor=4:string, detail=5:string, at_ms=6:int64 }
+MarketAdminResult { listings=1:repeated MarketListing, sales=2:repeated MarketSale, logs=3:repeated MarketLogEntry, term=4:string, offers=5:repeated MarketOffer, offers_pending=6:uint32, offers_held_gold=7:uint64, offers_held_diamonds=8:uint64 }
+#### leveling/v1/mail.proto
+MailEntry { id=1:uint64, kind=2:string, sender=3:string, subject_key=4:string, params=5:repeated MailEntry.ParamsEntry, items=6:repeated ItemInstance, shadows=7:repeated Shadow, gold=8:uint64, diamonds=9:uint64, created_at_ms=10:int64, expires_at_ms=11:int64, claimed_at_ms=12:int64, held_until_ms=13:int64 }
+  ParamsEntry { key=1:string, value=2:string }
+MailList { page=1:uint32, page_size=2:uint32 }
+MailClaim { id=1:uint64 }
+MailClaimAll {  }
+MailDelete { ids=1:repeated uint64 }
+MailRequest { list=1:MailList, claim=2:MailClaim, claim_all=3:MailClaimAll, delete=4:MailDelete }
+MailPage { entries=1:repeated MailEntry, total=2:uint32, page=3:uint32, page_size=4:uint32, unclaimed=5:uint32 }
+MailClaimResult { claimed=1:repeated uint64, partial=2:repeated MailEntry, gold=3:uint64, diamonds=4:uint64, items=5:uint32, shadows=6:uint32, bag_full=7:bool, unclaimed=8:uint32, boost_hours=9:uint32, bless=10:bool, bless_pending=11:bool, vip_days=12:uint32 }
+MailDeleted { ids=1:repeated uint64, unclaimed=2:uint32 }
+MailResponse { page=1:MailPage, claimed=2:MailClaimResult, deleted=3:MailDeleted }
+MailArrived { id=1:uint64, kind=2:string, sender=3:string, subject_key=4:string, params=5:repeated MailArrived.ParamsEntry, gold=6:uint64, diamonds=7:uint64, items=8:uint32, shadows=9:uint32, unclaimed=10:uint32 }
+  ParamsEntry { key=1:string, value=2:string }
+MailCount { unclaimed=1:uint32 }
+MailPush { arrived=1:MailArrived, count=2:MailCount }
