@@ -198,18 +198,22 @@ CLAIM_MAIL_JS = """async ({until}) => {
   if (!w) return {ok: false, why: 'sem_janela'};
   await sl(600);
   for (let i = 0; i < 20 && /Carregando/.test(w.innerText.slice(0, 400)) && Date.now() < until; i += 1) await sl(300);
-  const pendingText = () => w.innerText.split('JÁ REIVINDICADAS')[0].replace(/\\n/g, ' ').slice(0, 400);
+  // O jogo põe texto em maiúsculas por CSS e o innerText já vem assim: comparar sem caixa.
+  const pendingText = () => w.innerText.split(/JÁ REIVINDICADAS/i)[0].replace(/\\s+/g, ' ').trim();
+  const buttons = () => [...w.querySelectorAll('button, [role=button]')]
+    .filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
+  const label = (b) => (b.innerText || '').replace(/\\s+/g, ' ').trim();
   const before = pendingText();
   let mode = 'nada';
-  if (!/Nada para reivindicar/.test(before)) {
-    const all = [...w.querySelectorAll('button')].find((b) => b.innerText.trim().toUpperCase().startsWith('REIVINDICAR TUDO'));
-    if (all && !all.disabled && Date.now() < until) {
+  if (!/Nada para reivindicar/i.test(before)) {
+    const all = buttons().find((b) => /^REIVINDICAR TUDO/i.test(label(b)));
+    if (all && Date.now() < until) {
       all.click(); mode = 'tudo';
       await sl(1500);
     } else {
       mode = 'preso';
       for (let pass = 0; pass < 30 && Date.now() < until; pass += 1) {
-        const b = [...w.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Reivindicar' && !x.disabled);
+        const b = buttons().find((x) => /^REIVINDICAR$/i.test(label(x)));
         if (!b) break;
         b.click(); mode = 'um_a_um';
         await sl(800);
@@ -217,10 +221,13 @@ CLAIM_MAIL_JS = """async ({until}) => {
     }
   }
   const after = pendingText();
+  const seen = mode === 'preso'
+    ? ['botões: ' + [...new Set(buttons().map(label))].slice(0, 12).join(' | '), 'pendentes: ' + before.slice(0, 160)]
+    : [];
   const x = w.querySelector('.slWinClose');
   if (x) x.click();
   await sl(300);
-  return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou']};
+  return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou', ...seen]};
 }"""
 
 TAB_EXCHANGE = "Câmbio"
@@ -252,7 +259,7 @@ def _result(raw: Any) -> StepResult:
         return StepResult(False, "resposta_invalida")
     detail = raw.get("detail")
     text = "; ".join(str(d) for d in detail) if isinstance(detail, list) else str(detail or "")
-    return StepResult(bool(raw.get("ok")), str(raw.get("why") or ""), text[:200])
+    return StepResult(bool(raw.get("ok")), str(raw.get("why") or ""), text[:600])
 
 
 class MarketUI:

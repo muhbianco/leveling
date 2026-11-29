@@ -256,9 +256,12 @@ class MarketRunner:
             return True
         if step.why == "nada":
             return False
-        if step.why == "preso" or step.detail == "igual":
-            # Carta que não sai (bolsa cheia, carta presa): não conta como movimento.
-            await self._event(f"Mercado: o correio tem carta que não saiu ({step.why})")
+        changed, _, seen = step.detail.partition("; ")
+        if step.why == "preso" or changed == "igual":
+            # Carta que não sai (bolsa cheia, carta presa): não conta como movimento. O que a
+            # janela mostrava vai para o log e para o evento (para achar o botão certo).
+            logger.warning("market mail not claimed (%s): %s", step.why, step.detail)
+            await self._event(f"Mercado: o correio tem carta que não saiu ({step.why}) {seen}")
             return False
         # O saldo novo (ouro da venda, cristal da compra) chega pelo protocolo logo depois.
         await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
