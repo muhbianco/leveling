@@ -703,10 +703,15 @@ Cada fase só começa com a anterior aceita.
     tudo"), inclusive carta de venda de item e a Recompensa Diária. A reivindicação seletiva da
     trade 1 saiu. Na primeira hora ao vivo o ouro das vendas ficou no correio e o motor parou de
     recomprar por "sem capital de giro livre".
-  - **Cadência (regra 15, explicada pelo dono em 29/11):** postou, olha o correio em 2 min. Vazio =
-    nada vendeu, não vale nem reposicionar: olha de novo em 4, depois 8, até 15 min. Carta no
-    correio = encheu ordem: ciclo inteiro e volta a 2 min. Os 10 min fixos da F1 e o "topo do book
-    mexeu = 2 min" saíram.
+  - **Cadência (regra 15, explicada pelo dono em 29/11):** postou, olha em 2 min. Toda olhada lê
+    o correio e o book ("o único gatilho de movimento não é o correio"). Carta no correio = encheu
+    ordem; ação no book = reposicionar/repor/recomprar: as duas voltam a 2 min. Nada disso = olha
+    em 4, depois 8, até 15 min. Os 10 min fixos da F1 e o "topo do book mexeu = 2 min" saíram.
+  - **Janelas do jogo (dono, 29/11: "pode fechar as janelas que aparecem e que não vai usar"):**
+    o progresso offline que abre a cada reconexão ("Enquanto você estava fora…") e os popups de
+    evento ficavam sobre o jogo. O preparo fecha pelo ✕/"Decidir depois" da própria janela (parte
+    do título, sobe até o fechar dela, para antes da tela inteira), nunca em .slScreen nem em
+    pagar/comprar/abrir/aceitar/confirmar. Bancada: `tests/fixtures/market/popups.html`.
   - **Tela remota:** não pausa mais (o dono assiste por ela).
 
 ### F2b — Chaves do painel e rotina de masmorras (29/11)

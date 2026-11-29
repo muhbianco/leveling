@@ -275,28 +275,71 @@ async def test_every_cycle_starts_at_the_mail(world: World) -> None:
     assert world.browser.calls[:3] == ["prepare", "mail", "open"]
 
 
-async def test_mail_drives_the_cadence(world: World) -> None:
-    # Regra 15 como a trade 1: postou, olha o correio em 2 min; vazio, 4; vazio, 8; até 15.
+def posts(w: World) -> int:
+    return sum(1 for c in w.browser.calls if c.startswith("post:"))
+
+
+async def settle(w: World) -> None:
+    """Olha até o plano acabar (6 ações por ciclo; a carteira de mentira não desconta o ouro preso
+    nas compras, então o ouro de giro abre uma compra por olhar até o teto de 6 por lado)."""
+    for _ in range(12):
+        before = posts(w)
+        w.clock.now = w.runner.state.next_read_at + 1
+        await w.runner.tick()
+        if posts(w) == before:
+            return
+    raise AssertionError("o plano não acabou")
+
+
+async def test_mail_and_book_drive_the_cadence(world: World) -> None:
+    # Regra 15 (dono, 29/11): postou, olha em 2 min; nada mudou, 4; 8; até 15. Toda olhada lê o
+    # correio e o book: o book também é gatilho (reposicionar), não só o correio.
     w = world
-    await w.runner.tick()  # ligou: ciclo inteiro (posta as ordens)
-    assert w.runner.state.interval_s == 120
-    seen: list[float] = []
-    for _ in range(4):
+    await w.runner.tick()
+    assert w.runner.state.interval_s == 120  # agiu: 2 min
+    await settle(w)
+    seen = [w.runner.state.interval_s]
+    for _ in range(3):
         w.clock.now = w.runner.state.next_read_at + 1
         w.browser.calls.clear()
         await w.runner.tick()
-        assert w.browser.calls == ["prepare", "mail"]  # correio vazio: nem abre o mercado
+        assert w.browser.calls[:3] == ["prepare", "mail", "open"]  # lê o book toda vez
+        assert posts(w) == 0
         seen.append(w.runner.state.interval_s)
     assert seen == [240, 480, 900, 900]
-    assert "correio vazio" in w.runner.status()["reason"]
-    # Carta no correio (vendeu): reivindica tudo, refaz o ciclo e volta a 2 min.
+    assert "nada mudou" in w.runner.status()["reason"]
+    # Carta no correio (vendeu): reivindica tudo e volta a 2 min.
     w.browser.mail_pending = True
     w.clock.now = w.runner.state.next_read_at + 1
-    w.browser.calls.clear()
     await w.runner.tick()
-    assert w.browser.calls[:3] == ["prepare", "mail", "open"]
     assert w.runner.state.interval_s == 120
     assert w.runner.status()["mail_claims"] == 1
+
+
+async def test_book_move_that_needs_action_resets_to_two_minutes(world: World) -> None:
+    w = world
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert w.runner.state.interval_s == 480
+    # Uma ordem do robô vendeu (push): o lote volta a ser recomprado no próximo olhar.
+    order = w.ledger.open_orders()[0]
+    w.feed.on_frame(encode({"market_push": {"sold": {
+        "listing_id": str(order.listing_id), "kind": "MARKET_KIND_EXCHANGE",
+        "quantity": str(order.diamonds), "currency": "MARKET_CURRENCY_GOLD",
+        "total": str(order.gold), "net": str(order.gold),
+    }}}))  # fmt: skip
+    w.clock.now += 121
+    await w.runner.tick()
+    assert w.runner.state.interval_s == 120
+
+
+async def test_popups_closed_on_the_way_show_up_as_events(world: World) -> None:
+    world.browser.prepare = {"ok": True, "detail": ["Enquanto você estava fora…"]}
+    await world.runner.tick()
+    assert any("fechei janela do jogo: Enquanto você estava fora" in m for m in events(world))
+    assert "open" in world.browser.calls  # segue o ciclo normal depois de fechar
 
 
 async def test_stuck_mail_does_not_count_as_movement(world: World) -> None:
@@ -313,7 +356,7 @@ async def test_stuck_mail_does_not_count_as_movement(world: World) -> None:
     world.clock.now = world.runner.state.next_read_at + 1
     world.browser.calls.clear()
     await world.runner.tick()
-    assert world.browser.calls == ["prepare", "mail"]
+    assert world.browser.calls[:3] == ["prepare", "mail", "open"]
     assert any("carta que não saiu" in m for m in events(world))
 
 

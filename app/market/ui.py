@@ -26,18 +26,52 @@ GRACE_S = 20.0
 
 # Modais que aparecem sozinhos e não pedem nada (vistos pela trade 1): não bloqueiam a leitura.
 BENIGN_MODALS = r"CONVITE PARA A DUNGEON|LIVE DO LEVELING IDLE|CHAVE LIBERADA|TESTE DE PROMO|VÍDEO DO LEVELING IDLE"
+# Janelas do jogo que o robô não usa e fecha (dono, 29/11: "pode fechar as janelas que aparecem e
+# que não vai usar"): o progresso offline que abre a cada reconexão, popups de evento e os avisos
+# acima. Fecha pelo ✕/"Fechar"/"Decidir depois" da própria janela; fechar o progresso offline não
+# descarta o bônus (o jogo diz isso na janela).
+POPUP_TITLES = r"ESTAVA FORA|EVENTO DE GUILDA|" + BENIGN_MODALS
 # Janelas que o próprio jogo abre (o Jornal abre no login): podem ser fechadas.
 SYSTEM_WINDOWS = ("slPanel-news",)
 # Janelas do próprio mercado: não contam como "janela do usuário".
 MARKET_WINDOWS = ("slPanel-market", "slPanel-mail")
 
-PREPARE_JS = """async ({benign, system, own}) => {
+PREPARE_JS = """async ({benign, system, own, popups}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const afk = [...document.querySelectorAll('.twAfk,.dbkAfk')].some(vis)
     || [...document.querySelectorAll('.slModal')].some(
       (m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText));
   if (afk) return {ok: false, why: 'afk'};
+  // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA (para antes
+  // do fundo da tela inteira, para nunca clicar no fechar de outra coisa). Nunca dentro de
+  // .slScreen (bloqueio e login, que o supervisor lê) nem em pagar/comprar/abrir/aceitar/confirmar.
+  const popupRe = new RegExp(popups, 'i');
+  const label = (b) => ((b.innerText || '').trim() || b.getAttribute('aria-label') || b.title || '').replace(/\\s+/g, ' ').trim();
+  const isClose = (b) => /^(✕|\\u00d7|x|fechar|decidir depois)$/i.test(label(b)) || /^(fechar|close)/i.test(b.getAttribute('aria-label') || '');
+  const danger = /pagar|comprar|confirmar|aceitar|abrir|assumir/i;
+  const screen = window.innerWidth * window.innerHeight;
+  const closedPopups = [];
+  for (let round = 0; round < 5 && popupRe.test(document.body.textContent || ''); round += 1) {
+    const titles = [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong,b')].filter((el) =>
+      vis(el) && !el.closest('.slScreen') && popupRe.test(el.textContent || '')
+      && ![...el.children].some((c) => popupRe.test(c.textContent || '')));
+    let hit = null;
+    for (const t of titles) {
+      for (let p = t, k = 0; p && p !== document.body && k < 8; p = p.parentElement, k += 1) {
+        const r = p.getBoundingClientRect();
+        if (screen > 0 && r.width * r.height >= screen * 0.95) break;
+        const btn = [...p.querySelectorAll('button,[role=button]')]
+          .find((b) => vis(b) && isClose(b) && !danger.test(label(b)));
+        if (btn) { hit = {t, btn}; break; }
+      }
+      if (hit) break;
+    }
+    if (!hit) break;
+    closedPopups.push((hit.t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40));
+    hit.btn.click();
+    await sl(500);
+  }
   const benignRe = new RegExp(benign);
   const modals = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText))
@@ -54,7 +88,7 @@ PREPARE_JS = """async ({benign, system, own}) => {
     .filter((w) => vis(w) && !own.some((c) => w.classList.contains(c)))
     .map((w) => (w.innerText || '').slice(0, 30).replace(/\\n/g, ' '));
   if (windows.length) return {ok: false, why: 'janela', detail: windows};
-  return {ok: true, closed};
+  return {ok: true, closed, detail: closedPopups};
 }"""
 
 OPEN_MARKET_JS = """async ({until}) => {
@@ -281,7 +315,8 @@ class MarketUI:
 
     async def prepare(self) -> StepResult:
         """AFK, modal desconhecido ou janela aberta: não mexe. Fecha só o Jornal do login."""
-        arg = {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS)}
+        arg = {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS),
+               "popups": POPUP_TITLES}  # fmt: skip
         return await self._run(PREPARE_JS, arg, READ_BUDGET_S)
 
     async def open_market(self) -> StepResult:

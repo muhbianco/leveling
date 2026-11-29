@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Bancada do PREPARE_JS (app/market/ui.py): as duas janelas vistas na tela do keeper em 29/11
+     depois de uma reconexão (progresso offline + evento de guilda), mais armadilhas que não podem
+     ser tocadas (o fechar do chat e uma .slScreen com o mesmo título). Cada clique vai para
+     window.__log. Uso: abrir no navegador e rodar o PREPARE_JS com os argumentos de MarketUI. -->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Bancada popups</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #111; color: #eee; width: 1280px; height: 720px; }
+  .ovl { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; }
+  .box { width: 760px; background: #222; padding: 16px; position: relative; }
+  .card { width: 680px; background: #333; padding: 16px; position: relative; }
+  .x { position: absolute; top: 8px; right: 8px; }
+  .chat { position: fixed; left: 10px; bottom: 10px; width: 240px; height: 120px; background: #2a2a2a; }
+  .slScreen { position: fixed; right: 10px; top: 10px; width: 200px; height: 80px; background: #400; }
+  h2, h3 { text-transform: uppercase; }
+</style>
+</head>
+<body>
+  <div class="chat"><span>Global</span><button class="chat-x" onclick="__log.push('CHAT_X')">✕</button></div>
+  <div class="slScreen"><span>Evento de guilda</span><button onclick="__log.push('SCREEN_X')">✕</button></div>
+
+  <div class="ovl" id="offline">
+    <div class="box">
+      <div class="head"><h2>Enquanto você estava fora…</h2>
+        <button class="x" onclick="__log.push('OFFLINE_X'); document.getElementById('offline').remove()">✕</button></div>
+      <p>Seu caçador continuou caçando ausente por 1 h 22 min.</p>
+      <button onclick="__log.push('DANGER_FREE')">Manter grátis</button>
+      <button onclick="__log.push('DANGER_GOLD')">Pagar com ouro</button>
+      <button onclick="__log.push('DANGER_DIAMOND')">Pagar com diamantes</button>
+      <button onclick="__log.push('OFFLINE_LATER'); document.getElementById('offline').remove()">Decidir depois</button>
+    </div>
+  </div>
+
+  <div class="ovl" id="event">
+    <div class="card">
+      <span>Evento de guilda</span> <span>Em andamento</span>
+      <h3>A Estátua de Deus</h3>
+      <button class="x" aria-label="Fechar" onclick="__log.push('EVENT_X'); document.getElementById('event').remove()">✕</button>
+      <button onclick="__log.push('DANGER_OPEN')">Abrir o evento</button>
+      <button onclick="__log.push('EVENT_HIDE')">Ocultar por hoje</button>
+    </div>
+  </div>
+  <script>window.__log = [];</script>
+</body>
+</html>

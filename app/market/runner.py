@@ -10,10 +10,11 @@ Só roda com tudo isto ao mesmo tempo (o resto do tempo fica parado e diz por qu
 - sem AFK, modal desconhecido ou janela aberta no jogo (G10).
 A tela remota aberta não pausa: o dono assiste por ela (pedido de 29/11).
 
-Cadência (regra 15, como a trade 1 fazia): o ciclo começa pelo correio. Carta nova = alguma ordem
-vendeu, comprou, venceu ou voltou: reivindica tudo, lê o mercado, repõe as ordens e olha de novo em
-2 min. Correio vazio = nada aconteceu: nem lê o mercado nem reposiciona, e o intervalo dobra
-(2 -> 4 -> 8 -> 15 min). Ciclo inteiro também ao ligar, depois de erro e com post em conferência.
+Cadência (regra 15, como o dono explicou em 29/11): cada olhada fecha as janelas do jogo que o robô
+não usa, abre o correio (reivindica tudo) e lê o book. Gatilho de movimento = carta no correio
+(vendeu, comprou, venceu, voltou) ou ação no book (reposicionar, repor, recomprar): olha de novo em
+2 min. Nada disso = mercado parado: o intervalo dobra (2 -> 4 -> 8 -> 15 min). O topo do book
+mexer sem pedir ação não conta como movimento.
 """
 
 from __future__ import annotations
@@ -135,8 +136,6 @@ class MarketRunner:
         self._last_top: tuple[int | None, int | None] = (None, None)
         self._created: list[model.Listing] = []
         self._canceled: set[int] = set()
-        # Ciclo inteiro no próximo tique mesmo com o correio vazio (ligou, reiniciou, deu erro).
-        self._need_full = True
         self.data_wait_s = DATA_WAIT_S
         self.confirm_wait_s = CONFIRM_WAIT_S
         self._step = ""
@@ -200,7 +199,6 @@ class MarketRunner:
                 tail = "" if n == 1 else f", {n}ª seguida"
                 why = f"{type(exc).__name__}{tail}"
                 await self._set("erro", f"ciclo interrompido em {self._step or '?'} ({why})")
-                self._need_full = True
                 self.state.next_read_at = now + GATE_CHECK_S * 2
                 return GATE_CHECK_S
             self._errors_in_row = 0
@@ -219,41 +217,32 @@ class MarketRunner:
             s.next_read_at = now + GATE_CHECK_S * 2
             return
         if self.live:
-            got_mail = await self._check_mail()
-            if not (got_mail or self._need_full or self._uncertain):
-                # Correio vazio: nada vendeu nem comprou; não vale nem reposicionar agora.
-                s.interval_s = min(max(s.interval_s * GROWTH, low), high)
-                s.next_read_at = now + s.interval_s
-                s.last_mail_at = utcnow_iso()
-                again = _minutes(s.interval_s)
-                await self._set("ativo", f"correio vazio: nada aconteceu; olha de novo em {again}")
-                return
-        self._need_full = False
+            await self._check_mail()
         if not await self._read():
-            self._need_full = True
             s.next_read_at = now + GATE_CHECK_S * 2
             return
         await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
-        if self.live:
-            # Agiu (ou conferiu tudo): olha o correio de novo em 2 min (regra 15).
-            s.interval_s = low
-        elif self._activity:
+        # Regra 15: carta no correio ou ação no book = movimento, volta a 2 min; senão dobra.
+        if self._activity:
             s.interval_s = low
         else:
-            s.interval_s = min(s.interval_s * GROWTH, high)
+            s.interval_s = min(max(s.interval_s * GROWTH, low), high)
+            if self.live:
+                again = _minutes(s.interval_s)
+                await self._set("ativo", f"nada mudou e ordens no lugar; olha de novo em {again}")
         s.next_read_at = now + s.interval_s
 
     async def _check_mail(self) -> bool:
-        """Abre o correio e reivindica tudo. True = havia carta (o mercado mexeu)."""
+        """Abre o correio e reivindica tudo. True = havia carta (o mercado mexeu): movimento."""
         wallet_at = self.feed.view.wallet_at
         step = await self._do("correio", self._ui.claim_mail)
         self.state.last_mail_at = utcnow_iso()
         if not step.ok:
-            # Sem conseguir olhar o correio, faz o ciclo inteiro: melhor ler à toa que parar.
+            # O book é lido do mesmo jeito; o correio fica para a próxima olhada.
             await self._event(f"Mercado: não consegui abrir o correio ({step.why})")
-            return True
+            return False
         if step.why == "nada":
             return False
         changed, _, seen = step.detail.partition("; ")
@@ -282,10 +271,9 @@ class MarketRunner:
         return None
 
     def wake(self) -> None:
-        """Chave ligada agora: ciclo inteiro no próximo tique, em 2 min de ritmo."""
+        """Chave ligada agora: olha no próximo tique, em 2 min de ritmo."""
         self.state.next_read_at = 0.0
         self.state.interval_s = self._settings.market_min_interval_s
-        self._need_full = True
 
     async def _load_schema(self, now: float) -> None:
         """O bundle chega sozinho com a página; se não chegou depois de um minuto, busca uma vez."""
@@ -307,6 +295,9 @@ class MarketRunner:
         """G10 antes de qualquer clique (correio incluso): AFK, modal ou janela = não mexe."""
         step = await self._do("preparar a tela", self._ui.prepare)
         if step.ok:
+            if step.detail:
+                # Janelas que o robô não usa (progresso offline, evento): fechadas pelo ✕ delas.
+                await self._event(f"Mercado: fechei janela do jogo: {step.detail}")
             return True
         if step.why == "afk":
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
@@ -476,7 +467,9 @@ class MarketRunner:
         top = (None if best_ask is None else round(best_ask),
                None if best_bid is None else round(best_bid))  # fmt: skip
         if top != self._last_top:
-            self._activity = True
+            # Na sombra o topo mexendo é o sinal de movimento; ao vivo, só ação ou carta contam.
+            if not self.live:
+                self._activity = True
             self._last_top = top
         await asyncio.to_thread(self.ledger.record_prices, now, top[0], top[1])
         plan_rows = [a.to_dict() for a in allowed]
