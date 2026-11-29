@@ -26,6 +26,7 @@ import statistics
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from playwright.async_api import Error as PlaywrightError
@@ -38,7 +39,7 @@ from app.market.model import ListingCanceled, ListingCreated, Side, Sold
 from app.market.ui import TAB_EXCHANGE, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
 from app.routines.flags import FlagStore
-from app.state import StateStore, utcnow_iso
+from app.state import StateStore, utcnow_iso, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +114,12 @@ class MarketRunner:
         paused_by: Callable[[], str | None] = lambda: None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        probe_path: Path | None = None,
     ) -> None:
         self._settings = settings
+        # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
+        # aqui. O arquivo existindo, não roda de novo.
+        self._probe_path = probe_path
         self._slot_id = slot_id
         self._browser = browser
         self._slot = slot
@@ -224,6 +229,8 @@ class MarketRunner:
         await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
+        if self.live and self._probe_path is not None and not self._probe_path.exists():
+            await self._probe_forms(self._probe_path)
         # Regra 15: carta no correio ou ação no book = movimento, volta a 2 min; senão dobra.
         if self._activity:
             s.interval_s = low
@@ -233,6 +240,30 @@ class MarketRunner:
                 again = _minutes(s.interval_s)
                 await self._set("ativo", f"nada mudou e ordens no lugar; olha de novo em {again}")
         s.next_read_at = now + s.interval_s
+
+    async def _probe_forms(self, path: Path) -> None:
+        """Abre "Novo pedido" e "Anunciar", descreve e fecha sem enviar; grava em `path`."""
+        result: dict[str, Any]
+        try:
+            opened = await self._do("abrir o mercado (sonda)", self._ui.open_market)
+            if not opened.ok:
+                result = {"ok": False, "why": f"mercado: {opened.why}"}
+            else:
+                self._step = "sonda dos formulários"
+                result = await self._ui.probe_forms()
+        finally:
+            with contextlib.suppress(PlaywrightError, TimeoutError):
+                await self._ui.close_market()
+        result["at"] = utcnow_iso()
+        await asyncio.to_thread(write_json_atomic, path, result)
+        fields = {k: len(result.get(k, {}).get("inputs", [])) for k in ("pedido", "anuncio")
+                  if isinstance(result.get(k), dict)}  # fmt: skip
+        left = result.get("leftOpen") or []
+        await self._event(
+            f"Mercado: sonda dos formulários gravada (campos {fields or 'nenhum'}"
+            + (f"; ficou aberto: {'; '.join(map(str, left))[:120]}" if left else "")
+            + ")"
+        )
 
     async def _check_mail(self) -> bool:
         """Abre o correio e reivindica tudo. True = havia carta (o mercado mexeu): movimento."""

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -99,6 +100,11 @@ class FakeBrowser:
         if script == ui.CANCEL_EXCHANGE_JS:
             self.calls.append(f"cancel:{arg['prefix']}")
             return {"ok": True}
+        if script == ui.PROBE_FORMS_JS:
+            self.calls.append("probe")
+            return {"ok": True, "pedido": {"inputs": [{"tag": "input"}] * 4, "where": "modal"},
+                    "anuncio": {"inputs": [{"tag": "input"}], "where": "janela nova"},
+                    "leftOpen": []}  # fmt: skip
         if script == ui.CLAIM_MAIL_JS:
             self.calls.append("mail")
             if not self.mail_pending:
@@ -441,3 +447,28 @@ async def test_schema_is_fetched_once_when_the_bundle_was_missed(world: World) -
     world.clock.now += 61
     await world.runner.tick()
     assert world.browser.calls == ["fetch_bundle"]
+
+
+# --- sonda dos formulários (F3/F4) ------------------------------------------------------------
+
+
+async def test_form_probe_runs_once_and_is_written_to_the_slot(
+    world: World, tmp_path: Path
+) -> None:
+    probe = tmp_path / "probe-forms.json"
+    world.runner._probe_path = probe
+    await world.runner.tick()
+    assert world.browser.calls.count("probe") == 1
+    data = json.loads(probe.read_text(encoding="utf-8"))
+    assert data["pedido"]["where"] == "modal" and "at" in data
+    assert any("sonda dos formulários gravada" in m for m in events(world))
+    # O arquivo existe: não roda de novo (nem depois de reiniciar o keeper).
+    world.clock.now = world.runner.state.next_read_at + 1
+    await world.runner.tick()
+    assert world.browser.calls.count("probe") == 1
+
+
+async def test_form_probe_never_runs_in_shadow(shadow: World, tmp_path: Path) -> None:
+    shadow.runner._probe_path = tmp_path / "probe-forms.json"
+    await shadow.runner.tick()
+    assert "probe" not in shadow.browser.calls

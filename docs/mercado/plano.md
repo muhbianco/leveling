@@ -735,6 +735,20 @@ Cada fase só começa com a anterior aceita.
 
 ### F3 — Correio e materiais
 
+- **Decisões do dono (29/11):**
+  - **Alvo de chaves: 200 no total** (as 4 de pedra somadas, a mistura pela mais barata). Abaixo
+    disso, pedidos de compra vivos e competitivos (1 acima do melhor pedido alheio da mesma chave,
+    teto 0,818 × pedra). Substitui o "100 de cada" da regra 11.
+  - **Pedra: vende tudo o que houver na mochila** a preço competitivo (1 abaixo do menor anúncio
+    em ouro; piso 150k).
+  - **Prioridade do capital: mercado (câmbio) primeiro.** "Pedra dá mais dinheiro mas depende de
+    chave, e chave pode ficar muito tempo sem encher": as chaves usam o ouro que sobrar.
+  - Com a rotina de masmorras ligada o mercado pausa; ao voltar, repõe as chaves (estoque < 200) e
+    anuncia as pedras que caíram.
+- **Sonda dos formulários (29/11):** "+ NOVO PEDIDO" e "ANUNCIAR" nunca tinham sido abertos. Uma
+  sonda única no keeper abre os dois, descreve campos e botões e fecha sem enviar; grava em
+  `/data/slots/<n>/probe-forms.json`. Bancada: `tests/fixtures/market/forms.html`.
+
 - **Escopo:** reivindicação seletiva, venda de pedra, devoluções e pedidos de pedra.
 
 ### F4 — Pescar chaves

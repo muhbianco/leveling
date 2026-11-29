@@ -271,6 +271,74 @@ CLAIM_MAIL_JS = """async ({until}) => {
   return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou', ...seen]};
 }"""
 
+# Sonda dos formulários que a F3/F4 vai usar (dono, 29/11: "pode fazer a sonda"): abre o
+# "+ NOVO PEDIDO" (aba Pedidos de compra) e o "ANUNCIAR" do topo (aba Vitrine), descreve campos e
+# botões e fecha SEM enviar. Só clica em abrir e em ✕/Fechar/Cancelar/Voltar do que ela mesma abriu.
+# O formulário pode vir como modal, janela nova (.slWin) ou dentro da janela do Mercado.
+PROBE_FORMS_JS = """async ({until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const cls = (e) => String((e && e.className && e.className.baseVal !== undefined) ? e.className.baseVal : ((e && e.className) || '')).slice(0, 80);
+  const describe = (root) => ({
+    cls: cls(root),
+    text: txt(root).slice(0, 1200),
+    inputs: [...root.querySelectorAll('input,select,textarea')].filter(vis).slice(0, 25).map((i) => ({
+      tag: i.tagName.toLowerCase(), type: i.type || '', name: i.name || '', ph: i.placeholder || '',
+      cls: cls(i), value: String(i.value || '').slice(0, 30),
+      label: txt(i.closest('label') || i.parentElement).slice(0, 80),
+      options: i.tagName === 'SELECT' ? [...i.options].slice(0, 20).map((o) => o.text) : null})),
+    buttons: [...root.querySelectorAll('button,[role=button]')].filter(vis).slice(0, 60).map((b) => ({
+      text: txt(b).slice(0, 40), cls: cls(b), disabled: !!b.disabled})),
+  });
+  const shut = /^(✕|\\u00d7|x|fechar|cancelar|voltar)$/i;
+  const containers = () => [...document.querySelectorAll('.slModal,[role=dialog],.slWin')].filter(vis);
+  const closeIt = async (root) => {
+    const x = root.classList.contains('slWin') ? root.querySelector('.slWinClose') : null;
+    const b = x || [...root.querySelectorAll('button,[role=button]')].filter(vis)
+      .find((e) => shut.test(txt(e)) || /^(fechar|close)/i.test(e.getAttribute('aria-label') || ''));
+    if (!b) return null;
+    b.click(); await sl(700);
+    return txt(b) || 'x';
+  };
+  const openAndRead = async (button) => {
+    const before = new Set(containers());
+    button.click(); await sl(1500);
+    while (/Carregando/i.test(document.body.innerText.slice(0, 2000)) && Date.now() < until) await sl(250);
+    const fresh = containers().filter((c) => !before.has(c));
+    const form = fresh.length ? fresh[fresh.length - 1] : null;
+    const market = document.querySelector('.slWin.slPanel-market');
+    const read = describe(form || market || document.body);
+    read.where = form ? (form.classList.contains('slWin') ? 'janela nova' : 'modal') : 'dentro do mercado';
+    read.closedWith = form ? await closeIt(form) : null;
+    return read;
+  };
+  let w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = async (name) => {
+    w = document.querySelector('.slWin.slPanel-market');
+    const t = w && [...w.querySelectorAll('.slTab')].find((b) => txt(b).startsWith(name));
+    if (!t) return false;
+    t.click(); await sl(700);
+    while (/Carregando/i.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
+    return true;
+  };
+  const out = {ok: true};
+  if (await tab('Pedidos de compra')) {
+    const nb = [...w.querySelectorAll('button')].filter(vis).find((b) => /NOVO PEDIDO/i.test(txt(b)));
+    out.novoPedidoBtn = nb ? {text: txt(nb), cls: cls(nb)} : null;
+    if (nb && Date.now() < until) out.pedido = await openAndRead(nb);
+  }
+  if (Date.now() < until && await tab('Vitrine')) {
+    const ab = [...w.querySelectorAll('button')].filter(vis)
+      .find((b) => /^\\+?\\s*ANUNCIAR$/i.test(txt(b)) && !b.classList.contains('cbAnunciar'));
+    out.anunciarBtn = ab ? {text: txt(ab), cls: cls(ab)} : null;
+    if (ab && Date.now() < until) out.anuncio = await openAndRead(ab);
+  }
+  out.leftOpen = containers().filter((c) => !c.classList.contains('slPanel-market')).map((c) => cls(c) + ': ' + txt(c).slice(0, 50));
+  return out;
+}"""
+
 TAB_EXCHANGE = "Câmbio"
 TAB_MINE = "Minhas vendas"
 
@@ -348,3 +416,11 @@ class MarketUI:
 
     async def claim_mail(self) -> StepResult:
         return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)
+
+    async def probe_forms(self) -> dict[str, Any]:
+        """A sonda devolve a descrição crua (vai para um arquivo do slot, não para o painel)."""
+        until = int((time.time() + ACT_BUDGET_S) * 1000)
+        raw = await self._page.evaluate(
+            PROBE_FORMS_JS, {"until": until}, wait_s=ACT_BUDGET_S + GRACE_S
+        )
+        return raw if isinstance(raw, dict) else {"ok": False, "why": "resposta_invalida"}

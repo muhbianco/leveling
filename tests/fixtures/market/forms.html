@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Bancada do PROBE_FORMS_JS (app/market/ui.py): janela do Mercado com as abas, o "+ NOVO PEDIDO"
+     abrindo um modal e o "ANUNCIAR" do topo abrindo uma janela nova. Botões de enviar gravam
+     DANGER_* em window.__log: a sonda nunca pode clicar neles. -->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Bancada formulários</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #111; color: #eee; }
+  .slWin { position: fixed; left: 200px; top: 60px; width: 860px; min-height: 400px; background: #222; padding: 12px; }
+  .slPanel-sell { left: 300px; top: 120px; width: 600px; min-height: 300px; background: #2c2c2c; }
+  .slModal { position: fixed; left: 380px; top: 160px; width: 520px; background: #333; padding: 12px; }
+  .pane { display: none; } .pane.on { display: block; }
+</style>
+</head>
+<body>
+  <div class="slWin slPanel-market">
+    <div class="head">MERCADO <button class="slWinClose" onclick="__log.push('MARKET_CLOSE')">✕</button>
+      SEU SALDO 38.535.234 <button class="mkAnunciarTopo" onclick="openSell()">+ ANUNCIAR</button></div>
+    <div class="tabs">
+      <button class="slTab" onclick="show('cambio')">Câmbio</button>
+      <button class="slTab" onclick="show('pedidos')">Pedidos de compra</button>
+      <button class="slTab" onclick="show('vitrine')">Vitrine</button>
+    </div>
+    <div class="pane on" id="cambio"><div class="cbForm"><button class="cbAnunciar" onclick="__log.push('DANGER_CAMBIO')">Anunciar</button></div></div>
+    <div class="pane" id="pedidos">Pedidos abertos | Meus pedidos
+      <button class="mkNovoPedido" onclick="openOrder()">+ NOVO PEDIDO</button></div>
+    <div class="pane" id="vitrine">CATEGORIAS Todos Materiais <input type="search" placeholder="Buscar"></div>
+  </div>
+  <script>
+    window.__log = [];
+    function show(id) { document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === id)); }
+    function openOrder() {
+      const m = document.createElement('div');
+      m.className = 'slModal mkPedidoModal';
+      m.innerHTML = '<h3>Novo pedido de compra</h3>'
+        + '<label>Item <input type="search" class="slInput" placeholder="Buscar item"></label>'
+        + '<label>Quantidade <input type="number" class="slInput" value="1"></label>'
+        + '<label>Preço por unidade <input type="number" class="slInput"></label>'
+        + '<label>Duração <select><option>6h</option><option>12h</option><option>24h</option><option>48h</option></select></label>'
+        + '<button class="mkCriar" onclick="__log.push(\'DANGER_CRIAR\')">Criar pedido</button>'
+        + '<button class="mkCancel" onclick="__log.push(\'ORDER_CANCEL\'); this.closest(\'.slModal\').remove()">Cancelar</button>';
+      document.body.appendChild(m);
+    }
+    function openSell() {
+      const w = document.createElement('div');
+      w.className = 'slWin slPanel-sell';
+      w.innerHTML = '<div>ANUNCIAR ITEM <button class="slWinClose" onclick="__log.push(\'SELL_CLOSE\'); this.closest(\'.slWin\').remove()">✕</button></div>'
+        + '<div class="grid"><button class="slot">Pedra de Encantamento ×12</button><button class="slot">Chave do Ogro Tirano ×3</button></div>'
+        + '<label>Preço <input type="number" class="slInput"></label>'
+        + '<button class="mkAnunciar" onclick="__log.push(\'DANGER_ANUNCIAR\')">Anunciar</button>';
+      document.body.appendChild(w);
+    }
+  </script>
+</body>
+</html>
