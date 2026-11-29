@@ -198,7 +198,7 @@ CLAIM_MAIL_JS = """async ({until}) => {
   if (!w) return {ok: false, why: 'sem_janela'};
   await sl(600);
   for (let i = 0; i < 20 && /Carregando/.test(w.innerText.slice(0, 400)) && Date.now() < until; i += 1) await sl(300);
-  const pendingText = () => w.innerText.split('JÁ REIVINDICADAS')[0].replace(/\n/g, ' ').slice(0, 400);
+  const pendingText = () => w.innerText.split('JÁ REIVINDICADAS')[0].replace(/\\n/g, ' ').slice(0, 400);
   const before = pendingText();
   let mode = 'nada';
   if (!/Nada para reivindicar/.test(before)) {
