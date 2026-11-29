@@ -197,7 +197,14 @@ CLAIM_MAIL_JS = """async ({until}) => {
   }
   if (!w) return {ok: false, why: 'sem_janela'};
   await sl(600);
-  for (let i = 0; i < 20 && /Carregando/.test(w.innerText.slice(0, 400)) && Date.now() < until; i += 1) await sl(300);
+  // Com a CPU no teto o correio leva segundos para listar ("Abrindo o Correio…"), e o
+  // "REIVINDICAR TUDO" fica desabilitado até lá (29/11): espera a lista, dentro do prazo.
+  while (/Abrindo o Correio|Carregando/i.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(300);
+  if (/Abrindo o Correio|Carregando/i.test(w.innerText.slice(0, 600))) {
+    const x0 = w.querySelector('.slWinClose');
+    if (x0) x0.click();
+    return {ok: false, why: 'correio_lento'};
+  }
   // O jogo põe texto em maiúsculas por CSS e o innerText já vem assim: comparar sem caixa.
   const pendingText = () => w.innerText.split(/JÁ REIVINDICADAS/i)[0].replace(/\\s+/g, ' ').trim();
   const buttons = () => [...w.querySelectorAll('button, [role=button]')]
