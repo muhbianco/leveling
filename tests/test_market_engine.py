@@ -154,10 +154,14 @@ def test_never_crosses_the_other_side() -> None:
 # --- plano ---------------------------------------------------------------------------------------
 
 
+FLAT = Trend(per_day=0.0)
+RISING = Trend(per_day=0.05)
+
+
 def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> None:
     book = real_book()
     lots = [lot(1, 50, 659_999), lot(2, 138, 684_000)]
-    s = snap(book, lots)
+    s = snap(book, lots, trend=FLAT)  # mercado parado: sem teto de estoque vendido
     proposed = engine.plan(s)
     asks = [a for a in proposed.actions if a.side is Side.ASK]
     bids = [a for a in proposed.actions if a.side is Side.BID]
@@ -168,6 +172,9 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
         cost = 659_999 if a.lot_id == 1 else 684_000
         assert a.unit >= cost + 1
         assert a.unit > 650_000  # acima da melhor compra
+    # Escada: a 1ª no topo - 1 e as seguintes nunca abaixo da anterior.
+    assert asks[0].unit == 717_999
+    assert [a.unit for a in asks] == sorted(a.unit for a in asks)
     # Ouro de giro: 8,5M -> cabe só um lote de 10 a ~650k.
     assert [(a.diamonds, a.unit) for a in bids] == [(10, 650_001)]
     allowed, refused = guard.check(proposed, s)
@@ -324,3 +331,110 @@ def test_guard_caps_pivots() -> None:
     sold = lot(1, 10, None, LotState.BUYING, sale=630_000)
     assert check([post(Side.BID, 10, 648_900, pivot=True)], [sold]) == ["ok"]
     assert check([post(Side.BID, 10, 648_901, pivot=True)], [sold]) == ["G2"]
+
+
+# --- recompra no topo, vagas e venda na alta (29/11) ------------------------------------------
+
+
+def bid_order(listing_id: int, diamonds: int, unit: int, lot_id: int) -> RobotOrder:
+    return RobotOrder(listing_id=listing_id, side=Side.BID, diamonds=diamonds,
+                      gold=unit * diamonds, lot_id=lot_id,
+                      expires_ms=int((NOW + 20 * 3600) * 1000))  # fmt: skip
+
+
+def rebuy_book(top_bid: int) -> list[ExchangeOrder]:
+    return [o(Side.ASK, 10, 850_000, "a"), o(Side.ASK, 5, 860_000, "b"),
+            o(Side.BID, 10, top_bid, "c"), o(Side.BID, 5, 640_000, "d")]  # fmt: skip
+
+
+RICH = Wallet(gold=400_000_000, diamonds=323)
+
+
+def test_rebuy_that_lost_the_top_climbs_to_one_above() -> None:
+    mine = bid_order(70, 10, 655_001, lot_id=6)
+    lots = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999)]
+    proposed = engine.plan(snap(rebuy_book(666_000), lots, wallet=RICH, robot=[mine], trend=FLAT))
+    cancel, post = proposed.actions[:2]
+    assert (cancel.kind, cancel.listing_id) == (Kind.CANCEL, 70)
+    assert (post.kind, post.side, post.unit) == (Kind.POST, Side.BID, 666_001)
+    assert post.reason == "perdeu o topo da compra"
+
+
+def test_rebuy_on_top_stays_put() -> None:
+    mine = bid_order(70, 10, 666_001, lot_id=6)
+    lots = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999)]
+    proposed = engine.plan(snap(rebuy_book(666_000), lots, wallet=RICH, robot=[mine], trend=FLAT))
+    assert not any(a.listing_id == 70 for a in proposed.actions)
+
+
+def test_rebuy_never_climbs_past_the_sale() -> None:
+    mine = bid_order(70, 10, 790_000, lot_id=6)
+    lots = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999)]
+    book = rebuy_book(805_000)
+    book.append(o(Side.ASK, 10, 900_000, "e"))
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[mine], trend=FLAT))
+    post = next(a for a in proposed.actions if a.kind is Kind.POST and a.lot_id == 6)
+    assert post.unit == 799_998  # teto: venda - 1
+
+
+def test_at_most_three_repositions_per_look() -> None:
+    robot = [bid_order(80 + i, 10, 655_001, lot_id=10 + i) for i in range(5)]
+    lots = [lot(10 + i, 10, 659_999, LotState.BUYING, sale=799_999) for i in range(5)]
+    proposed = engine.plan(snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT))
+    assert sum(a.kind is Kind.CANCEL for a in proposed.actions) == 3
+    assert any("próxima olhada" in n for n in proposed.notes)
+    allowed, _refused = guard.check(proposed, snap(rebuy_book(666_000), lots, wallet=RICH,
+                                                   robot=robot, trend=FLAT))  # fmt: skip
+    assert sum(a.kind is Kind.POST for a in allowed) == 3  # cada cancelada volta na mesma olhada
+
+
+def test_rebuy_slots_go_to_the_bigger_lots_first() -> None:
+    sizes = [5, 10, 50, 15, 10, 50, 5]
+    lots = [lot(20 + i, d, 659_999, LotState.BUYING, sale=799_999) for i, d in enumerate(sizes)]
+    proposed = engine.plan(snap(rebuy_book(655_000), lots, wallet=RICH, trend=FLAT))
+    bids = [a.diamonds for a in proposed.actions if a.side is Side.BID]
+    assert bids == [50, 50, 15, 10, 10, 5]
+
+
+def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
+    small = [5, 10, 10, 10, 15, 10]
+    robot = [bid_order(90 + i, d, 655_001, lot_id=30 + i) for i, d in enumerate(small)]
+    lots = [lot(30 + i, d, 659_999, LotState.BUYING, sale=799_999) for i, d in enumerate(small)]
+    lots = [Lot(x.id, x.diamonds, x.state, x.cost_unit, x.sale_unit, 90 + i, x.origin,
+                x.flag_since, 0.0, 0.0) for i, x in enumerate(lots)]  # fmt: skip
+    lots.append(lot(99, 50, 750_000, LotState.BUYING, sale=799_999))
+    proposed = engine.plan(snap(rebuy_book(655_000), lots, wallet=RICH, robot=robot, trend=FLAT))
+    cancel = next(a for a in proposed.actions if a.kind is Kind.CANCEL)
+    post = next(a for a in proposed.actions if a.kind is Kind.POST and a.lot_id == 99)
+    assert (cancel.listing_id, cancel.diamonds) == (90, 5)  # a menor compra dá a vaga
+    assert post.diamonds == 50 and "vaga para o lote 99" in cancel.reason
+
+
+def test_rising_market_holds_half_of_the_working_crystal() -> None:
+    lots = [lot(1, 100, 600_000), lot(2, 60, 650_000, LotState.BUYING, sale=700_000)]
+    proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=RISING))
+    asks = [a.diamonds for a in proposed.actions if a.side is Side.ASK]
+    # Giro 160, 60 já vendidos: cabem mais 20 até a metade (80).
+    assert asks == [10, 5]
+    assert any(n.startswith("segurando cristal na alta: 75💎 de 160") for n in proposed.notes)
+
+
+def test_unknown_trend_also_holds_and_flat_market_does_not() -> None:
+    lots = [lot(1, 100, 600_000)]
+    held = engine.plan(snap(simple_book(), lots, wallet=RICH))  # sem série: segura
+    flat = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=FLAT))
+    assert sum(a.diamonds for a in held.actions if a.side is Side.ASK) <= 50
+    # Parado: vende tudo o que cabe nos tamanhos da regra (10+5+15+50+10; o 2º 50 não cabe).
+    assert sum(a.diamonds for a in flat.actions if a.side is Side.ASK) == 90
+
+
+def test_ladder_climbs_inside_page_one_and_the_guard_band() -> None:
+    lots = [lot(1, 200, 600_000)]
+    s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
+    proposed = engine.plan(s)
+    units = [a.unit for a in proposed.actions if a.side is Side.ASK]
+    assert units[0] == 717_999 and units[1] == 735_949  # +2,5%
+    assert units == sorted(units)
+    assert max(units) <= int(684_000 * 1.149)  # meio do book 684.000, faixa da trava
+    _allowed, refused = guard.check(proposed, s)
+    assert not [r for r in refused if r.code == "G9"]

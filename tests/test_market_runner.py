@@ -196,14 +196,15 @@ async def test_shadow_reads_imports_and_records_without_acting(shadow: World) ->
 async def test_live_posts_confirms_and_books_the_orders(world: World) -> None:
     await world.runner.tick()
     posts = [c for c in world.browser.calls if c.startswith("post:")]
-    # O plano do book real: 6 ações por ciclo (G7), vendas antes das compras.
+    # O plano do book real: 6 ações por ciclo (G7). Sem 3 dias de série o robô segura metade do
+    # giro (223💎 -> até 111 vendidos ou à venda): 5 vendas em escada e 1 compra.
     assert posts[0] == "post:Diamante:10:7179990:717.999"
     assert len(posts) == 6
     orders = world.ledger.open_orders()
-    assert len(orders) == 6 and all(o.side == "venda" for o in orders)
+    assert [o.side for o in orders].count("venda") == 5 and len(orders) == 6
     # Cada venda separou a sua parte do lote em estoque, com o custo dele.
     selling = [lot for lot in world.ledger.lots() if lot.state is LotState.SELLING]
-    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 15, 50, 50]
+    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 15, 50]
     assert all(lot.listing_id for lot in selling)
     assert world.runner.status()["state"] == "ativo"
     assert any(m.startswith("Mercado: vender 10💎 a 717.999") for m in events(world))

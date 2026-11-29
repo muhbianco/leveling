@@ -457,6 +457,18 @@ pivô dentro desses tetos, nunca além.
 
 ### Reposicionar
 
+- **Ajustes de 29/11 (dono: "implementar os três"), depois de medir a primeira tarde ao vivo:** o
+  spread estava em 27–30% e o robô ficou 76% em ouro (vendeu 210💎 em 40 min e recomprou 40💎 em
+  3 h), com as 6 recompras paradas em 5º lugar.
+  - **Recompra no topo:** perdeu o 1º lugar, sobe para o topo + 1 (até 3 por olhada, porque cada
+    uma é cancelar + postar e a trava deixa 6 ações; teto na venda - 1). A venda segue a regra da
+    página 1.
+  - **Vagas para os lotes grandes:** recompra do maior para o menor; com as 6 vagas cheias e um
+    lote maior esperando, a menor compra dá a vaga (uma troca por olhada).
+  - **Venda na alta:** com a tendência acima de +2%/dia, ou sem os 3 dias de série, no máximo
+    metade do cristal de giro fica vendido ou à venda; as vendas novas sobem em escada (+2,5%
+    cada) a partir do topo - 1, até a última linha da página 1 e dentro de ±14,9% do meio.
+
 - **Câmbio:** saiu da página 1 do book (10 linhas por lado, entre os lotes do mesmo lado), pode
   reposicionar no ciclo seguinte. Os limites são o piso e o teto acima e a cadência da regra 15.
 - **Pedidos de compra de chave:** o preço segue a pedra.

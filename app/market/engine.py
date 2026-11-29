@@ -6,7 +6,12 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
 - vende só lote com custo, a custo + 1 no mínimo; recompra no máximo à média das vendas - 1;
 - preço: topo acessível (1 melhor que o melhor lote de até 30💎), na página 1 (10 linhas por lado);
   parede (> 30💎) de outro jogador não se disputa: lote grande nosso empata, não passa;
-- saiu da página 1 (ou vai vencer, 24 h) → reposiciona;
+- saiu da página 1 (ou vai vencer, 24 h) → reposiciona; a COMPRA sobe também quando perde o topo
+  (29/11: as recompras paradas em 5º lugar não enchiam), até 3 por olhada;
+- as vagas de compra vão primeiro para os lotes maiores;
+- na alta (ou sem série ainda) no máximo metade do cristal de giro fica vendido ou à venda, e as
+  vendas novas sobem em escada a partir do topo (29/11: o robô ficou 76% em ouro com o cristal
+  subindo, e a varredura levou as nossas vendas, as mais baratas do book);
 - pivô: na venda segura (perda só com queda forte e lote > 72 h); na recompra entra com até 3% de
   perda depois de 12 h de alta.
 
@@ -34,6 +39,17 @@ PAGE_ROWS = 10
 WALL = 30
 RENEW_BEFORE_S = 30 * 60
 DAY_S = 86_400.0
+# Cada reposição é cancelar + postar e a trava deixa 6 ações por ciclo: até 3 por olhada, senão a
+# trava aceitaria só os cancelamentos e o lado ficaria vazio até a olhada seguinte.
+MAX_REPOSITIONS = 3
+# Venda na alta (dono, 29/11, "implementar os três"): com a tendência acima de +2%/dia, ou sem os
+# 3 dias de série ainda, no máximo metade do cristal de giro fica vendido ou à venda.
+HOLD_TREND_PER_DAY = 0.02
+HOLD_SHARE = 0.5
+# Escada de venda: a 1ª venda no topo - 1, cada uma seguinte 2,5% acima, até a última linha da
+# página 1 e dentro da faixa da trava (±15% do meio do book; 14,9% para não encostar).
+LADDER_STEP = 0.025
+LADDER_BAND = 0.149
 
 # Pivô (seção 4b, decidido pelo histórico de 21-29/11).
 PIVOT_SELL_LOSS = 0.05
@@ -263,8 +279,11 @@ def plan(snap: Snapshot) -> Plan:
     sell_pivots = snap.pivots_today.get("venda", 0)
     buy_pivots = snap.pivots_today.get("compra", 0)
 
-    # 1. Ordens abertas do robô: renovar antes de vencer, reposicionar fora da página 1.
-    for order in snap.robot_orders:
+    # 1. Ordens abertas do robô: renovar antes de vencer, reposicionar fora da página 1 e, na
+    #    compra, subir quando perdeu o topo. As maiores primeiro (mais cristal por ação).
+    repositions = 0
+    moved: set[int] = set()
+    for order in sorted(snap.robot_orders, key=lambda o: -o.diamonds):
         lot = lots.get(order.lot_id) if order.lot_id is not None else None
         target, pivot = _target(snap, market, order.side, order.diamonds, lot, sell_pivots,
                                 buy_pivots, flags)  # fmt: skip
@@ -272,39 +291,69 @@ def plan(snap: Snapshot) -> Plan:
             continue
         expiring = order.expires_ms and order.expires_ms / 1000 - snap.now < RENEW_BEFORE_S
         off_page = not on_page_one(market, order.side, order.unit)
-        if not expiring and (not off_page or target == order.unit):
+        outbid = order.side is Side.BID and target > order.unit
+        if not expiring and not outbid and (not off_page or target == order.unit):
             continue
-        reason = "vence em menos de 30 min" if expiring else "saiu da página 1"
+        if repositions >= MAX_REPOSITIONS:
+            notes.append("reposições além de 3 ficam para a próxima olhada")
+            break
+        reason = ("vence em menos de 30 min" if expiring
+                  else "perdeu o topo da compra" if outbid else "saiu da página 1")  # fmt: skip
         actions.append(Action(Kind.CANCEL, order.side, order.diamonds, order.unit, reason,
                               lot_id=order.lot_id, listing_id=order.listing_id))  # fmt: skip
         actions.append(Action(Kind.POST, order.side, order.diamonds, target, reason,
                               lot_id=order.lot_id, pivot=pivot))  # fmt: skip
+        if order.side is Side.BID:
+            free_gold -= (target - order.unit) * order.diamonds
+        repositions += 1
+        moved.add(order.listing_id)
 
-    # 2. Venda: lotes em estoque, do mais barato para o mais caro.
+    # 2. Venda: lotes em estoque, do mais barato para o mais caro; na alta segura metade do giro e
+    #    as vendas novas sobem em escada.
     stock = sorted(
         (lot for lot in snap.lots if lot.state is LotState.STOCK and lot.cost_unit is not None),
         key=lambda lot: lot.cost_unit or 0,
     )
     left = {lot.id: lot.diamonds for lot in stock}
+    working, committed = _exposure(snap.lots)
+    hold = snap.trend.per_day is None or snap.trend.per_day > HOLD_TREND_PER_DAY
+    hold_cap = HOLD_SHARE * working if hold else None
+    held = False
+    ask_rank = per_side[Side.ASK]
+    ladder_cap = _ladder_cap(market)
     for size in SIZE_PRIORITY:
         if per_side[Side.ASK] >= MAX_PER_SIDE:
             break
         lot = next((s for s in stock if left[s.id] >= size), None)
         if lot is None or free_diamonds < size + snap.deposit:
             continue
+        if hold_cap is not None and committed + size > hold_cap:
+            held = True
+            continue
         target, pivot = _target(snap, market, Side.ASK, size, lot, sell_pivots, buy_pivots, flags)
         if target is None:
             continue
+        if not pivot:
+            target = _ladder(target, ask_rank, ladder_cap)
         actions.append(Action(Kind.POST, Side.ASK, size, target,
                               f"vender lote {lot.id} (custo {lot.cost_unit})", lot_id=lot.id,
                               pivot=pivot))  # fmt: skip
         left[lot.id] -= size
         free_diamonds -= size + snap.deposit
         per_side[Side.ASK] += 1
+        ask_rank += 1
+        committed += size
         sell_pivots += int(pivot)
+    if held:
+        notes.append(f"segurando cristal na alta: {committed}💎 de {working} vendidos ou à venda "
+                     f"(teto {HOLD_SHARE:.0%})")  # fmt: skip
 
-    # 3. Recompra dos lotes vendidos (teto = venda - 1) e depois ouro novo.
-    buying = [lot for lot in snap.lots if lot.state is LotState.BUYING and lot.listing_id is None]
+    # 3. Recompra dos lotes vendidos (teto = venda - 1), os maiores primeiro, e depois ouro novo.
+    buying = sorted(
+        (lot for lot in snap.lots if lot.state is LotState.BUYING and lot.listing_id is None),
+        key=lambda lot: (-lot.diamonds, -(lot.sale_unit or 0)),
+    )
+    posted: set[int] = set()
     for lot in buying:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
@@ -319,6 +368,25 @@ def plan(snap: Snapshot) -> Plan:
         free_diamonds -= snap.deposit
         per_side[Side.BID] += 1
         buy_pivots += int(pivot)
+        posted.add(lot.id)
+    # Vagas cheias com lote maior esperando: a menor compra dá lugar a ele (uma troca por olhada).
+    waiting = [lot for lot in buying if lot.id not in posted and lot.sale_unit is not None]
+    if waiting and per_side[Side.BID] >= MAX_PER_SIDE and repositions < MAX_REPOSITIONS:
+        bids = [o for o in snap.robot_orders if o.side is Side.BID and o.listing_id not in moved]
+        smallest = min(bids, key=lambda o: o.diamonds, default=None)
+        big = waiting[0]
+        if smallest is not None and big.diamonds > smallest.diamonds:
+            target, pivot = _target(snap, market, Side.BID, big.diamonds, big, sell_pivots,
+                                    buy_pivots, flags)  # fmt: skip
+            if target is not None and target * big.diamonds - smallest.gold <= free_gold:
+                reason = f"vaga para o lote {big.id} ({big.diamonds}💎)"
+                actions.append(Action(Kind.CANCEL, Side.BID, smallest.diamonds, smallest.unit,
+                                      reason, lot_id=smallest.lot_id,
+                                      listing_id=smallest.listing_id))  # fmt: skip
+                actions.append(Action(Kind.POST, Side.BID, big.diamonds, target,
+                                      f"recomprar lote {big.id} (vendido a {big.sale_unit})",
+                                      lot_id=big.id, pivot=pivot))  # fmt: skip
+                free_gold -= target * big.diamonds - smallest.gold
     for size in SIZE_PRIORITY:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
@@ -339,6 +407,39 @@ def plan(snap: Snapshot) -> Plan:
     if free_gold < 0 or free_diamonds < 0:  # o laço acima não deixa, mas fica o registro
         notes.append("saldo de giro negativo no plano")
     return Plan(tuple(actions), tuple(notes), flags)
+
+
+def _exposure(lots: Sequence[Lot]) -> tuple[int, int]:
+    """(cristal de giro, quanto dele está vendido esperando recompra ou à venda). O lote de compra
+    com ouro novo não conta: nunca teve cristal."""
+    working = committed = 0
+    for lot in lots:
+        if lot.state is LotState.BUYING and lot.sale_unit is None:
+            continue
+        working += lot.diamonds
+        if lot.state in (LotState.BUYING, LotState.SELLING):
+            committed += lot.diamonds
+    return working, committed
+
+
+def _ladder_cap(market: Sequence[ExchangeOrder]) -> int | None:
+    """O mais alto que um degrau da escada vai: a última linha da página 1 (para não reposicionar
+    na olhada seguinte) e a faixa da trava em volta do meio do book."""
+    caps: list[int] = []
+    page = rows(market, Side.ASK)
+    if len(page) >= PAGE_ROWS:
+        caps.append(math.ceil(page[PAGE_ROWS - 1].price) - 1)
+    reference = mid(market)
+    if reference is not None:
+        caps.append(math.floor(reference * (1 + LADDER_BAND)))
+    return min(caps) if caps else None
+
+
+def _ladder(target: int, rank: int, cap: int | None) -> int:
+    """Preço da venda de posição `rank` (0 = a mais barata do robô); nunca abaixo do alvo."""
+    if rank <= 0 or cap is None:
+        return target
+    return max(target, min(cap, math.ceil(target * (1 + LADDER_STEP * rank))))
 
 
 def _target(
