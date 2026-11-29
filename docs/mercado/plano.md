@@ -483,6 +483,15 @@ pivô dentro desses tetos, nunca além.
   - **Volta para perto do topo:** a ordem mais de 1% melhor do que o topo pede é reposicionada
     (compra desce, venda sobe até o seu degrau da escada). Fica dentro das mesmas 3 reposições
     por olhada. Abaixo de 1%, não compensa cancelar e repostar.
+  - **Sardinha briga com sardinha, tubarão com tubarão (dono, 29/11):** quem negocia 10💎 não
+    fecha o lote de 37 nem o de 150. Por isso cada lote nosso só disputa preço com a sua classe:
+    - sardinha: até 30💎, os nossos 5/10/15;
+    - tubarão: de 31 a 99💎, o nosso 50;
+    - baleia: 100💎 ou mais, nunca se cobre.
+
+    Sem rival da classe, vale o topo das sardinhas, que era a regra para todo tamanho até aqui.
+    O meio do book e a faixa da trava continuam pelas sardinhas. Às 18:12, o 50 teria ficado a
+    702.704 (1 acima do do_marin, 37💎) e o 10 a 692.709, em vez de 749.999.
   - **Venda reposiciona para o seu degrau.** A mais barata do robô vai para o topo e cada uma
     acima dela para +2,5% por posição, por qualquer motivo de reposição. Antes, a venda que
     saía da página 1 voltava ao topo: às 18:41–19:08 cinco vendas se juntaram em
@@ -620,6 +629,11 @@ Pedido de 29/11.
     300/mês**. Passa o crédito inteiro de US$ 200 e derrubaria a api-agents dos clientes.
     Descartado.
   - **Sonnet 5.5 corta pela metade.** A escolha de modelo é do dono.
+  - **Dono, 29/11 à noite:** "pode usar opus 5.5 extra effort. Depois medimos custo". Vale
+    para o F5, que ainda não existe: até ele, o robô não usa LLM. O nível de esforço acima de
+    `high` tem que ser conferido na documentação da API quando o F5 for escrito. A decisão de
+    "vale cobrir esta ordem?" a cada olhada fica no motor (classes de tamanho, seção 4b), e não no
+    Claude: precisa ser instantânea, sem custo e testável.
 - **Registro:** cada chamada vai ao livro com:
   - modelo;
   - tokens (entrada, saída, cache lido, cache gravado);

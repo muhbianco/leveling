@@ -113,12 +113,22 @@ def test_bid_tops_the_accessible_book() -> None:
     assert competitive_unit([o(Side.BID, 100, 690_000, "baleia"), *book], Side.BID, 5) == 650_001
 
 
-def test_walls_do_not_set_the_price() -> None:
-    book = simple_book()
-    # Parede de 50 acima do topo (a 800k do dreiqq no book real): o nosso 50 fica no topo acessível.
-    assert competitive_unit([*book, o(Side.ASK, 50, 730_000, "parede")], Side.ASK, 50) == 717_999
-    # Parede abaixo do topo: também não puxa o preço (não se disputa parede).
-    assert competitive_unit([*book, o(Side.ASK, 60, 700_000, "parede")], Side.ASK, 50) == 717_999
+def test_sardines_fight_sardines_sharks_fight_sharks_and_whales_are_left_alone() -> None:
+    book = simple_book()  # sardinhas de venda a 718k e 720k; baleia (dreiqq, 100💎) a 800k
+    # Dono, 29/11: quem quer 10💎 não fecha o lote de 60 nem o de 150. A nossa sardinha ignora os
+    # dois, mesmo mais baratos.
+    whales = [o(Side.ASK, 60, 700_000, "tubarao"), o(Side.ASK, 150, 690_000, "baleia")]
+    assert competitive_unit([*book, *whales], Side.ASK, 10) == 717_999
+    # O nosso 50 disputa com o tubarão (31 a 99💎), acima ou abaixo das sardinhas.
+    assert competitive_unit([*book, o(Side.ASK, 50, 730_000, "t")], Side.ASK, 50) == 729_999
+    assert competitive_unit([*book, *whales], Side.ASK, 50) == 699_999
+    # Baleia (100💎 ou mais) ninguém cobre: sem tubarão, o 50 fica no topo das sardinhas.
+    assert competitive_unit([*book, o(Side.ASK, 150, 690_000, "baleia")], Side.ASK, 50) == 717_999
+    bids = [*book, o(Side.BID, 120, 660_000, "baleia"), o(Side.BID, 40, 645_000, "tubarao")]
+    assert competitive_unit(bids, Side.BID, 10) == 650_001  # torazinho (30💎) é sardinha
+    assert competitive_unit(bids, Side.BID, 50) == 645_001
+    assert engine.size_class(30) == 0 and engine.size_class(31) == 1
+    assert engine.size_class(99) == 1 and engine.size_class(100) == 2
 
 
 def test_friends_are_never_passed() -> None:
@@ -126,7 +136,7 @@ def test_friends_are_never_passed() -> None:
     pal_bid = [*simple_book(), o(Side.BID, 50, 649_000, "Acais")]
     # O topo acessível pediria 650.001; acima do acais (649k) não passa: empata.
     assert competitive_unit(pal_bid, Side.BID, 50, friends) == 649_000
-    assert competitive_unit(pal_bid, Side.BID, 50) == 650_001  # sem a lista: topo normal
+    assert competitive_unit(pal_bid, Side.BID, 50) == 649_001  # sem a lista: passa o tubarão
     pal_ask = [*simple_book(), o(Side.ASK, 10, 725_000, "acais")]
     assert competitive_unit(pal_ask, Side.ASK, 10, friends) == 725_000
 
@@ -189,9 +199,10 @@ def test_rivals_below_the_floor_do_not_set_the_price_and_flag_the_lot() -> None:
     proposed = engine.plan(snap(book, [lot(7, 10, 730_000)]))
     assert next(a for a in proposed.actions if a.side is Side.ASK).unit == 759_999
     assert proposed.flags[7] is True
-    # Só a parede de 800k acima do piso: dentro da faixa da trava (meio 684.000 + 14,9%).
+    # Acima do piso só a baleia de 800k, que não é da classe: nenhuma sardinha para ficar abaixo,
+    # a venda fica no piso.
     proposed = engine.plan(snap(simple_book(), [lot(7, 10, 730_000)]))
-    assert next(a for a in proposed.actions if a.side is Side.ASK).unit == 785_916
+    assert next(a for a in proposed.actions if a.side is Side.ASK).unit == 730_001
 
 
 def test_base_is_never_touched() -> None:
@@ -256,11 +267,10 @@ def test_sell_pivot_only_with_a_real_fall_and_72h_stuck() -> None:
     a = next(x for x in engine.plan(snap(book, [stuck], trend=falling)).actions if x.lot_id == 3)
     assert a.pivot and a.unit == 717_999  # o preço de mercado já está dentro dos 5%
     assert a.unit >= math.ceil(750_000 * 0.95)
-    # Em alta, segura acima do piso: 1 abaixo do próximo rival acima dele (a parede de 800k),
-    # dentro da faixa da trava.
+    # Em alta, segura: piso = custo + 1 (acima dele só a baleia de 800k, que não é da classe).
     held = next(x for x in engine.plan(snap(book, [stuck], trend=Trend(0.05, 0))).actions
                 if x.lot_id == 3)  # fmt: skip
-    assert not held.pivot and held.unit == 785_916
+    assert not held.pivot and held.unit == 750_001
 
 
 def test_buy_pivot_after_12h_in_an_uptrend_within_3_percent() -> None:
@@ -513,15 +523,19 @@ def ask_order(listing_id: int, diamonds: int, unit: int, lot_id: int) -> RobotOr
 def test_a_bid_above_a_whale_ask_does_not_drag_the_rebuys() -> None:
     # 18:12 de 29/11: lance de 809.000 acima da venda de 750.000 de uma baleia. Passar dele
     # cruzaria o book; as recompras foram a 749.999 (sem chegar ao topo) e encheram lá, com o
-    # topo alcançável em 681.013. Agora: 1 acima do 681.013, preso no piso da faixa da trava.
-    lots = [lot(9, 50, 750_267, LotState.BUYING, sale=799_999)]
+    # topo alcançável em 681.013. Agora o 50 passa o tubarão do_marin (37💎) e o 10 fica 1 acima do
+    # 681.013, preso no piso da faixa da trava (o meio inclui a isca).
+    lots = [lot(9, 50, 750_267, LotState.BUYING, sale=799_999),
+            lot(8, 10, 750_267, LotState.BUYING, sale=799_999)]  # fmt: skip
     book = [o(Side.ASK, 50, 750_000, "baleia"), o(Side.ASK, 10, 818_987, "a"),
             o(Side.BID, 10, 809_000, "isca"), o(Side.BID, 37, 702_703, "do_marin"),
             o(Side.BID, 10, 681_013, "r")]  # fmt: skip
-    post = next(a for a in engine.plan(snap(book, lots, wallet=RICH, trend=FLAT)).actions
-                if a.lot_id == 9)  # fmt: skip
+    actions = engine.plan(snap(book, lots, wallet=RICH, trend=FLAT)).actions
+    assert next(a for a in actions if a.lot_id == 9).unit == 702_704
     reference = (818_987 + 809_000) / 2
-    assert post.unit == math.ceil(reference * (1 - engine.LADDER_BAND)) == 692_709
+    ten = next(a for a in actions if a.lot_id == 8)
+    assert ten.unit == math.ceil(reference * (1 - engine.LADDER_BAND)) == 692_709
+    lots = lots[:1]
     # Com o meio mais perto, sem a faixa no caminho: exatamente 1 acima do 681.013.
     book = [o(Side.ASK, 50, 750_000, "baleia"), o(Side.ASK, 10, 770_000, "a"),
             o(Side.BID, 10, 760_000, "isca"), o(Side.BID, 10, 681_013, "r")]  # fmt: skip

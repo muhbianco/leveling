@@ -4,8 +4,9 @@
 Regras do dono (docs/mercado/plano.md, seção 4b):
 - base intocável (100💎 + 30M de ouro); todo o resto é giro, sem teto de %;
 - vende só lote com custo, a custo + 1 no mínimo; recompra no máximo à média das vendas - 1;
-- preço: topo acessível (1 melhor que o melhor lote de até 30💎), na página 1 (10 linhas por lado);
-  parede (> 30💎) de outro jogador não se disputa: lote grande nosso empata, não passa;
+- preço: 1 melhor que o melhor rival da mesma classe de tamanho, na página 1 (10 linhas por
+  lado): sardinha (até 30💎, os nossos 5/10/15) com sardinha, tubarão (31 a 99, o nosso 50) com
+  tubarão; baleia (100+) não se cobre (dono, 29/11);
 - saiu da página 1 (ou vai vencer, 24 h) → reposiciona; a COMPRA sobe também quando perde o topo
   (29/11: as recompras paradas em 5º lugar não enchiam), até 3 por olhada;
 - só se disputa rival que dá para passar (além do teto/piso ou do outro lado do book, não define o
@@ -39,7 +40,11 @@ SIZES = frozenset({5, 10, 15, 50})
 SIZE_PRIORITY = (10, 5, 15, 50, 10, 50)
 MAX_PER_SIDE = 6
 PAGE_ROWS = 10
+# Classes de tamanho (dono, 29/11): sardinha até 30💎, tubarão de 31 a 99, baleia de 100 para cima.
+# Cada lote nosso disputa preço só com a sua classe; o "topo acessível" (melhor lote de até 30💎)
+# segue sendo o das sardinhas, que fixa o meio do book e a faixa da trava.
 WALL = 30
+WHALE = 100
 RENEW_BEFORE_S = 30 * 60
 DAY_S = 86_400.0
 # Cada reposição é cancelar + postar e a trava deixa 6 ações por ciclo: até 3 por olhada, senão a
@@ -196,6 +201,13 @@ def mid(orders: Sequence[ExchangeOrder]) -> float | None:
     return (ask + bid) / 2
 
 
+def size_class(diamonds: int) -> int:
+    """Classe de quem negocia um lote deste tamanho (dono, 29/11: "sardinha briga com sardinha,
+    tubarão contra tubarão"): 0 = sardinha (até 30💎: os nossos 5/10/15), 1 = tubarão (31 a 99💎:
+    o nosso 50), 2 = baleia (100💎 ou mais: nenhum lote nosso é desse tamanho)."""
+    return 0 if diamonds <= WALL else 1 if diamonds < WHALE else 2
+
+
 def competitive_unit(
     market: Sequence[ExchangeOrder],
     side: Side,
@@ -203,25 +215,31 @@ def competitive_unit(
     friends: frozenset[str] = frozenset(),
     limit: int | None = None,
 ) -> int | None:
-    """O preço por 💎 que põe um lote no topo acessível do lado: 1 melhor que o melhor lote de até
-    30💎 de outro jogador (regra 9 e memória da trade 1: o topo que o jogador pequeno alcança; a
-    parede de baleia não define preço nem se disputa). Fica na página 1 e nunca cruza o outro lado.
+    """O preço por 💎 que põe o nosso lote de `size` no topo da sua classe de tamanho: 1 melhor que
+    o melhor rival da mesma classe (`size_class`). Quem negocia 10💎 não fecha o lote de 37 nem o
+    de 150, então só se cobre quem disputa o mesmo comprador (ou vendedor): sardinha com sardinha,
+    tubarão com tubarão, e baleia nunca. Sem rival da classe, vale o topo das sardinhas (a regra de
+    todo tamanho até 29/11) e, sem elas, o lado inteiro. Fica na página 1 se der para entrar nela,
+    dentro da faixa da trava (±14,9% do meio), e nunca cruza o outro lado.
 
     Amigo (`friends`, em minúsculas; o acais em 25/11: "deixa igual, somos amigos") nunca é
-    ultrapassado: no máximo empata. `size` fica na assinatura para a regra por tamanho que o Claude
-    pode propor (F5).
+    ultrapassado: no máximo empata.
 
     Só se disputa quem dá para passar (29/11): rival além do outro lado do book (lance acima da
     menor venda, mesmo de baleia) ou além de `limit` (teto da recompra, piso da venda) não define o
-    preço, e a página 1 só conta se der para entrar nela. Pagar o máximo para ficar atrás dele é
-    margem na mesa: às 18:12 um lance de 809.000, acima da venda de 750.000 de uma baleia, levou as
-    recompras a 749.999 com o topo alcançável em 681.013, e elas encheram lá. Com rival assim fora
-    da conta, o alvo fica dentro da faixa da trava. Sem nenhum rival alcançável, o cálculo de
-    sempre (o chamador corta no limite)."""
-    del size
+    preço. Pagar o máximo para ficar atrás dele é margem na mesa: às 18:12 um lance de 809.000,
+    acima da venda de 750.000 de uma baleia, levou as recompras a 749.999 com o topo alcançável em
+    681.013, e elas encheram lá. Sem nenhum rival alcançável, o cálculo de sempre (o chamador corta
+    no limite)."""
     rivals = [o for o in market if o.side is side and o.active and not o.mine]
     if not rivals:
         return None
+    mine = size_class(size)
+    peers = (
+        [o for o in rivals if size_class(o.diamonds) == mine]
+        or [o for o in rivals if size_class(o.diamonds) == 0]
+        or rivals
+    )
     other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
     bound = limit
     if other_side is not None:
@@ -230,43 +248,37 @@ def competitive_unit(
             bound = edge
         else:
             bound = max(bound, edge) if side is Side.ASK else min(bound, edge)
-    reach = rivals
+    reach = peers
     if bound is not None:
-        beatable = [o for o in rivals if (o.price > bound if side is Side.ASK else o.price < bound)]
-        reach = beatable or rivals
-    small = [o.price for o in reach if o.diamonds <= WALL]
-    walls = [o.price for o in reach if o.diamonds > WALL]
+        beatable = [o for o in peers if (o.price > bound if side is Side.ASK else o.price < bound)]
+        reach = beatable or peers
     pals = [o.price for o in reach if o.seller.casefold() in friends]
     page = rows(market, side)
     if side is Side.ASK:
-        target = math.ceil(min(small or walls)) - 1
+        target = math.ceil(min(o.price for o in reach)) - 1
         if len(page) >= PAGE_ROWS:
             cut = math.ceil(page[PAGE_ROWS - 1].price) - 1
             if bound is None or cut >= bound:
                 target = min(target, cut)
         if pals:
             target = max(target, math.ceil(min(pals)))
-        if other_side is not None:
-            target = max(target, math.floor(other_side) + 1)
     else:
-        target = math.floor(max(small or walls)) + 1
+        target = math.floor(max(o.price for o in reach)) + 1
         if len(page) >= PAGE_ROWS:
             cut = math.floor(page[PAGE_ROWS - 1].price) + 1
             if bound is None or cut <= bound:
                 target = max(target, cut)
         if pals:
             target = min(target, math.floor(max(pals)))
-        if other_side is not None:
-            target = min(target, math.ceil(other_side) - 1)
     reference = mid(market)
-    if len(reach) < len(rivals) and reference is not None:
+    if reference is not None:
         low = math.ceil(reference * (1 - LADDER_BAND))
         high = math.floor(reference * (1 + LADDER_BAND))
         target = min(max(target, low), high)
-        if other_side is not None and side is Side.ASK:
-            target = max(target, math.floor(other_side) + 1)
-        elif other_side is not None:
-            target = min(target, math.ceil(other_side) - 1)
+    if other_side is not None and side is Side.ASK:
+        target = max(target, math.floor(other_side) + 1)
+    elif other_side is not None:
+        target = min(target, math.ceil(other_side) - 1)
     return target if target > 0 else None
 
 
