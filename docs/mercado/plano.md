@@ -468,6 +468,25 @@ pivô dentro desses tetos, nunca além.
   - **Venda na alta:** com a tendência acima de +2%/dia, ou sem os 3 dias de série, no máximo
     metade do cristal de giro fica vendido ou à venda; as vendas novas sobem em escada (+2,5%
     cada) a partir do topo - 1, até a última linha da página 1 e dentro de ±14,9% do meio.
+- **Margem na mesa (29/11, à noite, depois do print do dono "quase 40k de bandeja"):**
+  - O que houve: às 18:12 apareceu um lance de 809.000, acima da venda de 750.000 de uma baleia.
+    As recompras subiram para 749.999, o máximo sem cruzar o book, e mesmo assim não chegaram ao
+    topo. O lance sumiu às 18:17, mas as nossas ficaram 69k acima do 2º lugar (681.013). Entre
+    18:21 e 18:39 encheram 105💎 a ~749.999. Às 19:14 aconteceu de novo: o rival de 744.900 saiu
+    e as 6 compras ficaram 64k acima do 2º lugar.
+  - **Só se disputa rival que dá para passar.** Não define o preço quem está além do teto da
+    recompra, do piso da venda ou do outro lado do book. O alvo é 1 melhor que o melhor rival
+    alcançável, dentro de ±14,9% do meio (a faixa da trava). A página 1 só conta se der para
+    entrar nela. O mesmo vale para a venda: com o book abaixo do custo, ela fica 1 abaixo do
+    próximo acima do piso, não no piso. Às 18:11, uma venda a custo + 1 encheu com 10 de ouro de
+    lucro.
+  - **Volta para perto do topo:** a ordem mais de 1% melhor do que o topo pede é reposicionada
+    (compra desce, venda sobe até o seu degrau da escada). Fica dentro das mesmas 3 reposições
+    por olhada. Abaixo de 1%, não compensa cancelar e repostar.
+  - **Venda reposiciona para o seu degrau.** A mais barata do robô vai para o topo e cada uma
+    acima dela para +2,5% por posição, por qualquer motivo de reposição. Antes, a venda que
+    saía da página 1 voltava ao topo: às 18:41–19:08 cinco vendas se juntaram em
+    749.998–750.000.
 
 - **Câmbio:** saiu da página 1 do book (10 linhas por lado, entre os lotes do mesmo lado), pode
   reposicionar no ciclo seguinte. Os limites são o piso e o teto acima e a cadência da regra 15.

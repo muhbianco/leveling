@@ -8,6 +8,9 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
   parede (> 30💎) de outro jogador não se disputa: lote grande nosso empata, não passa;
 - saiu da página 1 (ou vai vencer, 24 h) → reposiciona; a COMPRA sobe também quando perde o topo
   (29/11: as recompras paradas em 5º lugar não enchiam), até 3 por olhada;
+- só se disputa rival que dá para passar (além do teto/piso ou do outro lado do book, não define o
+  preço) e ordem nossa mais de 1% melhor que o topo pede volta para perto dele (29/11: compras a
+  749.999 com o 2º lugar em 681.013);
 - as vagas de compra vão primeiro para os lotes maiores;
 - na alta (ou sem série ainda) no máximo metade do cristal de giro fica vendido ou à venda, e as
   vendas novas sobem em escada a partir do topo (29/11: o robô ficou 76% em ouro com o cristal
@@ -50,6 +53,10 @@ HOLD_SHARE = 0.5
 # página 1 e dentro da faixa da trava (±15% do meio do book; 14,9% para não encostar).
 LADDER_STEP = 0.025
 LADDER_BAND = 0.149
+# Ordem nossa melhor que o topo pede por mais de 1% (o rival que ela passava saiu) volta para perto
+# dele: compra desce, venda sobe (dono, 29/11: "a margem que estamos deixando na mesa"). Abaixo de
+# 1% não compensa cancelar e repostar.
+STEP_BACK_SHARE = 0.01
 
 # Pivô (seção 4b, decidido pelo histórico de 21-29/11).
 PIVOT_SELL_LOSS = 0.05
@@ -194,27 +201,49 @@ def competitive_unit(
     side: Side,
     size: int,
     friends: frozenset[str] = frozenset(),
+    limit: int | None = None,
 ) -> int | None:
     """O preço por 💎 que põe um lote no topo acessível do lado: 1 melhor que o melhor lote de até
     30💎 de outro jogador (regra 9 e memória da trade 1: o topo que o jogador pequeno alcança; a
     parede de baleia não define preço nem se disputa). Fica na página 1 e nunca cruza o outro lado.
 
     Amigo (`friends`, em minúsculas; o acais em 25/11: "deixa igual, somos amigos") nunca é
-    ultrapassado: no máximo empata. Sem piso nem teto: isso é do chamador. `size` fica na assinatura
-    para a regra por tamanho que o Claude pode propor (F5)."""
+    ultrapassado: no máximo empata. `size` fica na assinatura para a regra por tamanho que o Claude
+    pode propor (F5).
+
+    Só se disputa quem dá para passar (29/11): rival além do outro lado do book (lance acima da
+    menor venda, mesmo de baleia) ou além de `limit` (teto da recompra, piso da venda) não define o
+    preço, e a página 1 só conta se der para entrar nela. Pagar o máximo para ficar atrás dele é
+    margem na mesa: às 18:12 um lance de 809.000, acima da venda de 750.000 de uma baleia, levou as
+    recompras a 749.999 com o topo alcançável em 681.013, e elas encheram lá. Com rival assim fora
+    da conta, o alvo fica dentro da faixa da trava. Sem nenhum rival alcançável, o cálculo de
+    sempre (o chamador corta no limite)."""
     del size
     rivals = [o for o in market if o.side is side and o.active and not o.mine]
     if not rivals:
         return None
-    small = [o.price for o in rivals if o.diamonds <= WALL]
-    walls = [o.price for o in rivals if o.diamonds > WALL]
-    pals = [o.price for o in rivals if o.seller.casefold() in friends]
-    page = rows(market, side)
     other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
+    bound = limit
+    if other_side is not None:
+        edge = math.floor(other_side) + 1 if side is Side.ASK else math.ceil(other_side) - 1
+        if bound is None:
+            bound = edge
+        else:
+            bound = max(bound, edge) if side is Side.ASK else min(bound, edge)
+    reach = rivals
+    if bound is not None:
+        beatable = [o for o in rivals if (o.price > bound if side is Side.ASK else o.price < bound)]
+        reach = beatable or rivals
+    small = [o.price for o in reach if o.diamonds <= WALL]
+    walls = [o.price for o in reach if o.diamonds > WALL]
+    pals = [o.price for o in reach if o.seller.casefold() in friends]
+    page = rows(market, side)
     if side is Side.ASK:
         target = math.ceil(min(small or walls)) - 1
         if len(page) >= PAGE_ROWS:
-            target = min(target, math.ceil(page[PAGE_ROWS - 1].price) - 1)
+            cut = math.ceil(page[PAGE_ROWS - 1].price) - 1
+            if bound is None or cut >= bound:
+                target = min(target, cut)
         if pals:
             target = max(target, math.ceil(min(pals)))
         if other_side is not None:
@@ -222,10 +251,21 @@ def competitive_unit(
     else:
         target = math.floor(max(small or walls)) + 1
         if len(page) >= PAGE_ROWS:
-            target = max(target, math.floor(page[PAGE_ROWS - 1].price) + 1)
+            cut = math.floor(page[PAGE_ROWS - 1].price) + 1
+            if bound is None or cut <= bound:
+                target = max(target, cut)
         if pals:
             target = min(target, math.floor(max(pals)))
         if other_side is not None:
+            target = min(target, math.ceil(other_side) - 1)
+    reference = mid(market)
+    if len(reach) < len(rivals) and reference is not None:
+        low = math.ceil(reference * (1 - LADDER_BAND))
+        high = math.floor(reference * (1 + LADDER_BAND))
+        target = min(max(target, low), high)
+        if other_side is not None and side is Side.ASK:
+            target = max(target, math.floor(other_side) + 1)
+        elif other_side is not None:
             target = min(target, math.ceil(other_side) - 1)
     return target if target > 0 else None
 
@@ -339,29 +379,43 @@ def plan(snap: Snapshot) -> Plan:
     buy_pivots = snap.pivots_today.get("compra", 0)
     prices = _Prices(snap.robot_orders, market)
 
-    # 1. Ordens abertas do robô: renovar antes de vencer, reposicionar fora da página 1 e, na
-    #    compra, subir quando perdeu o topo. As maiores primeiro (mais cristal por ação).
+    # 1. Ordens abertas do robô: renovar antes de vencer, reposicionar fora da página 1, na compra
+    #    subir quando perdeu o topo e, dos dois lados, voltar para perto do topo quando o rival que
+    #    ela passava saiu (29/11: compras 64k acima do 2º lugar). As maiores primeiro.
     repositions = 0
     moved: set[int] = set()
+    ladder_cap = _ladder_cap(market)
+    robot_asks = sorted((o for o in snap.robot_orders if o.side is Side.ASK), key=lambda o: o.unit)
+    rank_of = {o.listing_id: i for i, o in enumerate(robot_asks)}
     for order in sorted(snap.robot_orders, key=lambda o: -o.diamonds):
         lot = lots.get(order.lot_id) if order.lot_id is not None else None
         target, pivot = _target(snap, market, order.side, order.diamonds, lot, sell_pivots,
                                 buy_pivots, flags)  # fmt: skip
         if target is None:
             continue
+        slack = math.ceil(order.unit * STEP_BACK_SHARE)
+        if order.side is Side.ASK and not pivot:
+            # Cada venda tem o seu degrau da escada (a mais barata, o topo) e é para ele que
+            # reposiciona; senão a que saiu da página voltava ao topo e desmontava a escada.
+            target = _ladder(target, rank_of.get(order.listing_id, 0), ladder_cap)
+        cheap = order.side is Side.ASK and target - order.unit > slack
         own = (order.side, order.diamonds, order.unit)
         target = prices.free(order.side, order.diamonds, target,
                              _limit(snap, order.side, lot, target), own)  # fmt: skip
         expiring = order.expires_ms and order.expires_ms / 1000 - snap.now < RENEW_BEFORE_S
         off_page = not on_page_one(market, order.side, order.unit)
         outbid = order.side is Side.BID and target > order.unit
-        if not expiring and not outbid and (not off_page or target == order.unit):
+        overpaid = order.side is Side.BID and order.unit - target > slack
+        if not (expiring or outbid or overpaid or cheap) and (not off_page or target == order.unit):
             continue
         if repositions >= MAX_REPOSITIONS:
             notes.append("reposições além de 3 ficam para a próxima olhada")
             break
         reason = ("vence em menos de 30 min" if expiring
-                  else "perdeu o topo da compra" if outbid else "saiu da página 1")  # fmt: skip
+                  else "perdeu o topo da compra" if outbid
+                  else "compra acima do necessário" if overpaid
+                  else "venda abaixo do necessário" if cheap
+                  else "saiu da página 1")  # fmt: skip
         actions.append(Action(Kind.CANCEL, order.side, order.diamonds, order.unit, reason,
                               lot_id=order.lot_id, listing_id=order.listing_id))  # fmt: skip
         actions.append(Action(Kind.POST, order.side, order.diamonds, target, reason,
@@ -386,7 +440,6 @@ def plan(snap: Snapshot) -> Plan:
     hold_cap = HOLD_SHARE * working if hold else None
     held = False
     ask_rank = per_side[Side.ASK]
-    ladder_cap = _ladder_cap(market)
     for size in SIZE_PRIORITY:
         if per_side[Side.ASK] >= MAX_PER_SIDE:
             break
@@ -468,11 +521,10 @@ def plan(snap: Snapshot) -> Plan:
     for size in SIZE_PRIORITY:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
-        target = competitive_unit(market, Side.BID, size, snap.friends)
+        target, _pivot = _target(snap, market, Side.BID, size, None, sell_pivots, buy_pivots,
+                                 flags)  # fmt: skip
         if target is None:
             continue
-        if snap.fresh_ceiling is not None:
-            target = min(target, snap.fresh_ceiling)
         target = prices.free(Side.BID, size, target, _limit(snap, Side.BID, None, target))
         if target * size > free_gold or free_diamonds < snap.deposit:
             continue
@@ -545,6 +597,8 @@ def _target(
         if stuck and _sell_pivot_ok(snap, lot, sell_pivots):
             pivot_floor = math.ceil(lot.cost_unit * (1 - PIVOT_SELL_LOSS))
             return max(competitive, pivot_floor), True
+        if stuck:  # quem vende abaixo do piso não se disputa: 1 abaixo do próximo acima dele
+            competitive = competitive_unit(market, side, size, snap.friends, floor) or floor
         return max(competitive, floor), False
     # compra
     if lot is not None and lot.sale_unit is not None:
@@ -553,8 +607,15 @@ def _target(
         flags[lot.id] = stuck
         if stuck and _buy_pivot_ok(snap, lot, competitive, buy_pivots):
             return competitive, True
+        if stuck:  # quem paga acima do teto não se disputa: 1 acima do próximo abaixo dele
+            competitive = competitive_unit(market, side, size, snap.friends, ceiling) or ceiling
         return min(competitive, ceiling), False
     if snap.fresh_ceiling is not None:
+        if competitive > snap.fresh_ceiling:
+            competitive = (
+                competitive_unit(market, side, size, snap.friends, snap.fresh_ceiling)
+                or snap.fresh_ceiling
+            )
         return min(competitive, snap.fresh_ceiling), False
     return competitive, False
 

@@ -182,11 +182,16 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
     assert [r.code for r in refused] == ["G7"]
 
 
-def test_floor_wins_over_page_one_and_flags_the_lot() -> None:
-    proposed = engine.plan(snap(simple_book(), [lot(7, 10, 730_000)]))
-    ask = next(a for a in proposed.actions if a.side is Side.ASK)
-    assert ask.unit == 730_001
+def test_rivals_below_the_floor_do_not_set_the_price_and_flag_the_lot() -> None:
+    # 718k/720k vendem abaixo do piso (730.001): não dá para passar. A venda fica 1 abaixo do
+    # próximo acima do piso, não no piso (29/11: venda a custo + 1 encheu com 10 de ouro de lucro).
+    book = [*simple_book(), o(Side.ASK, 5, 760_000, "kyfer2")]
+    proposed = engine.plan(snap(book, [lot(7, 10, 730_000)]))
+    assert next(a for a in proposed.actions if a.side is Side.ASK).unit == 759_999
     assert proposed.flags[7] is True
+    # Só a parede de 800k acima do piso: dentro da faixa da trava (meio 684.000 + 14,9%).
+    proposed = engine.plan(snap(simple_book(), [lot(7, 10, 730_000)]))
+    assert next(a for a in proposed.actions if a.side is Side.ASK).unit == 785_916
 
 
 def test_base_is_never_touched() -> None:
@@ -251,10 +256,11 @@ def test_sell_pivot_only_with_a_real_fall_and_72h_stuck() -> None:
     a = next(x for x in engine.plan(snap(book, [stuck], trend=falling)).actions if x.lot_id == 3)
     assert a.pivot and a.unit == 717_999  # o preço de mercado já está dentro dos 5%
     assert a.unit >= math.ceil(750_000 * 0.95)
-    # Em alta, segura: piso = custo + 1.
+    # Em alta, segura acima do piso: 1 abaixo do próximo rival acima dele (a parede de 800k),
+    # dentro da faixa da trava.
     held = next(x for x in engine.plan(snap(book, [stuck], trend=Trend(0.05, 0))).actions
                 if x.lot_id == 3)  # fmt: skip
-    assert not held.pivot and held.unit == 750_001
+    assert not held.pivot and held.unit == 785_916
 
 
 def test_buy_pivot_after_12h_in_an_uptrend_within_3_percent() -> None:
@@ -374,7 +380,10 @@ def test_rebuy_never_climbs_past_the_sale() -> None:
     book.append(o(Side.ASK, 10, 900_000, "e"))
     proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[mine], trend=FLAT))
     post = next(a for a in proposed.actions if a.kind is Kind.POST and a.lot_id == 6)
-    assert post.unit == 799_998  # teto: venda - 1
+    # O lance de 805k passou do teto (799.998): não se disputa. A compra desce para 1 acima do
+    # próximo (640k), presa no piso da faixa da trava (meio 827.500 - 14,9%).
+    assert post.unit == 704_203 <= 799_998
+    assert post.reason == "compra acima do necessário"
 
 
 def test_at_most_three_repositions_per_look() -> None:
@@ -490,3 +499,72 @@ def test_guard_does_not_cancel_when_the_repost_would_be_refused() -> None:
     allowed, refused = guard.check(Plan(tuple(bad), (), {}), s)
     assert allowed == []  # cruzaria o book: nem cancela
     assert {r.action.kind for r in refused} == {Kind.CANCEL, Kind.POST}
+
+
+# --- só rival alcançável e volta para perto do topo (29/11) -------------------------------------
+
+
+def ask_order(listing_id: int, diamonds: int, unit: int, lot_id: int) -> RobotOrder:
+    return RobotOrder(listing_id=listing_id, side=Side.ASK, diamonds=diamonds,
+                      gold=unit * diamonds, lot_id=lot_id,
+                      expires_ms=int((NOW + 20 * 3600) * 1000))  # fmt: skip
+
+
+def test_a_bid_above_a_whale_ask_does_not_drag_the_rebuys() -> None:
+    # 18:12 de 29/11: lance de 809.000 acima da venda de 750.000 de uma baleia. Passar dele
+    # cruzaria o book; as recompras foram a 749.999 (sem chegar ao topo) e encheram lá, com o
+    # topo alcançável em 681.013. Agora: 1 acima do 681.013, preso no piso da faixa da trava.
+    lots = [lot(9, 50, 750_267, LotState.BUYING, sale=799_999)]
+    book = [o(Side.ASK, 50, 750_000, "baleia"), o(Side.ASK, 10, 818_987, "a"),
+            o(Side.BID, 10, 809_000, "isca"), o(Side.BID, 37, 702_703, "do_marin"),
+            o(Side.BID, 10, 681_013, "r")]  # fmt: skip
+    post = next(a for a in engine.plan(snap(book, lots, wallet=RICH, trend=FLAT)).actions
+                if a.lot_id == 9)  # fmt: skip
+    reference = (818_987 + 809_000) / 2
+    assert post.unit == math.ceil(reference * (1 - engine.LADDER_BAND)) == 692_709
+    # Com o meio mais perto, sem a faixa no caminho: exatamente 1 acima do 681.013.
+    book = [o(Side.ASK, 50, 750_000, "baleia"), o(Side.ASK, 10, 770_000, "a"),
+            o(Side.BID, 10, 760_000, "isca"), o(Side.BID, 10, 681_013, "r")]  # fmt: skip
+    post = next(a for a in engine.plan(snap(book, lots, wallet=RICH, trend=FLAT)).actions
+                if a.lot_id == 9)  # fmt: skip
+    assert post.unit == 681_014
+    assert competitive_unit(book, Side.BID, 10) == 681_014  # sem teto: o outro lado já barra
+
+
+def test_a_bid_left_far_above_the_top_steps_back() -> None:
+    # 19:14 de 29/11: o rival de 744.900 saiu e as nossas compras ficaram a 744.90x, 64k acima
+    # do 2º lugar (681.010).
+    lots = [lot(15, 10, 750_267, LotState.BUYING, sale=750_268)]
+    book = [o(Side.ASK, 10, 745_000, "a"), o(Side.BID, 10, 681_010, "r")]
+    mine = bid_order(526_127, 10, 744_901, lot_id=15)
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[mine], trend=FLAT))
+    cancel, post = proposed.actions[:2]
+    assert (cancel.kind, cancel.listing_id) == (Kind.CANCEL, 526_127)
+    assert (post.kind, post.unit, post.after) == (Kind.POST, 681_011, 526_127)
+    assert post.reason == "compra acima do necessário"
+    # Até 1% acima do topo: fica (não compensa cancelar e repostar).
+    near = bid_order(526_127, 10, 681_011 + 6_800, lot_id=15)
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[near], trend=FLAT))
+    assert not [a for a in proposed.actions if a.listing_id == 526_127]
+
+
+def test_an_ask_left_far_below_the_top_climbs_back_to_its_rung() -> None:
+    # O rival de 750k da venda saiu: o próximo está em 819k. A mais barata volta ao topo e a de
+    # cima ao seu degrau da escada (+2,5%), não as duas no mesmo lugar.
+    lots = [Lot(i, 10, LotState.SELLING, 681_015, None, 500 + i, "teste", None, 0.0, 0.0)
+            for i in (1, 2)]  # fmt: skip
+    book = [o(Side.ASK, 10, 819_000, "a"), o(Side.BID, 10, 700_000, "r")]
+    robot = [ask_order(501, 10, 750_000, lot_id=1), ask_order(502, 10, 768_750, lot_id=2)]
+    no_gold = Wallet(gold=30_000_000, diamonds=323)  # sem ouro de giro: nenhuma compra nova
+    proposed = engine.plan(snap(book, lots, wallet=no_gold, robot=robot, trend=FLAT))
+    reposts = {a.after: a for a in proposed.actions if a.kind is Kind.POST and a.after}
+    assert reposts[501].unit == 818_999
+    assert reposts[502].unit == math.ceil(818_999 * 1.025) == 839_474
+    assert {a.reason for a in reposts.values()} == {"venda abaixo do necessário"}
+    allowed, refused = guard.check(proposed, snap(book, lots, wallet=no_gold, robot=robot,
+                                                  trend=FLAT))  # fmt: skip
+    assert not refused and len(allowed) == 4
+    # Até 1% abaixo: fica.
+    calm = [ask_order(501, 10, 818_999 - 8_000, lot_id=1)]
+    proposed = engine.plan(snap(book, lots[:1], wallet=no_gold, robot=calm, trend=FLAT))
+    assert not [a for a in proposed.actions if a.listing_id == 501]
