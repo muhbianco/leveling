@@ -60,8 +60,9 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
   const closers = (els) => els.filter((b) => vis(b) && (b.matches('button,[role=button],a') || b.children.length === 0)
     && isClose(b) && !danger.test(label(b)));
   const titleOf = (t) => (t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
-  const titlesNow = () => [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong,b')].filter((el) =>
-    vis(el) && !el.closest(guarded) && hasPopup(el.textContent)
+  // Qualquer tag: o selo do evento de guilda não é h*/div/span/p (29/11, "fora da busca").
+  const titlesNow = () => [...document.body.querySelectorAll('*')].filter((el) =>
+    !/^(SCRIPT|STYLE|SVG|PATH)$/i.test(el.tagName) && vis(el) && !el.closest(guarded) && hasPopup(el.textContent)
     && ![...el.children].some((c) => hasPopup(c.textContent)));
   const closedPopups = [];
   for (let round = 0; round < 5 && hasPopup(document.body.textContent); round += 1) {
