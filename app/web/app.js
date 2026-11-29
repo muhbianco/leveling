@@ -619,6 +619,13 @@ async function refreshMarket() {
     $("market-profit").textContent = m.profit
       ? `${fmtInt(m.profit.gold)} ouro em ${fmtInt(m.profit.cycles)} ciclos`
       : "—";
+    // Ordens de câmbio ativas que o livro não conhece (do dono, ou um post sem confirmação que
+    // ainda vai ser adotado) e posts esperando a conferência em Minhas vendas.
+    const outside = (m.untracked || []).map(
+      (o) => `${o.side} ${fmtInt(o.diamonds)}💎 a ${fmtInt(o.unit)}`,
+    );
+    const pending = (m.uncertain || []).map((a) => `conferindo: ${a}`);
+    $("market-untracked").textContent = [...outside, ...pending].join(" · ") || "nenhuma";
     // Listas só redesenham quando mudam.
     const sig = JSON.stringify([m.plan, m.refused, m.lots]);
     if (sig !== marketSig) {

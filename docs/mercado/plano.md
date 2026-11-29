@@ -692,7 +692,12 @@ Cada fase só começa com a anterior aceita.
   - **Cancelamento:** só ordem do livro, com o cancelado confirmado pelo jogo.
   - **Reconciliação:** a cada ciclo, "Minhas vendas" contra o livro. Vendida → ciclo fechado com
     lucro; cancelada/vencida → o lote volta (compra de ouro novo some).
-  - **Sem confirmação:** para o ciclo e não chuta; o próximo lê antes de agir.
+  - **Sem confirmação:** para o ciclo e não chuta; o próximo lê antes de agir. O post incerto
+    (estouro de tempo ou jogo calado) é procurado em Minhas vendas e adotado no livro; sem ele
+    em 10 min, é esquecido.
+  - **Prazo por passo (29/11, 3 estouros na 1ª meia hora com o container no teto de CPU):** o
+    JS recebe o prazo e não clica em nada irreversível depois dele; o Python espera o prazo +
+    20 s. Erro repetido aparece no painel com o passo e a contagem.
   - **Livro recusou uma ordem que está no jogo:** desliga a chave do mercado e avisa.
   - **Correio:** reivindica quando chega carta; a Recompensa Diária fica (regra 17).
   - **Cadência:** a regra 15 do dono, 2 min crescendo ×1,5 até 15 min só com o mercado parado.

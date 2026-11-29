@@ -18,7 +18,7 @@ from app.market.runner import MarketRunner
 from app.policy import Phase
 from app.routines.flags import FlagStore
 from app.state import StateStore
-from tests.market_fixtures import encode, frame, schema
+from tests.market_fixtures import decoded, encode, frame, schema
 
 _ids = itertools.count(900_001)
 
@@ -48,6 +48,8 @@ class FakeBrowser:
     fail: Exception | None = None
     bundle: str | None = None
     confirm_posts: bool = True
+    post_timeout: bool = False
+    extra_mine: list[dict[str, Any]] = field(default_factory=list)
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
@@ -60,28 +62,38 @@ class FakeBrowser:
             self.feed.on_frame(frame("market_config"))
             return {"ok": True}
         if script == ui.SHOW_TAB_JS:
-            self.calls.append(f"tab:{arg}")
-            if arg == ui.TAB_EXCHANGE:
+            name = arg["name"]
+            self.calls.append(f"tab:{name}")
+            if name == ui.TAB_EXCHANGE:
                 self.feed.on_frame(frame("market_exchange_book"))
-            elif arg == ui.TAB_MINE:
-                self.feed.on_frame(frame("market_mine"))
+            elif name == ui.TAB_MINE:
+                mine = decoded("market_mine")
+                mine["market_response"]["mine"]["listings"].extend(self.extra_mine)
+                self.feed.on_frame(encode(mine))
             return {"ok": True}
         if script == ui.CLOSE_MARKET_JS:
             self.calls.append("close")
             return {"ok": True}
         if script == ui.POST_EXCHANGE_JS:
             self.calls.append(f"post:{arg['side']}:{arg['a']}:{arg['b']}:{arg['quote']}")
+            assert arg["until"] > 0  # o JS recebe o prazo
             self.posted.append(arg)
+            selling = arg["side"] == "Diamante"
+            listing = {
+                "id": str(next(_ids)), "kind": "MARKET_KIND_EXCHANGE", "mine": True,
+                "status": "MARKET_STATUS_ACTIVE",
+                "currency": "MARKET_CURRENCY_GOLD" if selling else "MARKET_CURRENCY_DIAMOND",
+                "quantity": str(arg["a"]), "total": str(arg["b"]),
+                "created_at_ms": "1800000000000", "expires_at_ms": "1800086400000",
+            }  # fmt: skip
+            if self.post_timeout:
+                # O clique chegou ao jogo, mas o passo estourou o prazo antes da resposta.
+                self.post_timeout = False
+                self.extra_mine.append(listing)
+                raise TimeoutError
             if self.confirm_posts:
-                selling = arg["side"] == "Diamante"
-                listing = {
-                    "id": str(next(_ids)), "kind": "MARKET_KIND_EXCHANGE", "mine": True,
-                    "status": "MARKET_STATUS_ACTIVE",
-                    "currency": "MARKET_CURRENCY_GOLD" if selling else "MARKET_CURRENCY_DIAMOND",
-                    "quantity": str(arg["a"]), "total": str(arg["b"]),
-                    "created_at_ms": "1800000000000", "expires_at_ms": "1800086400000",
-                }  # fmt: skip
                 self.feed.on_frame(encode({"market_response": {"created": {"listing": listing}}}))
+                self.extra_mine.append(listing)
             return {"ok": True}
         if script == ui.CANCEL_EXCHANGE_JS:
             self.calls.append(f"cancel:{arg['prefix']}")
@@ -192,6 +204,49 @@ async def test_unconfirmed_post_stops_the_cycle_without_guessing(world: World) -
     assert len([c for c in world.browser.calls if c.startswith("post:")]) == 1
     assert world.ledger.open_orders() == []
     assert any("o jogo não confirmou" in m for m in events(world))
+
+
+async def test_post_past_the_deadline_is_adopted_from_my_sales(world: World) -> None:
+    # 29/11: o passo estourou com o container no teto de CPU, mas o anúncio entrou no jogo.
+    world.browser.post_timeout = True
+    await world.runner.tick()
+    status = world.runner.status()
+    assert status["state"] == "erro"
+    assert status["reason"] == "ciclo interrompido em vender 10💎 a 717.999 (TimeoutError)"
+    assert status["uncertain"] == ["vender 10💎 a 717.999"]
+    assert world.ledger.open_orders() == []
+    world.clock.now += 61
+    await world.runner.tick()
+    adopted = [m for m in events(world) if "adotada no livro" in m]
+    assert len(adopted) == 1 and "vender 10💎 a 717.999" in adopted[0]
+    status = world.runner.status()
+    assert status["uncertain"] == [] and status["untracked"] == []
+    sells = [o for o in world.ledger.open_orders() if o.side == "venda"]
+    # A adotada ocupa a vaga dela: o ciclo seguinte completa as 6 vendas, sem passar.
+    assert len(sells) == 6 and len({o.listing_id for o in sells}) == 6
+
+
+async def test_repeated_errors_keep_showing_up(world: World) -> None:
+    world.browser.fail = TimeoutError()
+    await world.runner.tick()
+    world.clock.now += 61
+    await world.runner.tick()
+    reasons = [m for m in events(world) if "ciclo interrompido" in m]
+    assert reasons == [
+        "Mercado: ciclo interrompido em preparar a tela (TimeoutError, 2ª seguida)",
+        "Mercado: ciclo interrompido em preparar a tela (TimeoutError)",
+    ]
+
+
+async def test_unconfirmed_post_that_never_shows_up_is_forgotten(world: World) -> None:
+    world.browser.confirm_posts = False
+    await world.runner.tick()
+    assert world.runner.status()["uncertain"] == ["vender 10💎 a 717.999"]
+    world.browser.confirm_posts = True
+    world.clock.now += 700  # passa dos 10 min sem a ordem em Minhas vendas
+    await world.runner.tick()
+    assert any("não apareceu no jogo" in m for m in events(world))
+    assert world.runner.status()["uncertain"] == []
 
 
 async def test_sale_closes_the_cycle_and_the_lot_waits_to_rebuy(world: World) -> None:

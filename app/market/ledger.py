@@ -23,6 +23,7 @@ from typing import Any
 SCHEMA_VERSION = 2
 DECISIONS_KEEP = 5000
 PRICES_KEEP_S = 45 * 86_400
+KNOWN_MAX = 500  # uma página de "Minhas vendas" cabe com folga
 
 # Lotes herdados da trade 1 (decisão P10 de 29/11): os 4 asks cancelados naquela manhã voltam ao
 # giro com o custo que já tinham. Usado só na primeira importação, se houver cristal para eles.
@@ -306,6 +307,18 @@ class Ledger:
 
     def robot_order_ids(self) -> set[int]:
         return {o.listing_id for o in self.open_orders()}
+
+    def known_listings(self, ids: Sequence[int]) -> set[int]:
+        """Quais destes anúncios (de "Minhas vendas", uma página) o robô já tem no livro."""
+        wanted = [int(i) for i in ids][:KNOWN_MAX]
+        if not wanted:
+            return set()
+        marks = ",".join("?" * len(wanted))
+        rows = self._query(
+            f"SELECT listing_id FROM orders WHERE listing_id IN ({marks})",  # noqa: S608
+            tuple(wanted),
+        )
+        return {int(r["listing_id"]) for r in rows}
 
     # --- ordens do robô e o ciclo dos lotes -----------------------------------------------------
 

@@ -32,7 +32,7 @@ from app.market import engine, guard, model
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger, Order, OrderStatus
 from app.market.model import ListingCanceled, ListingCreated, Side, Sold
-from app.market.ui import TAB_EXCHANGE, TAB_MINE, MarketUI, Page
+from app.market.ui import TAB_EXCHANGE, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
 from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso
@@ -47,6 +47,10 @@ SELL_WINDOW_S = 7 * 86_400.0
 TREND_WINDOW_S = 3 * 86_400.0
 DAY_S = 86_400.0
 GROWTH = 1.5
+# Post sem confirmação (estouro de tempo ou o jogo calado): o próximo ciclo procura a ordem em
+# "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
+ADOPT_SLACK_S = 30.0
+ADOPT_FORGET_S = 600.0
 
 
 class Slot(Protocol):
@@ -57,6 +61,18 @@ class Slot(Protocol):
 
 class Browser(Page, Protocol):
     async def fetch_proto_bundle(self) -> str | None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    """Um post que pode ter entrado no jogo sem o robô saber."""
+
+    side: Side
+    diamonds: int
+    gold: int
+    lot_id: int | None
+    pivot: bool
+    at: float
 
 
 @dataclass
@@ -71,6 +87,7 @@ class RunnerState:
     last_refused: list[dict[str, Any]] = field(default_factory=list)
     last_notes: list[str] = field(default_factory=list)
     last_done: list[str] = field(default_factory=list)
+    untracked: list[dict[str, Any]] = field(default_factory=list)
     best_ask: int | None = None
     best_bid: int | None = None
     trend_per_day: float | None = None
@@ -118,6 +135,9 @@ class MarketRunner:
         self._mail_skip = 0
         self.data_wait_s = DATA_WAIT_S
         self.confirm_wait_s = CONFIRM_WAIT_S
+        self._step = ""
+        self._errors_in_row = 0
+        self._uncertain: list[Attempt] = []
 
     @property
     def live(self) -> bool:
@@ -169,18 +189,29 @@ class MarketRunner:
             try:
                 await self._cycle(now)
             except (PlaywrightError, TimeoutError) as exc:
-                # Recarga ou navegador fechado no meio: o próximo ciclo tenta de novo.
-                await self._set("erro", f"ciclo interrompido ({type(exc).__name__})")
+                # Recarga, navegador fechado ou passo além do prazo: o próximo ciclo lê de novo
+                # (e adota o post que tenha entrado sem confirmação) antes de agir.
+                self._errors_in_row += 1
+                n = self._errors_in_row
+                tail = "" if n == 1 else f", {n}ª seguida"
+                why = f"{type(exc).__name__}{tail}"
+                await self._set("erro", f"ciclo interrompido em {self._step or '?'} ({why})")
                 self.state.next_read_at = now + GATE_CHECK_S * 2
                 return GATE_CHECK_S
+            self._errors_in_row = 0
         return GATE_CHECK_S
+
+    async def _do(self, step: str, call: Callable[[], Awaitable[StepResult]]) -> StepResult:
+        """Um passo na tela, com o nome que o painel mostra se ele estourar."""
+        self._step = step
+        return await call()
 
     async def _cycle(self, now: float) -> None:
         self._activity = False
         unclaimed = self.feed.view.mail_unclaimed or 0
         self._mail_skip = min(self._mail_skip, unclaimed)
         if self.live and unclaimed > self._mail_skip:
-            claimed = await self._ui.claim_mail()
+            claimed = await self._do("correio", self._ui.claim_mail)
             if claimed.ok and claimed.detail not in ("", "0"):
                 self._activity = True
             await self._wait(lambda: (self.feed.view.mail_unclaimed or 0) < unclaimed, 3.0)
@@ -188,6 +219,7 @@ class MarketRunner:
         if not await self._read():
             self.state.next_read_at = now + GATE_CHECK_S * 2
             return
+        await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
         # Regra 15: movimento volta a 2 min; mercado parado espaça até 15 min.
@@ -232,7 +264,7 @@ class MarketRunner:
     # --- leitura ---------------------------------------------------------------------------------
 
     async def _read(self) -> bool:
-        step = await self._ui.prepare()
+        step = await self._do("preparar a tela", self._ui.prepare)
         if not step.ok:
             if step.why == "afk":
                 await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
@@ -244,17 +276,20 @@ class MarketRunner:
         await self._set("lendo", "lendo o mercado")
         started = self._clock()
         try:
-            for step_call in (self._ui.open_market, lambda: self._ui.show_tab(TAB_EXCHANGE)):
-                result = await step_call()
+            for name, step_call in (
+                ("abrir o mercado", self._ui.open_market),
+                ("aba Câmbio", lambda: self._ui.show_tab(TAB_EXCHANGE)),
+            ):
+                result = await self._do(name, step_call)
                 if not result.ok:
                     await self._set("erro", f"tela: {result.why}")
                     return False
             book_ok = await self._wait(lambda: self.feed.view.book_at >= started)
-            mine_step = await self._ui.show_tab(TAB_MINE)
+            mine_step = await self._do("aba Minhas vendas", lambda: self._ui.show_tab(TAB_MINE))
             mine_ok = mine_step.ok and await self._wait(lambda: self.feed.view.mine_at >= started)
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
-                await self._ui.close_market()
+                await self._ui.close_market()  # sem trocar o passo: o erro aponta o que falhou
         if not book_ok or not mine_ok:
             await self._set("erro", "o jogo não mandou o book ou as minhas vendas")
             return False
@@ -274,11 +309,62 @@ class MarketRunner:
         await self._consume_events()
         return ready()
 
+    async def _adopt(self) -> None:
+        """Post sem confirmação: se a ordem está em "Minhas vendas" com o mesmo lado, tamanho e
+        total, criada depois da tentativa, ela é do robô e entra no livro (o reconciliar logo
+        depois cuida de ela já ter vendido). Sem ela por 10 min, a tentativa é esquecida."""
+        if not self._uncertain:
+            return
+        mine = list(self.feed.view.mine)
+        known = await asyncio.to_thread(self.ledger.known_listings, [x.id for x in mine])
+        now = self._clock()
+        keep: list[Attempt] = []
+        for attempt in self._uncertain:
+            found = next(
+                (x for x in mine if x.id not in known and _same_order(x, attempt)
+                 and x.created_ms >= (attempt.at - ADOPT_SLACK_S) * 1000),
+                None,
+            )  # fmt: skip
+            if found is None:
+                if now - attempt.at < ADOPT_FORGET_S:
+                    keep.append(attempt)
+                else:
+                    await self._event(f"Mercado: o post sem confirmação não apareceu no jogo "
+                                      f"({_describe_attempt(attempt)}); esquecido")  # fmt: skip
+                continue
+            try:
+                await asyncio.to_thread(
+                    self.ledger.record_post, found.id, attempt.side.value, attempt.diamonds,
+                    attempt.gold, attempt.lot_id, found.created_ms, found.expires_ms,
+                    attempt.pivot, now,
+                )  # fmt: skip
+            except ValueError as exc:
+                logger.error("market ledger refused adoption %s: %s", found.id, exc)
+                await self._event(f"Mercado: ordem {found.id} parece do robô e o livro recusou "
+                                  f"({exc}); fica fora do livro")  # fmt: skip
+                continue
+            known.add(found.id)
+            self._activity = True
+            await self._event(
+                f"Mercado: ordem {found.id} adotada no livro ({_describe_attempt(attempt)}, "
+                "postada sem confirmação)"
+            )
+        self._uncertain = keep
+
     async def _reconcile(self) -> None:
         """O livro contra "Minhas vendas": ordem do robô que sumiu sem o push vira vendida ou
-        fechada pelo status que o jogo mostra."""
+        fechada pelo status que o jogo mostra. Câmbio ativo fora do livro vai para o painel."""
         mine = {x.id: x for x in self.feed.view.mine}
         at = self._clock()
+        known = await asyncio.to_thread(self.ledger.known_listings, list(mine))
+        untracked = []
+        for x in mine.values():
+            exchange = _exchange(x)
+            if x.active and exchange is not None and x.id not in known:
+                untracked.append({"id": x.id, "side": exchange.side.value,
+                                  "diamonds": exchange.diamonds,
+                                  "unit": exchange.gold // max(1, exchange.diamonds)})  # fmt: skip
+        self.state.untracked = untracked
         for order in await asyncio.to_thread(self.ledger.open_orders):
             seen = mine.get(order.listing_id)
             if seen is None or seen.active:
@@ -376,7 +462,7 @@ class MarketRunner:
     async def _execute(self, actions: list[engine.Action], orders: dict[int, Order]) -> None:
         await self._set("ativo", "executando o plano")
         done: list[str] = []
-        opened = await self._ui.open_market()
+        opened = await self._do("abrir o mercado", self._ui.open_market)
         if not opened.ok:
             await self._set("erro", f"tela: {opened.why}")
             return
@@ -389,7 +475,7 @@ class MarketRunner:
                 done.append(_describe(action))
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
-                await self._ui.close_market()
+                await self._ui.close_market()  # sem trocar o passo: o erro aponta o que falhou
         self.state.last_done = done
         if done:
             await self._event("Mercado: " + "; ".join(done))
@@ -398,7 +484,16 @@ class MarketRunner:
     async def _post(self, action: engine.Action) -> bool:
         selling = action.side is Side.ASK
         self._created.clear()
-        step = await self._ui.post_exchange(selling, action.diamonds, action.gold)
+        attempt = Attempt(action.side, action.diamonds, action.gold, action.lot_id, action.pivot,
+                          self._clock())  # fmt: skip
+        try:
+            step = await self._do(
+                _describe(action),
+                lambda: self._ui.post_exchange(selling, action.diamonds, action.gold),
+            )
+        except (PlaywrightError, TimeoutError):
+            self._uncertain.append(attempt)  # o clique pode ter chegado ao jogo
+            raise
         if not step.ok:
             await self._event(
                 f"Mercado: não postei ({step.why} {step.detail}): {_describe(action)}"
@@ -406,7 +501,11 @@ class MarketRunner:
             return False
         created = await self._wait_created(selling, action.diamonds, action.gold)
         if created is None:
-            await self._event(f"Mercado: postei e o jogo não confirmou: {_describe(action)}")
+            self._uncertain.append(attempt)
+            await self._event(
+                f"Mercado: postei e o jogo não confirmou: {_describe(action)} (confiro em "
+                "Minhas vendas no próximo ciclo)"
+            )
             return False
         try:
             await asyncio.to_thread(
@@ -429,7 +528,10 @@ class MarketRunner:
             return False
         selling = order.side == Side.ASK.value
         self._canceled.discard(order.listing_id)
-        step = await self._ui.cancel_exchange(selling, order.diamonds, order.gold)
+        step = await self._do(
+            f"cancelar a ordem {order.listing_id}",
+            lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold),
+        )
         if not step.ok:
             await self._event(f"Mercado: não cancelei a ordem {order.listing_id} ({step.why})")
             return False
@@ -444,10 +546,7 @@ class MarketRunner:
     async def _wait_created(self, selling: bool, diamonds: int, gold: int) -> model.Listing | None:
         def match() -> model.Listing | None:
             for listing in self._created:
-                order = model.exchange_order(
-                    {"kind": listing.kind, "currency": listing.currency,
-                     "quantity": listing.quantity, "total": listing.total}
-                )  # fmt: skip
+                order = _exchange(listing)
                 if order is None or (order.side is Side.ASK) != selling:
                     continue
                 if order.diamonds == diamonds and order.gold == gold:
@@ -549,6 +648,8 @@ class MarketRunner:
             "refused": s.last_refused,
             "notes": s.last_notes,
             "done": s.last_done,
+            "untracked": s.untracked,
+            "uncertain": [_describe_attempt(a) for a in self._uncertain],
             "materials": {k: v for k, v in view.materials.items() if k in _SHOWN_MATERIALS},
             "feed": {
                 "frames": self.feed.stats.frames,
@@ -571,6 +672,29 @@ def _robot(order: Order) -> engine.RobotOrder:
         lot_id=order.lot_id,
         expires_ms=order.expires_ms,
     )
+
+
+def _exchange(listing: model.Listing) -> model.ExchangeOrder | None:
+    return model.exchange_order(
+        {"kind": listing.kind, "currency": listing.currency, "quantity": listing.quantity,
+         "total": listing.total}
+    )  # fmt: skip
+
+
+def _same_order(listing: model.Listing, attempt: Attempt) -> bool:
+    order = _exchange(listing)
+    return (
+        listing.active
+        and order is not None
+        and order.side is attempt.side
+        and order.diamonds == attempt.diamonds
+        and order.gold == attempt.gold
+    )
+
+
+def _describe_attempt(a: Attempt) -> str:
+    verb = "vender" if a.side is Side.ASK else "comprar"
+    return f"{verb} {a.diamonds}💎 a {a.gold // a.diamonds:,}".replace(",", ".")
 
 
 def _status(raw: str) -> str:

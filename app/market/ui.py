@@ -10,10 +10,19 @@ gaveta `button.slHudDrawerItem`, janela `.slWin.slPanel-market`, abas `.slTab`, 
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 STEP_TIMEOUT_S = 30.0
+# Prazo de cada passo na página. Com o container no teto de CPU (WebGL em software), um passo leva
+# dezenas de segundos: em 29/11 o teto antigo de 30 s estourou 3 vezes na primeira meia hora ao
+# vivo. O JS recebe o prazo (`until`, epoch em ms) e não faz clique irreversível depois dele. O
+# Python só desiste depois do prazo mais a folga, então um clique atrasado nunca cai no meio do
+# ciclo seguinte.
+READ_BUDGET_S = 60.0
+ACT_BUDGET_S = 75.0
+GRACE_S = 20.0
 
 # Modais que aparecem sozinhos e não pedem nada (vistos pela trade 1): não bloqueiam a leitura.
 BENIGN_MODALS = r"CONVITE PARA A DUNGEON|LIVE DO LEVELING IDLE|CHAVE LIBERADA|TESTE DE PROMO|VÍDEO DO LEVELING IDLE"
@@ -48,7 +57,7 @@ PREPARE_JS = """async ({benign, system, own}) => {
   return {ok: true, closed};
 }"""
 
-OPEN_MARKET_JS = """async () => {
+OPEN_MARKET_JS = """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const win = () => document.querySelector('.slWin.slPanel-market');
   let w = win();
@@ -62,14 +71,14 @@ OPEN_MARKET_JS = """async () => {
       .find((b) => /^Mercado/i.test((b.innerText || '').trim()));
     if (!item) return {ok: false, why: 'sem_mercado'};
     item.click();
-    for (let i = 0; i < 40 && !(w = win()); i += 1) await sl(250);
+    while (!(w = win()) && Date.now() < until) await sl(250);
     if (!w) return {ok: false, why: 'sem_janela'};
   }
-  for (let i = 0; i < 40 && /Carregando/.test(w.innerText.slice(0, 300)); i += 1) await sl(250);
+  while (/Carregando/.test(w.innerText.slice(0, 300)) && Date.now() < until) await sl(250);
   return {ok: true};
 }"""
 
-SHOW_TAB_JS = """async (name) => {
+SHOW_TAB_JS = """async ({name, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
@@ -78,7 +87,7 @@ SHOW_TAB_JS = """async (name) => {
   if (!tab) return {ok: false, why: 'sem_aba'};
   tab.click();
   await sl(400);
-  for (let i = 0; i < 40 && /Carregando/.test(w.innerText.slice(0, 600)); i += 1) await sl(250);
+  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
   return {ok: true};
 }"""
 
@@ -94,7 +103,7 @@ CLOSE_MARKET_JS = """async () => {
 
 # Anunciar no câmbio. side "Diamante" = venda de 💎 (a = 💎, b = ouro total); "Ouro" = compra
 # (a = ouro total, b = 💎). Confere "SUA COTAÇÃO" (preço por 💎 formatado) antes de anunciar.
-POST_EXCHANGE_JS = """async ({side, a, b, quote}) => {
+POST_EXCHANGE_JS = """async ({side, a, b, quote, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const setV = (inp, v) => {
@@ -125,8 +134,11 @@ POST_EXCHANGE_JS = """async ({side, a, b, quote}) => {
   if (i < 0 || !seen.includes(quote)) return {ok: false, why: 'cotacao', detail: [seen]};
   const btn = f.querySelector('button.cbAnunciar');
   if (!btn || btn.disabled) return {ok: false, why: 'sem_anunciar'};
+  // Passou do prazo: o Python já pode ter desistido; não anuncia mais.
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
   btn.click();
   await sl(900);
+  // Depois de "Anunciar", termina a confirmação mesmo além do prazo (a folga do Python cobre).
   const md = [...document.querySelectorAll('.slModal')].filter(vis).pop();
   if (md) {
     const cb = [...md.querySelectorAll('button')].find((x) => /CONFIRMAR|ANUNCIAR/i.test(x.innerText));
@@ -137,7 +149,7 @@ POST_EXCHANGE_JS = """async ({side, a, b, quote}) => {
 
 # Cancelar uma ordem de câmbio pela linha de "Minhas vendas". Só cancela se houver exatamente uma
 # linha ativa igual (o robô só cancela o que criou; uma linha igual do dono faria ambiguidade).
-CANCEL_EXCHANGE_JS = """async ({prefix, total}) => {
+CANCEL_EXCHANGE_JS = """async ({prefix, total, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
@@ -151,9 +163,10 @@ CANCEL_EXCHANGE_JS = """async ({prefix, total}) => {
   if (rows.length !== 1) return {ok: false, why: rows.length ? 'ambigua' : 'nao_achei'};
   const btn = rows[0].querySelector('button.mkCancelar');
   if (!btn) return {ok: false, why: 'sem_cancelar'};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
   btn.click();
   let confirm = null;
-  for (let k = 0; k < 12 && !confirm; k += 1) {
+  for (let k = 0; k < 40 && !confirm; k += 1) {
     await sl(300);
     const md = [...document.querySelectorAll('.slModal')].find((m) => /CANCELAR ANÚNCIO/i.test(m.innerText));
     confirm = md && [...md.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Cancelar anúncio');
@@ -166,7 +179,7 @@ CANCEL_EXCHANGE_JS = """async ({prefix, total}) => {
 
 # Correio: "Reivindicar tudo", menos quando a Recompensa Diária está pendente (regra 17 vale mais
 # que a 19): aí só as linhas de Mercado e Devolução, uma a uma.
-CLAIM_MAIL_JS = """async () => {
+CLAIM_MAIL_JS = """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   let w = document.querySelector('.slWin.slPanel-mail');
   if (!w) {
@@ -178,7 +191,7 @@ CLAIM_MAIL_JS = """async () => {
       .find((b) => /^Correio/i.test((b.innerText || '').trim()));
     if (!c) return {ok: false, why: 'sem_correio'};
     c.click();
-    for (let i = 0; i < 20 && !(w = document.querySelector('.slWin.slPanel-mail')); i += 1) await sl(300);
+    while (!(w = document.querySelector('.slWin.slPanel-mail')) && Date.now() < until) await sl(300);
   }
   if (!w) return {ok: false, why: 'sem_janela'};
   await sl(600);
@@ -194,7 +207,7 @@ CLAIM_MAIL_JS = """async () => {
           let el = b;
           for (let i = 0; i < 6 && el && !/Mercado|Devolu|Recompensa/.test(el.innerText); i += 1) el = el.parentElement;
           const tx = el ? el.innerText : '';
-          if (/Mercado|Devolu/.test(tx) && !/Recompensa/.test(tx)) {
+          if (/Mercado|Devolu/.test(tx) && !/Recompensa/.test(tx) && Date.now() < until) {
             b.click(); await sl(1000); done = true; claimed += 1; break;
           }
         }
@@ -202,7 +215,7 @@ CLAIM_MAIL_JS = """async () => {
       }
     } else {
       const all = [...w.querySelectorAll('button')].find((b) => b.innerText.trim().startsWith('REIVINDICAR TUDO'));
-      if (all) { all.click(); await sl(1500); mode = 'tudo'; claimed = 1; }
+      if (all && Date.now() < until) { all.click(); await sl(1500); mode = 'tudo'; claimed = 1; }
     }
   }
   const x = w.querySelector('.slWinClose');
@@ -247,22 +260,25 @@ class MarketUI:
     def __init__(self, page: Page) -> None:
         self._page = page
 
-    async def prepare(self) -> StepResult:
-        """AFK, modal desconhecido ou janela aberta: não mexe. Fecha só o Jornal do login."""
-        raw = await self._page.evaluate(
-            PREPARE_JS,
-            {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS)},
-        )
+    async def _run(self, script: str, arg: dict[str, Any], budget_s: float) -> StepResult:
+        """Um passo com prazo: o JS recebe `until` e o Python espera o prazo mais a folga."""
+        until = int((time.time() + budget_s) * 1000)
+        raw = await self._page.evaluate(script, {**arg, "until": until}, wait_s=budget_s + GRACE_S)
         return _result(raw)
 
+    async def prepare(self) -> StepResult:
+        """AFK, modal desconhecido ou janela aberta: não mexe. Fecha só o Jornal do login."""
+        arg = {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS)}
+        return await self._run(PREPARE_JS, arg, READ_BUDGET_S)
+
     async def open_market(self) -> StepResult:
-        return _result(await self._page.evaluate(OPEN_MARKET_JS))
+        return await self._run(OPEN_MARKET_JS, {}, READ_BUDGET_S)
 
     async def show_tab(self, name: str) -> StepResult:
-        return _result(await self._page.evaluate(SHOW_TAB_JS, name))
+        return await self._run(SHOW_TAB_JS, {"name": name}, READ_BUDGET_S)
 
     async def close_market(self) -> StepResult:
-        return _result(await self._page.evaluate(CLOSE_MARKET_JS))
+        return await self._run(CLOSE_MARKET_JS, {}, READ_BUDGET_S)
 
     async def post_exchange(self, selling: bool, diamonds: int, gold: int) -> StepResult:
         """Anuncia no câmbio (a janela do Mercado precisa estar aberta)."""
@@ -272,7 +288,7 @@ class MarketUI:
             if selling
             else {"side": "Ouro", "a": gold, "b": diamonds, "quote": br_number(unit)}
         )
-        return _result(await self._page.evaluate(POST_EXCHANGE_JS, arg))
+        return await self._run(POST_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def cancel_exchange(self, selling: bool, diamonds: int, gold: int) -> StepResult:
         """Cancela a ordem de câmbio que tem estes números (linha única em Minhas vendas)."""
@@ -280,7 +296,7 @@ class MarketUI:
             arg = {"prefix": f"{diamonds} Diamante", "total": br_number(gold)}
         else:
             arg = {"prefix": f"{br_number(gold)} Ouro", "total": f"/ {diamonds} /"}
-        return _result(await self._page.evaluate(CANCEL_EXCHANGE_JS, arg))
+        return await self._run(CANCEL_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def claim_mail(self) -> StepResult:
-        return _result(await self._page.evaluate(CLAIM_MAIL_JS))
+        return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)
