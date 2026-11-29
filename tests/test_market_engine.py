@@ -438,3 +438,22 @@ def test_ladder_climbs_inside_page_one_and_the_guard_band() -> None:
     assert max(units) <= int(684_000 * 1.149)  # meio do book 684.000, faixa da trava
     _allowed, refused = guard.check(proposed, s)
     assert not [r for r in refused if r.code == "G9"]
+
+
+def test_same_size_rebuys_never_share_a_price() -> None:
+    robot = [bid_order(71, 10, 655_001, lot_id=6), bid_order(72, 10, 655_001, lot_id=7)]
+    lots = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999),
+            lot(7, 10, 659_999, LotState.BUYING, sale=799_999)]  # fmt: skip
+    proposed = engine.plan(snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT))
+    reposts = [a for a in proposed.actions if a.kind is Kind.POST and a.after is not None]
+    assert sorted(a.unit for a in reposts) == [666_001, 666_002]
+    assert {a.after for a in reposts} == {71, 72}  # cada repostagem depende do seu cancelamento
+    tens = [a.unit for a in proposed.actions if a.kind is Kind.POST and a.diamonds == 10]
+    assert len(tens) == len(set(tens))  # nenhum 10💎 do robô no mesmo preço
+
+
+def test_new_post_steps_off_a_price_the_robot_already_uses() -> None:
+    mine = bid_order(73, 10, 650_001, lot_id=None)  # type: ignore[arg-type]
+    proposed = engine.plan(snap(simple_book(), [], wallet=RICH, robot=[mine], trend=FLAT))
+    fresh = [a for a in proposed.actions if a.kind is Kind.POST and a.diamonds == 10]
+    assert fresh and all(a.unit != 650_001 for a in fresh)

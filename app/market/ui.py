@@ -210,7 +210,7 @@ POST_EXCHANGE_JS = """async ({side, a, b, quote, until}) => {
 
 # Cancelar uma ordem de câmbio pela linha de "Minhas vendas". Só cancela se houver exatamente uma
 # linha ativa igual (o robô só cancela o que criou; uma linha igual do dono faria ambiguidade).
-CANCEL_EXCHANGE_JS = """async ({prefix, total, until}) => {
+CANCEL_EXCHANGE_JS = """async ({prefix, total, until, maxRows}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
@@ -221,7 +221,10 @@ CANCEL_EXCHANGE_JS = """async ({prefix, total, until}) => {
     const t = r.innerText.replace(/\\n/g, ' / ');
     return t.startsWith(prefix) && t.includes(total);
   });
-  if (rows.length !== 1) return {ok: false, why: rows.length ? 'ambigua' : 'nao_achei'};
+  // Mais de uma linha igual só se todas forem do robô (maxRows = quantas ordens iguais ele tem);
+  // uma igual do dono a mais deixa ambíguo e não cancela.
+  if (!rows.length) return {ok: false, why: 'nao_achei'};
+  if (rows.length > Math.max(1, maxRows || 1)) return {ok: false, why: 'ambigua'};
   const btn = rows[0].querySelector('button.mkCancelar');
   if (!btn) return {ok: false, why: 'sem_cancelar'};
   if (Date.now() > until) return {ok: false, why: 'prazo'};
@@ -481,12 +484,16 @@ class MarketUI:
         )
         return await self._run(POST_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
-    async def cancel_exchange(self, selling: bool, diamonds: int, gold: int) -> StepResult:
-        """Cancela a ordem de câmbio que tem estes números (linha única em Minhas vendas)."""
+    async def cancel_exchange(
+        self, selling: bool, diamonds: int, gold: int, max_rows: int = 1
+    ) -> StepResult:
+        """Cancela a ordem de câmbio que tem estes números em Minhas vendas. Com `max_rows` > 1
+        (o robô tem tantas ordens iguais), cancela a primeira de até tantas linhas iguais."""
         if selling:
-            arg = {"prefix": f"{diamonds} Diamante", "total": br_number(gold)}
+            arg: dict[str, Any] = {"prefix": f"{diamonds} Diamante", "total": br_number(gold)}
         else:
             arg = {"prefix": f"{br_number(gold)} Ouro", "total": f"/ {diamonds} /"}
+        arg["maxRows"] = max_rows
         return await self._run(CANCEL_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def claim_mail(self) -> StepResult:

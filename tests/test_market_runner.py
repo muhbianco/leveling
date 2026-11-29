@@ -13,8 +13,10 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.config import Settings
 from app.market import ui
+from app.market.engine import Action, Kind
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger, LotState
+from app.market.model import Side
 from app.market.runner import MarketRunner
 from app.policy import Phase
 from app.routines.flags import FlagStore
@@ -51,6 +53,8 @@ class FakeBrowser:
     confirm_posts: bool = True
     post_timeout: bool = False
     mail_pending: bool = False
+    cancel_replies: list[dict[str, Any]] = field(default_factory=list)
+    cancel_emits: list[int] = field(default_factory=list)
     extra_mine: list[dict[str, Any]] = field(default_factory=list)
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
@@ -98,8 +102,12 @@ class FakeBrowser:
                 self.extra_mine.append(listing)
             return {"ok": True}
         if script == ui.CANCEL_EXCHANGE_JS:
-            self.calls.append(f"cancel:{arg['prefix']}")
-            return {"ok": True}
+            self.calls.append(f"cancel:{arg['prefix']}:{arg['maxRows']}")
+            reply = self.cancel_replies.pop(0) if self.cancel_replies else {"ok": True}
+            if reply.get("ok") and self.cancel_emits:
+                closed = self.cancel_emits.pop(0)
+                self.feed.on_frame(encode({"market_response": {"canceled": {"id": str(closed)}}}))
+            return reply
         if script == ui.PROBE_FORMS_JS:
             self.calls.append("probe")
             return {"ok": True, "pedido": {"inputs": [{"tag": "input"}] * 4, "where": "modal"},
@@ -484,3 +492,54 @@ async def test_each_closed_popup_is_an_event_and_stuck_ones_only_once(world: Wor
     seen = events(world)
     assert sum("janelas do jogo: fechou Enquanto" in m for m in seen) == 2
     assert sum("janelas do jogo: não fechou Evento de guilda" in m for m in seen) == 1
+
+
+# --- execução: feita, pulada ou incerta (29/11) -----------------------------------------------
+
+
+def two_sells(w: World, same: bool) -> tuple[int, int]:
+    """Duas vendas de 10💎 do robô no livro (iguais ou não), tiradas do lote de 50 do estoque."""
+    w.ledger.import_initial(at=1.0, working_diamonds=223, mid_unit=684_000)
+    fifty = next(lot for lot in w.ledger.lots() if lot.diamonds == 50)
+    w.ledger.record_post(501, "venda", 10, 8_500_000, fifty.id, 0, 1, False, at=2.0)
+    gold = 8_500_000 if same else 8_400_000
+    w.ledger.record_post(502, "venda", 10, gold, fifty.id, 0, 1, False, at=2.0)
+    return 501, 502
+
+
+def orders(w: World) -> dict[int, Any]:
+    return {o.listing_id: o for o in w.ledger.open_orders()}
+
+
+async def test_refused_cancel_only_skips_its_own_repost(world: World) -> None:
+    a, b = two_sells(world, same=False)
+    world.browser.cancel_replies = [{"ok": False, "why": "ambigua"}, {"ok": True}]
+    world.browser.cancel_emits = [b]
+    lot_a = orders(world)[a].lot_id
+    lot_b = orders(world)[b].lot_id
+    actions = [
+        Action(Kind.CANCEL, Side.ASK, 10, 850_000, "t", lot_id=lot_a, listing_id=a),
+        Action(Kind.CANCEL, Side.ASK, 10, 840_000, "t", lot_id=lot_b, listing_id=b),
+        Action(Kind.POST, Side.ASK, 10, 839_000, "t", lot_id=lot_a, after=a),
+        Action(Kind.POST, Side.ASK, 10, 838_000, "t", lot_id=lot_b, after=b),
+    ]
+    await world.runner._execute(actions, orders(world))
+    posts = [c for c in world.browser.calls if c.startswith("post:")]
+    assert posts == ["post:Diamante:10:8380000:838.000"]  # só a repostagem da que cancelou
+    assert a in orders(world)  # a recusada fica como estava
+    assert any("não cancelei a ordem 501 (ambigua)" in m for m in events(world))
+
+
+async def test_twin_cancel_books_the_order_the_game_closed(world: World) -> None:
+    a, b = two_sells(world, same=True)
+    world.browser.cancel_emits = [b]  # o jogo cancelou a "outra" das duas iguais
+    lot_a = orders(world)[a].lot_id
+    actions = [
+        Action(Kind.CANCEL, Side.ASK, 10, 850_000, "t", lot_id=lot_a, listing_id=a),
+        Action(Kind.POST, Side.ASK, 10, 839_000, "t", lot_id=lot_a, after=a),
+    ]
+    await world.runner._execute(actions, orders(world))
+    assert world.browser.calls[-2].startswith("cancel:10 Diamante:2")  # 2 linhas iguais do robô
+    assert b not in orders(world) and a in orders(world)
+    assert not [c for c in world.browser.calls if c.startswith("post:")]  # replaneja na próxima
+    assert any("cancelei a ordem 502, igual à 501" in m for m in events(world))

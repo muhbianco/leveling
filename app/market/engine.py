@@ -124,6 +124,9 @@ class Action:
     lot_id: int | None = None
     listing_id: int | None = None
     pivot: bool = False
+    # Postagem que só vale se o cancelamento desta ordem (listing_id) acontecer: a repostagem de
+    # uma ordem reposicionada e o lote que ganha a vaga de outro.
+    after: int | None = None
 
     @property
     def gold(self) -> int:
@@ -263,6 +266,62 @@ def trend(points: Sequence[PricePoint], now: float, days: int = 3) -> Trend:
 # --- plano -----------------------------------------------------------------------------------
 
 
+class _Prices:
+    """Preços já usados por ordens do robô, por lado e tamanho. Duas ordens iguais não se
+    distinguem em "Minhas vendas" e o cancelamento fica ambíguo (29/11: duas vendas de 10💎 a
+    850.000 travaram o ciclo), então cada postagem procura o preço livre mais perto do alvo: para
+    o lado mais competitivo (venda desce, compra sobe) até o piso/teto do lote e sem cruzar o book;
+    não cabendo, para o outro lado."""
+
+    def __init__(self, orders: Sequence[RobotOrder], market: Sequence[ExchangeOrder]) -> None:
+        self.taken = {(o.side, o.diamonds, o.unit) for o in orders}
+        bid = best(market, Side.BID, accessible=False)
+        ask = best(market, Side.ASK, accessible=False)
+        self._ask_min = math.floor(bid) + 1 if bid is not None else 1
+        self._bid_max = math.ceil(ask) - 1 if ask is not None else None
+
+    def free(
+        self, side: Side, diamonds: int, unit: int, limit: int | None,
+        own: tuple[Side, int, int] | None = None,
+    ) -> int:  # fmt: skip
+        taken = self.taken - {own} if own else self.taken
+        toward = -1 if side is Side.ASK else 1
+        for direction in (toward, -toward):
+            for k in range(6):
+                price = unit + direction * k
+                if price <= 0:
+                    break
+                if side is Side.ASK and price < max(limit or 1, self._ask_min):
+                    break
+                if side is Side.BID and (
+                    (limit is not None and price > limit)
+                    or (self._bid_max is not None and price > self._bid_max)
+                ):
+                    break
+                if (side, diamonds, price) not in taken:
+                    return price
+        return unit
+
+    def take(self, side: Side, diamonds: int, unit: int) -> None:
+        self.taken.add((side, diamonds, unit))
+
+    def release(self, side: Side, diamonds: int, unit: int) -> None:
+        self.taken.discard((side, diamonds, unit))
+
+
+def _limit(snap: Snapshot, side: Side, lot: Lot | None, target: int) -> int | None:
+    """O piso (venda) ou teto (compra) que o desempate de preço não pode passar; no pivô, o próprio
+    alvo (que já passou do piso/teto normal de propósito)."""
+    if side is Side.ASK:
+        floor = (lot.cost_unit + 1) if lot is not None and lot.cost_unit is not None else 1
+        return min(floor, target)
+    if lot is not None and lot.sale_unit is not None:
+        return max(lot.sale_unit - 1, target)
+    if snap.fresh_ceiling is not None:
+        return max(snap.fresh_ceiling, target)
+    return None
+
+
 def plan(snap: Snapshot) -> Plan:
     robot_ids = {o.listing_id for o in snap.robot_orders}
     market = tuple(o for o in snap.book if o.active and o.id not in robot_ids)
@@ -278,6 +337,7 @@ def plan(snap: Snapshot) -> Plan:
     per_side: Counter[Side] = Counter(o.side for o in snap.robot_orders)
     sell_pivots = snap.pivots_today.get("venda", 0)
     buy_pivots = snap.pivots_today.get("compra", 0)
+    prices = _Prices(snap.robot_orders, market)
 
     # 1. Ordens abertas do robô: renovar antes de vencer, reposicionar fora da página 1 e, na
     #    compra, subir quando perdeu o topo. As maiores primeiro (mais cristal por ação).
@@ -289,6 +349,9 @@ def plan(snap: Snapshot) -> Plan:
                                 buy_pivots, flags)  # fmt: skip
         if target is None:
             continue
+        own = (order.side, order.diamonds, order.unit)
+        target = prices.free(order.side, order.diamonds, target,
+                             _limit(snap, order.side, lot, target), own)  # fmt: skip
         expiring = order.expires_ms and order.expires_ms / 1000 - snap.now < RENEW_BEFORE_S
         off_page = not on_page_one(market, order.side, order.unit)
         outbid = order.side is Side.BID and target > order.unit
@@ -302,9 +365,12 @@ def plan(snap: Snapshot) -> Plan:
         actions.append(Action(Kind.CANCEL, order.side, order.diamonds, order.unit, reason,
                               lot_id=order.lot_id, listing_id=order.listing_id))  # fmt: skip
         actions.append(Action(Kind.POST, order.side, order.diamonds, target, reason,
-                              lot_id=order.lot_id, pivot=pivot))  # fmt: skip
+                              lot_id=order.lot_id, pivot=pivot,
+                              after=order.listing_id))  # fmt: skip
         if order.side is Side.BID:
             free_gold -= (target - order.unit) * order.diamonds
+        prices.release(*own)
+        prices.take(order.side, order.diamonds, target)
         repositions += 1
         moved.add(order.listing_id)
 
@@ -335,6 +401,8 @@ def plan(snap: Snapshot) -> Plan:
             continue
         if not pivot:
             target = _ladder(target, ask_rank, ladder_cap)
+        target = prices.free(Side.ASK, size, target, _limit(snap, Side.ASK, lot, target))
+        prices.take(Side.ASK, size, target)
         actions.append(Action(Kind.POST, Side.ASK, size, target,
                               f"vender lote {lot.id} (custo {lot.cost_unit})", lot_id=lot.id,
                               pivot=pivot))  # fmt: skip
@@ -359,8 +427,12 @@ def plan(snap: Snapshot) -> Plan:
             break
         target, pivot = _target(snap, market, Side.BID, lot.diamonds, lot, sell_pivots,
                                 buy_pivots, flags)  # fmt: skip
-        if target is None or target * lot.diamonds > free_gold or free_diamonds < snap.deposit:
+        if target is None:
             continue
+        target = prices.free(Side.BID, lot.diamonds, target, _limit(snap, Side.BID, lot, target))
+        if target * lot.diamonds > free_gold or free_diamonds < snap.deposit:
+            continue
+        prices.take(Side.BID, lot.diamonds, target)
         actions.append(Action(Kind.POST, Side.BID, lot.diamonds, target,
                               f"recomprar lote {lot.id} (vendido a {lot.sale_unit})",
                               lot_id=lot.id, pivot=pivot))  # fmt: skip
@@ -378,14 +450,20 @@ def plan(snap: Snapshot) -> Plan:
         if smallest is not None and big.diamonds > smallest.diamonds:
             target, pivot = _target(snap, market, Side.BID, big.diamonds, big, sell_pivots,
                                     buy_pivots, flags)  # fmt: skip
+            if target is not None:
+                prices.release(Side.BID, smallest.diamonds, smallest.unit)
+                target = prices.free(Side.BID, big.diamonds, target,
+                                     _limit(snap, Side.BID, big, target))  # fmt: skip
             if target is not None and target * big.diamonds - smallest.gold <= free_gold:
+                prices.take(Side.BID, big.diamonds, target)
                 reason = f"vaga para o lote {big.id} ({big.diamonds}💎)"
                 actions.append(Action(Kind.CANCEL, Side.BID, smallest.diamonds, smallest.unit,
                                       reason, lot_id=smallest.lot_id,
                                       listing_id=smallest.listing_id))  # fmt: skip
                 actions.append(Action(Kind.POST, Side.BID, big.diamonds, target,
                                       f"recomprar lote {big.id} (vendido a {big.sale_unit})",
-                                      lot_id=big.id, pivot=pivot))  # fmt: skip
+                                      lot_id=big.id, pivot=pivot,
+                                      after=smallest.listing_id))  # fmt: skip
                 free_gold -= target * big.diamonds - smallest.gold
     for size in SIZE_PRIORITY:
         if per_side[Side.BID] >= MAX_PER_SIDE:
@@ -395,8 +473,10 @@ def plan(snap: Snapshot) -> Plan:
             continue
         if snap.fresh_ceiling is not None:
             target = min(target, snap.fresh_ceiling)
+        target = prices.free(Side.BID, size, target, _limit(snap, Side.BID, None, target))
         if target * size > free_gold or free_diamonds < snap.deposit:
             continue
+        prices.take(Side.BID, size, target)
         actions.append(Action(Kind.POST, Side.BID, size, target, "comprar com ouro de giro"))
         free_gold -= target * size
         free_diamonds -= snap.deposit

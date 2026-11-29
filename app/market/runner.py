@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import enum
 import logging
 import statistics
 import time
@@ -547,12 +548,20 @@ class MarketRunner:
         if not opened.ok:
             await self._set("erro", f"tela: {opened.why}")
             return
+        failed: set[int] = set()
         try:
             for action in actions:
-                ok = await (self._cancel(action, orders) if action.kind is engine.Kind.CANCEL
-                            else self._post(action))  # fmt: skip
-                if not ok:
+                if action.kind is engine.Kind.POST and action.after in failed:
+                    continue  # o cancelamento de que dependia não aconteceu: fica como estava
+                result = await (self._cancel(action, orders) if action.kind is engine.Kind.CANCEL
+                                else self._post(action))  # fmt: skip
+                if result is STOP:
                     break  # resultado incerto: o próximo ciclo lê e reconcilia antes de agir
+                if result is SKIP:
+                    # A tela recusou antes de clicar: nada mudou no jogo; segue o resto.
+                    if action.kind is engine.Kind.CANCEL and action.listing_id is not None:
+                        failed.add(action.listing_id)
+                    continue
                 done.append(_describe(action))
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
@@ -562,7 +571,7 @@ class MarketRunner:
             await self._event("Mercado: " + "; ".join(done))
         await self._set("ativo", f"{len(done)} de {len(actions)} ações feitas")
 
-    async def _post(self, action: engine.Action) -> bool:
+    async def _post(self, action: engine.Action) -> Outcome:
         selling = action.side is Side.ASK
         self._created.clear()
         attempt = Attempt(action.side, action.diamonds, action.gold, action.lot_id, action.pivot,
@@ -576,10 +585,11 @@ class MarketRunner:
             self._uncertain.append(attempt)  # o clique pode ter chegado ao jogo
             raise
         if not step.ok:
+            # O script recusa antes do clique em "Anunciar" (cotação, prazo, formulário).
             await self._event(
                 f"Mercado: não postei ({step.why} {step.detail}): {_describe(action)}"
             )
-            return False
+            return SKIP
         created = await self._wait_created(selling, action.diamonds, action.gold)
         if created is None:
             self._uncertain.append(attempt)
@@ -587,7 +597,7 @@ class MarketRunner:
                 f"Mercado: postei e o jogo não confirmou: {_describe(action)} (confiro em "
                 "Minhas vendas no próximo ciclo)"
             )
-            return False
+            return STOP
         try:
             await asyncio.to_thread(
                 self.ledger.record_post, created.id, action.side.value, action.diamonds,
@@ -600,29 +610,42 @@ class MarketRunner:
             logger.error("market ledger refused post %s: %s", created.id, exc)
             await self._event(f"Mercado: ordem {created.id} postada fora do livro ({exc})")
             await self._flags.set(market=False)
-            return False
-        return True
+            return STOP
+        return OK
 
-    async def _cancel(self, action: engine.Action, orders: dict[int, Order]) -> bool:
+    async def _cancel(self, action: engine.Action, orders: dict[int, Order]) -> Outcome:
         order = orders.get(action.listing_id or -1)
         if order is None:
-            return False
+            return SKIP
         selling = order.side == Side.ASK.value
-        self._canceled.discard(order.listing_id)
+        # Ordens do robô com os mesmos números não se distinguem na tela (29/11): cancela uma
+        # delas e o livro registra a que o jogo confirmar.
+        key = (order.side, order.diamonds, order.gold)
+        twins = [o for o in orders.values() if (o.side, o.diamonds, o.gold) == key]
+        ids = {o.listing_id for o in twins}
+        self._canceled -= ids
         step = await self._do(
             f"cancelar a ordem {order.listing_id}",
-            lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold),
+            lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold, len(twins)),
         )
         if not step.ok:
             await self._event(f"Mercado: não cancelei a ordem {order.listing_id} ({step.why})")
-            return False
-        if not await self._wait(lambda: order.listing_id in self._canceled, self.confirm_wait_s):
+            # "sem_confirmacao": o "Cancelar" foi clicado e o modal não apareceu (incerto).
+            return STOP if step.why == "sem_confirmacao" else SKIP
+        if not await self._wait(lambda: bool(ids & self._canceled), self.confirm_wait_s):
             await self._event(
                 f"Mercado: cancelei e o jogo não confirmou a ordem {order.listing_id}"
             )
-            return False
-        await asyncio.to_thread(self.ledger.record_closed, order.listing_id, self._clock())
-        return True
+            return STOP
+        got = order.listing_id if order.listing_id in self._canceled else min(ids & self._canceled)
+        await asyncio.to_thread(self.ledger.record_closed, got, self._clock())
+        if got != order.listing_id:
+            await self._event(
+                f"Mercado: cancelei a ordem {got}, igual à {order.listing_id} (o jogo não "
+                "distingue as duas); a próxima olhada refaz o plano"
+            )
+            return STOP
+        return OK
 
     async def _wait_created(self, selling: bool, diamonds: int, gold: int) -> model.Listing | None:
         def match() -> model.Listing | None:
@@ -755,6 +778,18 @@ def _robot(order: Order) -> engine.RobotOrder:
         lot_id=order.lot_id,
         expires_ms=order.expires_ms,
     )
+
+
+class Outcome(enum.Enum):
+    """Resultado de uma ação na tela: feita, pulada (recusada antes do clique: nada mudou no jogo)
+    ou incerta (clicou e o jogo não confirmou: para e reconcilia na próxima olhada)."""
+
+    OK = "feita"
+    SKIP = "pulada"
+    STOP = "incerta"
+
+
+OK, SKIP, STOP = Outcome.OK, Outcome.SKIP, Outcome.STOP
 
 
 def _minutes(seconds: float) -> str:
