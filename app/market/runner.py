@@ -55,6 +55,9 @@ GROWTH = 2.0
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
 ADOPT_SLACK_S = 30.0
 ADOPT_FORGET_S = 600.0
+# Sonda 2: o item que ela escolhe no "Novo pedido" e o que procura na mochila para o "Anunciar".
+PROBE_ORDER_ITEM = "Chave do Ogro Tirano"
+PROBE_SELL_ITEMS = ("Pedra de Encantamento", "Chave do Ogro Tirano", "Chave da Matriarca Tumular")
 
 
 class Slot(Protocol):
@@ -144,6 +147,7 @@ class MarketRunner:
         self.data_wait_s = DATA_WAIT_S
         self.confirm_wait_s = CONFIRM_WAIT_S
         self._step = ""
+        self._last_popups = ""
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
 
@@ -250,14 +254,16 @@ class MarketRunner:
                 result = {"ok": False, "why": f"mercado: {opened.why}"}
             else:
                 self._step = "sonda dos formulários"
-                result = await self._ui.probe_forms()
+                result = await self._ui.probe_forms(PROBE_ORDER_ITEM, list(PROBE_SELL_ITEMS))
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
                 await self._ui.close_market()
         result["at"] = utcnow_iso()
         await asyncio.to_thread(write_json_atomic, path, result)
-        fields = {k: len(result.get(k, {}).get("inputs", [])) for k in ("pedido", "anuncio")
-                  if isinstance(result.get(k), dict)}  # fmt: skip
+        fields = {}
+        for k in ("pedido", "anuncio"):
+            steps = (result.get(k) or {}).get("steps") or {}
+            fields[k] = len((steps.get("formulario") or {}).get("inputs", []))
         left = result.get("leftOpen") or []
         await self._event(
             f"Mercado: sonda dos formulários gravada (campos {fields or 'nenhum'}"
@@ -326,9 +332,11 @@ class MarketRunner:
         """G10 antes de qualquer clique (correio incluso): AFK, modal ou janela = não mexe."""
         step = await self._do("preparar a tela", self._ui.prepare)
         if step.ok:
-            if step.detail:
-                # Janelas que o robô não usa (progresso offline, evento): fechadas pelo ✕ delas.
-                await self._event(f"Mercado: fechei janela do jogo: {step.detail}")
+            # Janelas que o robô não usa (progresso offline, evento): fechadas pelo ✕ delas; a que
+            # não fechou aparece com o pedaço do HTML (uma vez, não a cada olhada).
+            if step.detail and step.detail != self._last_popups:
+                await self._event(f"Mercado: janelas do jogo: {step.detail}")
+            self._last_popups = step.detail
             return True
         if step.why == "afk":
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")

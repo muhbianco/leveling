@@ -342,9 +342,9 @@ async def test_book_move_that_needs_action_resets_to_two_minutes(world: World) -
 
 
 async def test_popups_closed_on_the_way_show_up_as_events(world: World) -> None:
-    world.browser.prepare = {"ok": True, "detail": ["Enquanto você estava fora…"]}
+    world.browser.prepare = {"ok": True, "detail": ["fechou Enquanto você estava fora…"]}
     await world.runner.tick()
-    assert any("fechei janela do jogo: Enquanto você estava fora" in m for m in events(world))
+    assert any("janelas do jogo: fechou Enquanto você estava fora" in m for m in events(world))
     assert "open" in world.browser.calls  # segue o ciclo normal depois de fechar
 
 

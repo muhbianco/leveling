@@ -43,34 +43,47 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
     || [...document.querySelectorAll('.slModal')].some(
       (m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText));
   if (afk) return {ok: false, why: 'afk'};
-  // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA (para antes
-  // do fundo da tela inteira, para nunca clicar no fechar de outra coisa). Nunca dentro de
-  // .slScreen (bloqueio e login, que o supervisor lê) nem em pagar/comprar/abrir/aceitar/confirmar.
+  // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA. Nunca
+  // dentro de .slScreen (bloqueio e login, que o supervisor lê) nem em pagar/comprar/abrir/aceitar/
+  // confirmar.
   const popupRe = new RegExp(popups, 'i');
   const label = (b) => ((b.innerText || '').trim() || b.getAttribute('aria-label') || b.title || '').replace(/\\s+/g, ' ').trim();
   const isClose = (b) => /^(✕|\\u00d7|x|fechar|decidir depois)$/i.test(label(b)) || /^(fechar|close)/i.test(b.getAttribute('aria-label') || '');
   const danger = /pagar|comprar|confirmar|aceitar|abrir|assumir/i;
   const screen = window.innerWidth * window.innerHeight;
+  // O fechar pode não ser <button> (o popup de evento de 29/11 usa outro elemento): vale também
+  // um elemento folha com o texto de fechar (✕, X, Fechar).
+  const closers = (els) => els.filter((b) => vis(b) && (b.matches('button,[role=button],a') || b.children.length === 0)
+    && isClose(b) && !danger.test(label(b)));
+  const titleOf = (t) => (t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+  const titlesNow = () => [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong,b')].filter((el) =>
+    vis(el) && !el.closest('.slScreen') && popupRe.test(el.textContent || '')
+    && ![...el.children].some((c) => popupRe.test(c.textContent || '')));
   const closedPopups = [];
   for (let round = 0; round < 5 && popupRe.test(document.body.textContent || ''); round += 1) {
-    const titles = [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong,b')].filter((el) =>
-      vis(el) && !el.closest('.slScreen') && popupRe.test(el.textContent || '')
-      && ![...el.children].some((c) => popupRe.test(c.textContent || '')));
     let hit = null;
-    for (const t of titles) {
+    for (const t of titlesNow()) {
       for (let p = t, k = 0; p && p !== document.body && k < 8; p = p.parentElement, k += 1) {
         const r = p.getBoundingClientRect();
-        if (screen > 0 && r.width * r.height >= screen * 0.95) break;
-        const btn = [...p.querySelectorAll('button,[role=button]')]
-          .find((b) => vis(b) && isClose(b) && !danger.test(label(b)));
+        const full = screen > 0 && r.width * r.height >= screen * 0.95;
+        // No fundo de tela inteira só vale o fechar que é filho direto dele (o ✕ do próprio
+        // popup); mais fundo que isso seria o fechar de outra coisa.
+        const btn = full ? closers([...p.children])[0]
+          : closers([...p.querySelectorAll('button,[role=button],a,span,div,i')])[0];
         if (btn) { hit = {t, btn}; break; }
+        if (full) break;
       }
       if (hit) break;
     }
     if (!hit) break;
-    closedPopups.push((hit.t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40));
+    closedPopups.push('fechou ' + titleOf(hit.t));
     hit.btn.click();
     await sl(500);
+  }
+  // O que ficou: conta no evento com o pedaço do HTML (para acertar o fechar da próxima vez).
+  for (const t of titlesNow().slice(0, 2)) {
+    const box = t.closest('[role=dialog],.slModal') || t.parentElement || t;
+    closedPopups.push('não fechou ' + titleOf(t) + ': ' + (box.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 260));
   }
   const benignRe = new RegExp(benign);
   const modals = [...document.querySelectorAll('.slModal')]
@@ -271,26 +284,34 @@ CLAIM_MAIL_JS = """async ({until}) => {
   return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou', ...seen]};
 }"""
 
-# Sonda dos formulários que a F3/F4 vai usar (dono, 29/11: "pode fazer a sonda"): abre o
-# "+ NOVO PEDIDO" (aba Pedidos de compra) e o "ANUNCIAR" do topo (aba Vitrine), descreve campos e
-# botões e fecha SEM enviar. Só clica em abrir e em ✕/Fechar/Cancelar/Voltar do que ela mesma abriu.
-# O formulário pode vir como modal, janela nova (.slWin) ou dentro da janela do Mercado.
-PROBE_FORMS_JS = """async ({until}) => {
+# Sonda dos formulários que a F3/F4 vai usar (dono, 29/11: "pode fazer a sonda"). A 1ª (29/11
+# 15:49) leu os dois modais vazios: "Novo pedido de compra" começa pela busca do item e "Anunciar
+# no mercado" pela mochila. Esta 2ª digita o item, SELECIONA (escolher não envia) e lê o formulário
+# completo; fecha por Cancelar/✕. Nunca clica em PUBLICAR PEDIDO, CONFIRMAR ANÚNCIO, comprar,
+# vender ou anunciar.
+PROBE_FORMS_JS = """async ({until, orderItem, sellItems}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
   const cls = (e) => String((e && e.className && e.className.baseVal !== undefined) ? e.className.baseVal : ((e && e.className) || '')).slice(0, 80);
   const describe = (root) => ({
     cls: cls(root),
-    text: txt(root).slice(0, 1200),
+    text: txt(root).slice(0, 1500),
     inputs: [...root.querySelectorAll('input,select,textarea')].filter(vis).slice(0, 25).map((i) => ({
       tag: i.tagName.toLowerCase(), type: i.type || '', name: i.name || '', ph: i.placeholder || '',
-      cls: cls(i), value: String(i.value || '').slice(0, 30),
+      cls: cls(i), value: String(i.value || '').slice(0, 30), min: i.min || '', max: i.max || '',
       label: txt(i.closest('label') || i.parentElement).slice(0, 80),
       options: i.tagName === 'SELECT' ? [...i.options].slice(0, 20).map((o) => o.text) : null})),
-    buttons: [...root.querySelectorAll('button,[role=button]')].filter(vis).slice(0, 60).map((b) => ({
-      text: txt(b).slice(0, 40), cls: cls(b), disabled: !!b.disabled})),
+    buttons: [...root.querySelectorAll('button,[role=button],[role=option],li')].filter(vis).slice(0, 60).map((b) => ({
+      tag: b.tagName.toLowerCase(), text: txt(b).slice(0, 50), cls: cls(b), disabled: !!b.disabled})),
   });
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+    inp.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const never = /publicar|confirmar|comprar|vender|anunciar/i;
   const shut = /^(✕|\\u00d7|x|fechar|cancelar|voltar)$/i;
   const containers = () => [...document.querySelectorAll('.slModal,[role=dialog],.slWin')].filter(vis);
   const closeIt = async (root) => {
@@ -301,17 +322,59 @@ PROBE_FORMS_JS = """async ({until}) => {
     b.click(); await sl(700);
     return txt(b) || 'x';
   };
-  const openAndRead = async (button) => {
+  // O menor elemento visível cujo texto começa pelo nome (preferindo os clicáveis), dentro do form.
+  const pickByName = (root, name) => {
+    const want = name.toLowerCase();
+    const cands = [...root.querySelectorAll('button,[role=option],[role=button],li,.mkTile,div,span')]
+      .filter((e) => vis(e) && !e.querySelector('input,select') && txt(e).toLowerCase().startsWith(want)
+        && !never.test(txt(e).slice(name.length)));
+    const area = (e) => { const r = e.getBoundingClientRect(); return r.width * r.height; };
+    cands.sort((x, y) => area(x) - area(y));
+    const clickable = (e) => e.matches('button,[role=option],[role=button],li,.mkTile');
+    return cands.find((e) => clickable(e) && txt(e).toLowerCase() === want)
+      || cands.find(clickable) || cands[0] || null;
+  };
+  const openAndFill = async (button, fill) => {
     const before = new Set(containers());
     button.click(); await sl(1500);
     while (/Carregando/i.test(document.body.innerText.slice(0, 2000)) && Date.now() < until) await sl(250);
     const fresh = containers().filter((c) => !before.has(c));
     const form = fresh.length ? fresh[fresh.length - 1] : null;
-    const market = document.querySelector('.slWin.slPanel-market');
-    const read = describe(form || market || document.body);
-    read.where = form ? (form.classList.contains('slWin') ? 'janela nova' : 'modal') : 'dentro do mercado';
-    read.closedWith = form ? await closeIt(form) : null;
+    const read = {where: form ? (form.classList.contains('slWin') ? 'janela nova' : 'modal') : 'nada abriu'};
+    if (form) {
+      try { read.steps = await fill(form); } catch (e) { read.fillError = String(e).slice(0, 200); }
+      read.closedWith = await closeIt(form);
+    }
     return read;
+  };
+  const fillOrder = async (form) => {
+    const steps = {};
+    const busca = form.querySelector('input.mkBuscaInput, input[type=search]');
+    if (!busca) return {why: 'sem_busca'};
+    setV(busca, orderItem); await sl(1800);
+    steps.sugestoes = describe(form);
+    const pick = pickByName(form, orderItem);
+    steps.escolhido = pick ? {tag: pick.tagName.toLowerCase(), cls: cls(pick), text: txt(pick).slice(0, 60)} : null;
+    if (pick && Date.now() < until) { pick.click(); await sl(1500); steps.formulario = describe(form); }
+    return steps;
+  };
+  const fillSale = async (form) => {
+    const steps = {};
+    const busca = form.querySelector('input.mkBuscaInput, input[type=search]');
+    for (const item of sellItems) {
+      if (Date.now() > until) break;
+      if (busca) { setV(busca, item); await sl(1500); }
+      const tile = [...form.querySelectorAll('.mkTile')].filter(vis)
+        .find((t) => txt(t).toLowerCase().includes(item.toLowerCase()));
+      if (!tile) continue;
+      steps.item = item;
+      steps.tile = {cls: cls(tile), text: txt(tile).slice(0, 80)};
+      tile.click(); await sl(1500);
+      steps.formulario = describe(form);
+      break;
+    }
+    if (!steps.item) steps.semItem = txt(form).slice(0, 400);
+    return steps;
   };
   let w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
@@ -323,17 +386,15 @@ PROBE_FORMS_JS = """async ({until}) => {
     while (/Carregando/i.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
     return true;
   };
-  const out = {ok: true};
+  const out = {ok: true, version: 2};
   if (await tab('Pedidos de compra')) {
     const nb = [...w.querySelectorAll('button')].filter(vis).find((b) => /NOVO PEDIDO/i.test(txt(b)));
-    out.novoPedidoBtn = nb ? {text: txt(nb), cls: cls(nb)} : null;
-    if (nb && Date.now() < until) out.pedido = await openAndRead(nb);
+    if (nb && Date.now() < until) out.pedido = await openAndFill(nb, fillOrder);
   }
   if (Date.now() < until && await tab('Vitrine')) {
     const ab = [...w.querySelectorAll('button')].filter(vis)
       .find((b) => /^\\+?\\s*ANUNCIAR$/i.test(txt(b)) && !b.classList.contains('cbAnunciar'));
-    out.anunciarBtn = ab ? {text: txt(ab), cls: cls(ab)} : null;
-    if (ab && Date.now() < until) out.anuncio = await openAndRead(ab);
+    if (ab && Date.now() < until) out.anuncio = await openAndFill(ab, fillSale);
   }
   out.leftOpen = containers().filter((c) => !c.classList.contains('slPanel-market')).map((c) => cls(c) + ': ' + txt(c).slice(0, 50));
   return out;
@@ -417,10 +478,9 @@ class MarketUI:
     async def claim_mail(self) -> StepResult:
         return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)
 
-    async def probe_forms(self) -> dict[str, Any]:
+    async def probe_forms(self, order_item: str, sell_items: list[str]) -> dict[str, Any]:
         """A sonda devolve a descrição crua (vai para um arquivo do slot, não para o painel)."""
         until = int((time.time() + ACT_BUDGET_S) * 1000)
-        raw = await self._page.evaluate(
-            PROBE_FORMS_JS, {"until": until}, wait_s=ACT_BUDGET_S + GRACE_S
-        )
+        arg = {"until": until, "orderItem": order_item, "sellItems": sell_items}
+        raw = await self._page.evaluate(PROBE_FORMS_JS, arg, wait_s=ACT_BUDGET_S + GRACE_S)
         return raw if isinstance(raw, dict) else {"ok": False, "why": "resposta_invalida"}

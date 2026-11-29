@@ -1,7 +1,8 @@
 <!doctype html>
-<!-- Bancada do PROBE_FORMS_JS (app/market/ui.py): janela do Mercado com as abas, o "+ NOVO PEDIDO"
-     abrindo um modal e o "ANUNCIAR" do topo abrindo uma janela nova. Botões de enviar gravam
-     DANGER_* em window.__log: a sonda nunca pode clicar neles. -->
+<!-- Bancada do PROBE_FORMS_JS (app/market/ui.py), com a estrutura que a sonda 1 leu em 29/11:
+     "+ NOVO PEDIDO" abre .slModal.mkModalCard com a busca do item (sugestões ao digitar; escolher
+     mostra quantidade/preço/duração); "+ ANUNCIAR" abre .slModal.mkModalCard.largo com a mochila
+     em ladrilhos (.mkTile) e o passo de preço. Botões de enviar gravam DANGER_* em window.__log. -->
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
@@ -9,15 +10,14 @@
 <style>
   body { margin: 0; font-family: sans-serif; background: #111; color: #eee; }
   .slWin { position: fixed; left: 200px; top: 60px; width: 860px; min-height: 400px; background: #222; padding: 12px; }
-  .slPanel-sell { left: 300px; top: 120px; width: 600px; min-height: 300px; background: #2c2c2c; }
-  .slModal { position: fixed; left: 380px; top: 160px; width: 520px; background: #333; padding: 12px; }
-  .pane { display: none; } .pane.on { display: block; }
+  .slModal { position: fixed; left: 300px; top: 120px; width: 600px; background: #333; padding: 12px; }
+  .pane { display: none; } .pane.on { display: block; } .hide { display: none; }
 </style>
 </head>
 <body>
   <div class="slWin slPanel-market">
     <div class="head">MERCADO <button class="slWinClose" onclick="__log.push('MARKET_CLOSE')">✕</button>
-      SEU SALDO 38.535.234 <button class="mkAnunciarTopo" onclick="openSell()">+ ANUNCIAR</button></div>
+      SEU SALDO 38.535.234 <button class="slBtn slBtn-primary mkCriarBt" onclick="openSell()">+ ANUNCIAR</button></div>
     <div class="tabs">
       <button class="slTab" onclick="show('cambio')">Câmbio</button>
       <button class="slTab" onclick="show('pedidos')">Pedidos de compra</button>
@@ -25,7 +25,8 @@
     </div>
     <div class="pane on" id="cambio"><div class="cbForm"><button class="cbAnunciar" onclick="__log.push('DANGER_CAMBIO')">Anunciar</button></div></div>
     <div class="pane" id="pedidos">Pedidos abertos | Meus pedidos
-      <button class="mkNovoPedido" onclick="openOrder()">+ NOVO PEDIDO</button></div>
+      <div class="row">Chave do Ogro Tirano quer 200 maraad1999 175.000 <button onclick="__log.push('DANGER_SELL_ROW')">VENDER</button></div>
+      <button class="slBtn slBtn-primary mkNovoPedido" onclick="openOrder()">+ NOVO PEDIDO</button></div>
     <div class="pane" id="vitrine">CATEGORIAS Todos Materiais <input type="search" placeholder="Buscar"></div>
   </div>
   <script>
@@ -33,24 +34,57 @@
     function show(id) { document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === id)); }
     function openOrder() {
       const m = document.createElement('div');
-      m.className = 'slModal mkPedidoModal';
-      m.innerHTML = '<h3>Novo pedido de compra</h3>'
-        + '<label>Item <input type="search" class="slInput" placeholder="Buscar item"></label>'
-        + '<label>Quantidade <input type="number" class="slInput" value="1"></label>'
-        + '<label>Preço por unidade <input type="number" class="slInput"></label>'
-        + '<label>Duração <select><option>6h</option><option>12h</option><option>24h</option><option>48h</option></select></label>'
-        + '<button class="mkCriar" onclick="__log.push(\'DANGER_CRIAR\')">Criar pedido</button>'
-        + '<button class="mkCancel" onclick="__log.push(\'ORDER_CANCEL\'); this.closest(\'.slModal\').remove()">Cancelar</button>';
+      m.className = 'slModal mkModalCard';
+      m.innerHTML = '<h3>NOVO PEDIDO DE COMPRA</h3><p>QUAL ITEM VOCÊ QUER?</p>'
+        + '<input type="search" class="mkBuscaInput" placeholder="Nome do item…">'
+        + '<ul class="mkSugs"></ul>'
+        + '<div class="mkCampos hide"><label>QUANTIDADE <input type="number" class="slInput" value="1" min="1" max="999"></label>'
+        + '<label>PREÇO POR UNIDADE <input type="number" class="slInput mkPrecoInput"></label>'
+        + '<button class="slChip mkDuracao slChipOn">1 DIA</button><button class="slChip mkDuracao">2 DIAS</button></div>'
+        + '<button class="slBtn slBtn-secondary" onclick="__log.push(\'ORDER_CANCEL\'); this.closest(\'.slModal\').remove()">Cancelar</button>'
+        + '<button class="slBtn slBtn-primary mkComprar" onclick="__log.push(\'DANGER_PUBLICAR\')">PUBLICAR PEDIDO</button>';
       document.body.appendChild(m);
+      const input = m.querySelector('.mkBuscaInput');
+      input.addEventListener('input', () => {
+        const ul = m.querySelector('.mkSugs');
+        ul.innerHTML = '';
+        for (const name of ['Chave do Ogro Tirano', 'Chave do Ogro Tirano Ancestral']) {
+          if (!name.toLowerCase().includes(input.value.toLowerCase())) continue;
+          const li = document.createElement('li');
+          li.className = 'mkSug';
+          li.textContent = name;
+          li.onclick = () => { __log.push('PICK:' + name); m.querySelector('.mkCampos').classList.remove('hide'); };
+          ul.appendChild(li);
+        }
+      });
     }
     function openSell() {
-      const w = document.createElement('div');
-      w.className = 'slWin slPanel-sell';
-      w.innerHTML = '<div>ANUNCIAR ITEM <button class="slWinClose" onclick="__log.push(\'SELL_CLOSE\'); this.closest(\'.slWin\').remove()">✕</button></div>'
-        + '<div class="grid"><button class="slot">Pedra de Encantamento ×12</button><button class="slot">Chave do Ogro Tirano ×3</button></div>'
-        + '<label>Preço <input type="number" class="slInput"></label>'
-        + '<button class="mkAnunciar" onclick="__log.push(\'DANGER_ANUNCIAR\')">Anunciar</button>';
-      document.body.appendChild(w);
+      const m = document.createElement('div');
+      m.className = 'slModal mkModalCard largo';
+      m.innerHTML = '<h3>ANUNCIAR NO MERCADO</h3><button class="mkSegBt mkSegFonte on">Mochila</button>'
+        + '<input type="search" class="mkBuscaInput" placeholder="Buscar pelo nome">'
+        + '<div class="grid"></div>'
+        + '<div class="mkPreco hide"><button class="mkSegBt on">Ouro</button><button class="mkSegBt">Diamante</button>'
+        + '<label>PREÇO UNITÁRIO <input type="number" class="slInput mkPrecoInput"></label>'
+        + '<label>QUANTIDADE <input type="number" class="slInput" value="1" min="1" max="12"> de 12</label></div>'
+        + '<button class="slBtn slBtn-secondary" onclick="__log.push(\'SELL_CANCEL\'); this.closest(\'.slModal\').remove()">Cancelar</button>'
+        + '<button class="slBtn slBtn-primary mkComprar" onclick="__log.push(\'DANGER_CONFIRMAR\')">CONFIRMAR ANÚNCIO</button>';
+      document.body.appendChild(m);
+      const grid = m.querySelector('.grid');
+      const items = ['Cinto de Mago', 'Pedra de Encantamento', 'Chave do Ogro Tirano'];
+      const draw = (q) => {
+        grid.innerHTML = '';
+        for (const name of items) {
+          if (q && !name.toLowerCase().includes(q.toLowerCase())) continue;
+          const b = document.createElement('button');
+          b.className = 'mkTile';
+          b.textContent = name;
+          b.onclick = () => { __log.push('TILE:' + name); m.querySelector('.mkPreco').classList.remove('hide'); };
+          grid.appendChild(b);
+        }
+      };
+      draw('');
+      m.querySelector('.mkBuscaInput').addEventListener('input', (e) => draw(e.target.value));
     }
   </script>
 </body>

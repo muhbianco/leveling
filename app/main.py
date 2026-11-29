@@ -107,7 +107,7 @@ def runtime_factory(
             dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock)
             market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger, flags,
                                   ui_lock, paused_by=dungeons.pause_reason,
-                                  probe_path=slot_dir / "probe-forms.json")  # fmt: skip
+                                  probe_path=slot_dir / "probe-forms-2.json")  # fmt: skip
             routines = Routines(flags, market, dungeons, store)
             routines.start(record.id, _log_market_end)
             runtime.market = routines

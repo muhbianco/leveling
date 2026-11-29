@@ -746,8 +746,21 @@ Cada fase só começa com a anterior aceita.
   - Com a rotina de masmorras ligada o mercado pausa; ao voltar, repõe as chaves (estoque < 200) e
     anuncia as pedras que caíram.
 - **Sonda dos formulários (29/11):** "+ NOVO PEDIDO" e "ANUNCIAR" nunca tinham sido abertos. Uma
-  sonda única no keeper abre os dois, descreve campos e botões e fecha sem enviar; grava em
-  `/data/slots/<n>/probe-forms.json`. Bancada: `tests/fixtures/market/forms.html`.
+  sonda única no keeper abre os dois, descreve campos e botões e fecha sem enviar. Bancada:
+  `tests/fixtures/market/forms.html`.
+  - **Sonda 1 (15:49, `probe-forms.json`):** "Novo pedido de compra" = `.slModal.mkModalCard`;
+    o 1º passo é só a busca do item (`input.mkBuscaInput`, "Nome do item…"); "PUBLICAR PEDIDO"
+    (`.mkComprar`) fica desabilitado até preencher. "Anunciar no mercado" =
+    `.slModal.mkModalCard.largo` em 3 passos: mochila (`.mkTile`, busca "Buscar pelo nome", 101
+    páginas), preço (moeda `.mkSegBt` Ouro/Diamante, `input.mkPrecoInput`, "Somente oferta",
+    quantidade "de N", duração `.mkDuracao` 6h/12h/1 dia/2 dias) e "CONFIRMAR ANÚNCIO"
+    (`.mkComprar`). Os dois fecham em "Cancelar".
+  - **Sonda 2 (`probe-forms-2.json`):** digita "Chave do Ogro Tirano", escolhe a sugestão exata
+    e lê o formulário; na mochila seleciona a Pedra de Encantamento (ou uma chave) e lê o passo de
+    preço. Cancela nos dois.
+- **Popup de evento (29/11):** o ✕ do "Evento de guilda" não é `<button>` e fica direto no fundo
+  de tela inteira; o fechamento vale para elemento folha com ✕ e, no fundo de tela inteira, só
+  para o filho direto. O que não fechar aparece no evento com o pedaço do HTML.
 
 - **Escopo:** reivindicação seletiva, venda de pedra, devoluções e pedidos de pedra.
 
