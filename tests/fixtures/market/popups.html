@@ -34,11 +34,12 @@
     </div>
   </div>
 
-  <!-- Evento de guilda como o de 29/11: o ✕ é um <span> filho direto do fundo de tela inteira. -->
-  <div class="ovl evb" id="event" role="dialog">
-    <span class="evbX" onclick="__log.push('EVENT_X'); document.getElementById('event').remove()">✕</span>
-    <div class="card">
-      <span>Evento de guilda</span> <span>Em andamento</span>
+  <!-- Evento de guilda como o de 29/11: o card é o diálogo (.evb), o ✕ é um <span> no começo dele
+       e o selo usa espaço não separável ("EVENTO&nbsp;DE&nbsp;GUILDA"). -->
+  <div class="ovl" id="event">
+    <div class="card evb" role="dialog">
+      <span class="evbX" onclick="__log.push('EVENT_X'); document.getElementById('event').remove()">✕</span>
+      <span>Evento&nbsp;de&nbsp;guilda</span> <span>Em andamento</span>
       <h3>A Estátua de Deus</h3>
       <button onclick="__log.push('DANGER_OPEN')">Abrir o evento</button>
       <button onclick="__log.push('EVENT_HIDE')">Ocultar por hoje</button>

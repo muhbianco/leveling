@@ -47,6 +47,8 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
   // dentro de .slScreen (bloqueio e login, que o supervisor lê) nem em pagar/comprar/abrir/aceitar/
   // confirmar.
   const popupRe = new RegExp(popups, 'i');
+  // O selo "EVENTO DE GUILDA" usa espaço não separável (29/11): compara com os espaços normalizados.
+  const hasPopup = (s) => popupRe.test((s || '').replace(/\\s+/g, ' '));
   const label = (b) => ((b.innerText || '').trim() || b.getAttribute('aria-label') || b.title || '').replace(/\\s+/g, ' ').trim();
   const isClose = (b) => /^(✕|\\u00d7|x|fechar|decidir depois)$/i.test(label(b)) || /^(fechar|close)/i.test(b.getAttribute('aria-label') || '');
   const danger = /pagar|comprar|confirmar|aceitar|abrir|assumir/i;
@@ -57,10 +59,10 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
     && isClose(b) && !danger.test(label(b)));
   const titleOf = (t) => (t.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
   const titlesNow = () => [...document.querySelectorAll('h1,h2,h3,h4,div,span,p,strong,b')].filter((el) =>
-    vis(el) && !el.closest('.slScreen') && popupRe.test(el.textContent || '')
-    && ![...el.children].some((c) => popupRe.test(c.textContent || '')));
+    vis(el) && !el.closest('.slScreen') && hasPopup(el.textContent)
+    && ![...el.children].some((c) => hasPopup(c.textContent)));
   const closedPopups = [];
-  for (let round = 0; round < 5 && popupRe.test(document.body.textContent || ''); round += 1) {
+  for (let round = 0; round < 5 && hasPopup(document.body.textContent); round += 1) {
     let hit = null;
     for (const t of titlesNow()) {
       for (let p = t, k = 0; p && p !== document.body && k < 8; p = p.parentElement, k += 1) {

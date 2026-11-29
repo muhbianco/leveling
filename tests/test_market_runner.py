@@ -472,3 +472,14 @@ async def test_form_probe_never_runs_in_shadow(shadow: World, tmp_path: Path) ->
     shadow.runner._probe_path = tmp_path / "probe-forms.json"
     await shadow.runner.tick()
     assert "probe" not in shadow.browser.calls
+
+
+async def test_each_closed_popup_is_an_event_and_stuck_ones_only_once(world: World) -> None:
+    stuck = 'não fechou Evento de guilda: <div class=evb style="a; b">'
+    world.browser.prepare = {"ok": True, "detail": ["fechou Enquanto você estava fora…", stuck]}
+    for _ in range(2):
+        await world.runner.tick()
+        world.clock.now = world.runner.state.next_read_at + 1
+    seen = events(world)
+    assert sum("janelas do jogo: fechou Enquanto" in m for m in seen) == 2
+    assert sum("janelas do jogo: não fechou Evento de guilda" in m for m in seen) == 1

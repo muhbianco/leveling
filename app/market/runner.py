@@ -332,11 +332,16 @@ class MarketRunner:
         """G10 antes de qualquer clique (correio incluso): AFK, modal ou janela = não mexe."""
         step = await self._do("preparar a tela", self._ui.prepare)
         if step.ok:
-            # Janelas que o robô não usa (progresso offline, evento): fechadas pelo ✕ delas; a que
-            # não fechou aparece com o pedaço do HTML (uma vez, não a cada olhada).
-            if step.detail and step.detail != self._last_popups:
-                await self._event(f"Mercado: janelas do jogo: {step.detail}")
-            self._last_popups = step.detail
+            # Janelas que o robô não usa (progresso offline, evento): cada uma fechada vira evento;
+            # a que não fechou aparece com o pedaço do HTML uma vez, não a cada olhada.
+            cut = step.detail.find("não fechou")
+            closed = (step.detail if cut < 0 else step.detail[:cut]).strip("; ")
+            stuck = "" if cut < 0 else step.detail[cut:]
+            if closed:
+                await self._event(f"Mercado: janelas do jogo: {closed}")
+            if stuck and stuck != self._last_popups:
+                await self._event(f"Mercado: janelas do jogo: {stuck}")
+            self._last_popups = stuck
             return True
         if step.why == "afk":
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")

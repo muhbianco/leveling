@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -37,3 +38,13 @@ def test_every_script_is_a_function() -> None:
     assert len(SCRIPTS) >= 13
     for name, script in SCRIPTS.items():
         assert script.lstrip().startswith(("async (", "(", "() =>")), name
+
+
+@pytest.mark.parametrize("module", [ui, dungeon_ui], ids=["ui", "dungeon_ui"])
+def test_script_sources_have_no_invalid_escapes(module: object) -> None:
+    # `\s` sem dobrar numa string Python só gera aviso hoje (e erro no Python futuro); 29/11.
+    path = Path(str(getattr(module, "__file__", "")))
+    source = path.read_text(encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SyntaxWarning)
+        compile(source, str(path), "exec")
