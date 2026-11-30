@@ -177,12 +177,11 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
     proposed = engine.plan(s)
     asks = [a for a in proposed.actions if a.side is Side.ASK]
     bids = [a for a in proposed.actions if a.side is Side.BID]
-    # A 6ª venda (o 2º 50) não tem degrau próprio abaixo do teto da escada (a faixa da trava aqui)
-    # e o teto já tem a 5ª: espera, em vez de empilhar no mesmo preço (30/11).
-    assert [a.diamonds for a in asks] == [10, 5, 15, 50, 10]
-    assert any(n.startswith("escada cheia") for n in proposed.notes)
-    # Do lote mais barato primeiro; o 50 não cabe no que sobrou dele e vem do segundo.
-    assert [a.lot_id for a in asks] == [1, 1, 1, 2, 1]
+    # Escada de 1% (30/11): as 6 vendas cabem abaixo do teto da escada.
+    assert [a.diamonds for a in asks] == [10, 5, 15, 50, 10, 50]
+    # O lote mais caro com lucro primeiro (30/11); o último 50 não cabe no que sobrou dele e vem
+    # do mais barato.
+    assert [a.lot_id for a in asks] == [2, 2, 2, 2, 2, 1]
     for a in asks:
         cost = 659_999 if a.lot_id == 1 else 684_000
         assert a.unit >= cost + 1
@@ -193,8 +192,8 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
     # Ouro de giro: 8,5M -> cabe só um lote de 10 a ~650k.
     assert [(a.diamonds, a.unit) for a in bids] == [(10, 650_001)]
     allowed, refused = guard.check(proposed, s)
-    assert len(allowed) == 6
-    assert refused == []
+    assert len(allowed) == 6  # a compra fica para a olhada seguinte (6 ações por ciclo)
+    assert [(r.code, r.action.side) for r in refused] == [("G7", Side.BID)]
 
 
 def test_rivals_below_the_floor_do_not_set_the_price_and_flag_the_lot() -> None:
@@ -457,7 +456,7 @@ def test_ladder_climbs_inside_page_one_and_the_guard_band() -> None:
     s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
     proposed = engine.plan(s)
     units = [a.unit for a in proposed.actions if a.side is Side.ASK]
-    assert units[0] == 717_999 and units[1] == 735_949  # +2,5%
+    assert units[0] == 717_999 and units[1] == 725_179  # +1% (30/11; era 2,5%)
     assert units == sorted(units)
     assert max(units) <= int(684_000 * 1.149)  # meio do book 684.000, faixa da trava
     _allowed, refused = guard.check(proposed, s)
@@ -601,7 +600,7 @@ def test_an_ask_glued_to_the_highest_bid_is_bait_too() -> None:
 
 def test_an_ask_left_far_below_the_top_climbs_back_to_its_rung() -> None:
     # O rival de 750k da venda saiu: o próximo está em 819k. A mais barata volta ao topo e a de
-    # cima ao seu degrau da escada (+2,5%), não as duas no mesmo lugar.
+    # cima ao seu degrau da escada (+1%), não as duas no mesmo lugar.
     lots = [Lot(i, 10, LotState.SELLING, 681_015, None, 500 + i, "teste", None, 0.0, 0.0)
             for i in (1, 2)]  # fmt: skip
     book = [o(Side.ASK, 10, 819_000, "a"), o(Side.BID, 10, 700_000, "r")]
@@ -610,7 +609,7 @@ def test_an_ask_left_far_below_the_top_climbs_back_to_its_rung() -> None:
     proposed = engine.plan(snap(book, lots, wallet=no_gold, robot=robot, trend=FLAT))
     reposts = {a.after: a for a in proposed.actions if a.kind is Kind.POST and a.after}
     assert reposts[501].unit == 818_999
-    assert reposts[502].unit == math.ceil(818_999 * 1.025) == 839_474
+    assert reposts[502].unit == math.ceil(818_999 * 1.01) == 827_189
     assert {a.reason for a in reposts.values()} == {"venda abaixo do necessário"}
     allowed, refused = guard.check(proposed, snap(book, lots, wallet=no_gold, robot=robot,
                                                   trend=FLAT))  # fmt: skip
@@ -635,9 +634,9 @@ def ladder_book() -> list[ExchangeOrder]:
 def test_ladder_stops_at_the_seventh_row_and_never_stacks() -> None:
     proposed = engine.plan(snap(ladder_book(), [lot(1, 100, 600_000)], wallet=RICH, trend=FLAT))
     units = [a.unit for a in proposed.actions if a.side is Side.ASK]
-    # 7ª linha = 732.000: o teto é 731.999. O 2º degrau (+2,5% = 737.999) não cabe e fica achatado
-    # nele; do 3º em diante não há degrau livre e o teto já está ocupado: esperam.
-    assert units == [719_999, 731_999]
+    # 7ª linha = 732.000: o teto é 731.999. O 2º degrau (+1% = 727.199) cabe; o 3º (+2% = 734.399)
+    # não e fica achatado nele; do 4º em diante não há degrau livre e o teto já está ocupado.
+    assert units == [719_999, 727_199, 731_999]
     assert any(n.startswith("escada cheia") for n in proposed.notes)
 
 
@@ -786,3 +785,34 @@ def test_guard_lets_a_renewal_through_the_cancel_cap() -> None:
     s = snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT)
     allowed, refused = guard.check(Plan(tuple(renew), (), {}), replace(s, cancels_last_hour=12))
     assert len(allowed) == 2 and not refused
+
+
+# --- o lote caro primeiro (30/11) ---------------------------------------------------------------
+# Dono: "não tem como a gente ficar segurando o cristal pra sempre". Os lotes de 745-750k nunca
+# ganhavam vaga com o mais barato primeiro, mesmo com o mercado acima do custo deles.
+
+
+def test_the_dearest_lot_that_still_profits_sells_first() -> None:
+    lots = [lot(1, 10, 660_000), lot(2, 10, 715_000), lot(3, 10, 760_000)]
+    proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=FLAT))
+    first = next(a for a in proposed.actions if a.side is Side.ASK)
+    # Topo a 717.999: o de 760k não tem lucro ali; o de 715k tem e é o mais caro com lucro.
+    assert (first.lot_id, first.unit) == (2, 717_999)
+
+
+def test_every_idle_lot_above_the_market_starts_the_pivot_clock() -> None:
+    # O lote caro que nunca ganhava vaga nunca travava, e o pivô de venda (prejuízo aceito depois
+    # de 72 h com o mercado caindo) nunca o alcançava.
+    lots = [lot(1, 10, 660_000), lot(3, 50, 760_000)]
+    proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=FLAT))
+    assert proposed.flags[3] is True and proposed.flags[1] is False
+
+
+def test_with_no_lot_in_profit_the_one_that_may_pivot_sells_at_a_loss() -> None:
+    old = NOW - 80 * 3600  # travado há 80 h
+    lots = [lot(1, 10, 740_000), replace(lot(2, 10, 730_000), flag_since=old)]
+    falling = Trend(per_day=-0.03, down_days=3)
+    proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=falling))
+    ask = next(a for a in proposed.actions if a.side is Side.ASK)
+    assert ask.lot_id == 2 and ask.pivot  # o travado vende com até 5% de prejuízo
+    assert ask.unit >= math.ceil(730_000 * (1 - engine.PIVOT_SELL_LOSS))

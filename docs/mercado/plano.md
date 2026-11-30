@@ -533,6 +533,15 @@ pivô dentro desses tetos, nunca além.
   - **Cadência:** ordem nova (repor, recomprar, vender lote) e carta no correio voltam a olhada para
     2 min; reposicionar não. Corrigido junto: a venda que chegava pelo push entre uma olhada e
     outra não segurava os 2 min (o ciclo zerava o sinal antes de olhar).
+- **Cristal girando (30/11, dono: "não tem como a gente ficar segurando o cristal pra sempre. Uma
+  hora a gente vai ter que aceitar o loss pra máquina continuar girando").** Às 15h o robô tinha
+  15💎 à venda de 293: com a escada de 2,5% só cabiam 1 ou 2 vendas até a 7ª linha, e o lote mais
+  barato ia primeiro, então os de 745-750k (118💎) nunca ganhavam vaga, mesmo com o topo a 784k.
+  - Escada de 1%: cabem 3 ou 4 vendas até a 7ª linha.
+  - Vende primeiro o lote mais caro com lucro no preço do degrau; sem nenhum com lucro, o que pode
+    pivotar (até 5% de prejuízo, 72 h travado com o mercado caindo); sem ele, o mais barato.
+  - Todo lote parado acima do mercado marca o relógio do pivô (antes só o escolhido marcava, e o
+    lote caro nunca chegava ao pivô).
 - **Ouro da recompra primeiro (30/11).** A compra de 5💎 com sobra de ouro segurava o ouro de que
   um lote vendido precisava para a recompra, e o ciclo dele não fechava.
   - Recompra esperando (sem ouro ou sem vaga) tira a menor compra de ouro novo que, somada ao ouro

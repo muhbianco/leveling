@@ -64,9 +64,11 @@ MAX_REPOSITIONS = 3
 # 3 dias de série ainda, no máximo metade do cristal de giro fica vendido ou à venda.
 HOLD_TREND_PER_DAY = 0.02
 HOLD_SHARE = 0.5
-# Escada de venda: a 1ª venda no topo - 1, cada uma seguinte 2,5% acima, até a última linha da
-# página 1 e dentro da faixa da trava (±15% do meio do book; 14,9% para não encostar).
-LADDER_STEP = 0.025
+# Escada de venda: a 1ª venda no topo - 1, cada uma seguinte 1% acima, até a 7ª linha da página 1
+# e dentro da faixa da trava (±15% do meio do book; 14,9% para não encostar). Era 2,5% até 30/11:
+# com o topo a 784k e a 7ª linha perto de 800k cabiam 1 ou 2 vendas, e o robô tinha 15💎 à venda de
+# 293 (dono: "não tem como a gente ficar segurando o cristal pra sempre").
+LADDER_STEP = 0.01
 LADDER_BAND = 0.149
 # Ordem nossa melhor que o topo pede por mais de 1% (o rival que ela passava saiu) volta para perto
 # dele: compra desce, venda sobe (dono, 29/11: "a margem que estamos deixando na mesa"). Abaixo de
@@ -513,8 +515,10 @@ def plan(snap: Snapshot) -> Plan:
         notes.append(f"guerra de +1: {side.value} de {size}💎 já foi reposicionada "
                      f"{MAX_MOVES_HOUR} vezes na hora; fica onde está")  # fmt: skip
 
-    # 2. Venda: lotes em estoque, do mais barato para o mais caro; na alta segura metade do giro e
-    #    as vendas novas sobem em escada.
+    # 2. Venda: o lote mais caro que ainda dá lucro no preço do degrau (30/11: os de 745-750k nunca
+    #    ganhavam vaga com o mais barato primeiro, mesmo com o mercado a 784k); sem nenhum com
+    #    lucro, o que pode pivotar (prejuízo aceito, seção 4b) e, sem ele, o mais barato. Na alta
+    #    segura metade do giro e as vendas novas sobem em escada.
     stock = sorted(
         (lot for lot in snap.lots if lot.state is LotState.STOCK and lot.cost_unit is not None),
         key=lambda lot: lot.cost_unit or 0,
@@ -530,12 +534,20 @@ def plan(snap: Snapshot) -> Plan:
     capped = ladder_cap is not None and any(
         o.side is Side.ASK and o.unit >= ladder_cap * (1 - LADDER_STEP) for o in snap.robot_orders
     )
+    # Todo lote parado acima do mercado fica marcado (o relógio do pivô de venda), não só o que
+    # ganhou vaga: antes o lote caro nunca era escolhido, nunca travava e o pivô nunca o alcançava.
+    floor_quote = competitive_unit(market, Side.ASK, min(SIZES), snap.friends)
+    if floor_quote is not None:
+        for lot in stock:
+            if lot.diamonds >= min(SIZES):
+                flags[lot.id] = floor_quote < (lot.cost_unit or 0) + 1
     for size in SIZE_PRIORITY:
         if per_side[Side.ASK] >= MAX_PER_SIDE:
             break
-        lot = next((s for s in stock if left[s.id] >= size), None)
-        if lot is None or free_diamonds < size + snap.deposit:
+        fit = [s for s in stock if left[s.id] >= size]
+        if not fit or free_diamonds < size + snap.deposit:
             continue
+        lot = _sell_lot(snap, market, size, fit, ask_rank, ladder_cap, sell_pivots)
         if hold_cap is not None and committed + size > hold_cap:
             held = True
             continue
@@ -727,6 +739,28 @@ def _ladder_cap(market: Sequence[ExchangeOrder]) -> int | None:
 def _rung_fits(target: int, rank: int, cap: int | None) -> bool:
     """O degrau de posição `rank` cabe abaixo do teto da escada sem ser achatado nele?"""
     return rank <= 0 or cap is None or math.ceil(target * (1 + LADDER_STEP * rank)) <= cap
+
+
+def _sell_lot(
+    snap: Snapshot,
+    market: Sequence[ExchangeOrder],
+    size: int,
+    fit: Sequence[Lot],
+    rank: int,
+    cap: int | None,
+    sell_pivots: int,
+) -> Lot:
+    """Que lote vende neste degrau. `fit` vem do mais barato para o mais caro. O mais caro com
+    lucro no preço do degrau; sem nenhum, o mais barato que pode pivotar; sem ele, o mais barato
+    (fica no piso, travado, como antes)."""
+    quote = competitive_unit(market, Side.ASK, size, snap.friends)
+    if quote is not None:
+        price = _ladder(quote, rank, cap)
+        profitable = [lot for lot in fit if (lot.cost_unit or 0) + 1 <= price]
+        if profitable:
+            return max(profitable, key=lambda lot: (lot.cost_unit or 0, -lot.id))
+    loss = [lot for lot in fit if _sell_pivot_ok(snap, lot, sell_pivots)]
+    return loss[0] if loss else fit[0]
 
 
 def _ladder(target: int, rank: int, cap: int | None) -> int:

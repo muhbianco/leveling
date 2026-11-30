@@ -313,9 +313,9 @@ async def test_post_past_the_deadline_is_adopted_from_my_sales(world: World) -> 
     status = world.runner.status()
     assert status["uncertain"] == [] and status["untracked"] == []
     sells = [o for o in world.ledger.open_orders() if o.side == "venda"]
-    # A adotada ocupa a vaga dela: o ciclo seguinte completa a escada, sem passar. São 5: a 6ª não
-    # tem degrau próprio abaixo do teto e o teto já tem uma (30/11: não empilha no mesmo preço).
-    assert len(sells) == 5 and len({o.listing_id for o in sells}) == 5
+    # A adotada ocupa a vaga dela: o ciclo seguinte completa a escada, sem passar. Com a escada de
+    # 1% (30/11) as 6 cabem abaixo do teto.
+    assert len(sells) == 6 and len({o.listing_id for o in sells}) == 6
 
 
 async def test_repeated_errors_keep_showing_up(world: World) -> None:
@@ -352,7 +352,8 @@ async def test_sale_closes_the_cycle_and_the_lot_waits_to_rebuy(world: World) ->
     lot = next(lot for lot in world.ledger.lots() if lot.id == order.lot_id)
     assert lot.state is LotState.BUYING and lot.sale_unit == 717_999
     profit = world.ledger.profit()
-    assert profit["cycles"] == 1 and profit["gold"] == (717_999 - 659_999) * 10
+    # O 10💎 sai do lote mais caro com lucro no topo (30/11): o de 684.000, não o de 659.999.
+    assert profit["cycles"] == 1 and profit["gold"] == (717_999 - 684_000) * 10
     assert any(f"ordem {order.listing_id} do robô vendeu" in m for m in events(world))
 
 
