@@ -734,3 +734,22 @@ async def test_materials_wait_when_the_vitrine_cannot_be_sorted(world: World) ->
     assert "vitrine:Pedra de Encantamento" in w.browser.calls
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:", "comprar:"))]
     assert "25 pedras na bolsa esperam a cotação da vitrine" in w.runner.status()["materials_notes"]
+
+
+async def test_each_look_records_the_wallet_and_what_the_robot_holds(world: World) -> None:
+    # 30/11: a carteira (livre + presa nas ordens do robô) entra no livro a cada olhada.
+    # O retrato é do começo da olhada (saldo e ordens lidos juntos, antes de agir).
+    await world.runner.tick()
+    first = world.ledger.wallet_points(0.0)
+    assert len(first) == 1 and (first[0].bid_gold, first[0].ask_diamonds) == (0, 0)
+    wallet = world.feed.view.wallet
+    assert wallet is not None
+    assert (first[0].gold, first[0].diamonds) == (wallet.gold, wallet.diamonds)
+    orders = world.ledger.open_orders()
+    assert orders  # a 1ª olhada postou ordens
+    world.clock.now += 3_600
+    await world.runner.tick()
+    last = world.ledger.wallet_points(0.0)[-1]
+    assert last.at > first[0].at
+    assert last.bid_gold == sum(o.gold for o in orders if o.side == "compra")
+    assert last.ask_diamonds == sum(o.diamonds for o in orders if o.side == "venda")

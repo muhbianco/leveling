@@ -37,7 +37,16 @@ from playwright.async_api import Error as PlaywrightError
 from app.config import Settings
 from app.market import engine, guard, materials, model
 from app.market.feed import MarketFeed
-from app.market.ledger import GOOD_LISTING, GOOD_REQUEST, Good, Ledger, LotState, Order, OrderStatus
+from app.market.ledger import (
+    GOOD_LISTING,
+    GOOD_REQUEST,
+    Good,
+    Ledger,
+    LotState,
+    Order,
+    OrderStatus,
+    WalletPoint,
+)
 from app.market.model import (
     Bought,
     BuyOrder,
@@ -566,6 +575,19 @@ class MarketRunner:
                 self._activity = True
             self._last_top = top
         await asyncio.to_thread(self.ledger.record_prices, now, top[0], top[1])
+        requests = await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST)
+        await asyncio.to_thread(
+            self.ledger.record_wallet,
+            WalletPoint(
+                at=now,
+                gold=wallet.gold,
+                diamonds=wallet.diamonds,
+                bid_gold=sum(o.gold for o in orders if o.side == Side.BID.value),
+                ask_diamonds=sum(o.diamonds for o in orders if o.side == Side.ASK.value),
+                request_gold=sum(g.unit * g.quantity for g in requests),
+                stones=view.materials.get(model.STONE, 0) if view.materials_at else None,
+            ),
+        )
         plan_rows = [a.to_dict() for a in allowed]
         refused_rows = [r.to_dict() for r in refused]
         await asyncio.to_thread(

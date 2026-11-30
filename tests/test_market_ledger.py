@@ -269,3 +269,13 @@ def test_an_old_book_is_migrated_without_losing_fills(tmp_path: Path) -> None:
                                 233_999, at=500.0)  # fmt: skip
     finally:
         book.close()
+
+
+def test_wallet_points_are_kept_for_90_days(book: Ledger) -> None:
+    # 30/11: "o robô está lucrando de fato?" O livro passa a guardar a carteira a cada olhada.
+    point = ledger_mod.WalletPoint(1_000.0, 32_775_492, 410, 13_000_000, 120, 2_700_000, 1)
+    book.record_wallet(point)
+    assert book.wallet_points(0.0) == [point]
+    later = ledger_mod.WalletPoint(1_000.0 + ledger_mod.WALLET_KEEP_S + 1, 1, 2, 0, 0, 0, None)
+    book.record_wallet(later)
+    assert book.wallet_points(0.0) == [later]  # o de 90 dias atrás saiu

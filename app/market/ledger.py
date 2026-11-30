@@ -30,6 +30,10 @@ EXCHANGE_KIND = "MARKET_KIND_EXCHANGE"
 DUP_FILL_S = 5.0
 DECISIONS_KEEP = 5000
 PRICES_KEEP_S = 45 * 86_400
+# Saldo da carteira a cada olhada (30/11, dono: "o robô está lucrando de fato?"): o livro media lote
+# contra custo; com a carteira dá para comparar o patrimônio de um dia para o outro. 90 dias.
+WALLET_KEEP_S = 90 * 86_400
+WALLET_POINTS_MAX = 20_000
 KNOWN_MAX = 500  # uma página de "Minhas vendas" cabe com folga
 
 # Lotes herdados da trade 1 (decisão P10 de 29/11): os 4 asks cancelados naquela manhã voltam ao
@@ -101,6 +105,15 @@ CREATE TABLE IF NOT EXISTS prices (
     at REAL PRIMARY KEY,
     best_ask INTEGER,
     best_bid INTEGER
+);
+CREATE TABLE IF NOT EXISTS wallet (
+    at REAL PRIMARY KEY,
+    gold INTEGER NOT NULL,
+    diamonds INTEGER NOT NULL,
+    bid_gold INTEGER NOT NULL,
+    ask_diamonds INTEGER NOT NULL,
+    request_gold INTEGER NOT NULL,
+    stones INTEGER
 );
 CREATE TABLE IF NOT EXISTS goods (
     id INTEGER PRIMARY KEY,
@@ -197,6 +210,19 @@ class Activity:
     actions: int
     cancels: int
     moves: dict[tuple[str, int], int]
+
+
+@dataclass(frozen=True, slots=True)
+class WalletPoint:
+    """A carteira numa olhada: saldo livre e o que está preso nas ordens do robô."""
+
+    at: float
+    gold: int
+    diamonds: int
+    bid_gold: int  # ouro nas compras de câmbio do robô
+    ask_diamonds: int  # cristal nas vendas de câmbio do robô
+    request_gold: int  # ouro nos pedidos de chave do robô
+    stones: int | None  # Pedras na bolsa (None = mochila ainda não lida)
 
 
 @dataclass(frozen=True, slots=True)
@@ -659,6 +685,29 @@ class Ledger:
                 (at, best_ask, best_bid),
             )
             c.execute("DELETE FROM prices WHERE at < ?", (at - PRICES_KEEP_S,))
+
+    def record_wallet(self, point: WalletPoint) -> None:
+        """Saldo da conta numa olhada e o que está preso nas ordens do robô (compras de câmbio,
+        vendas de câmbio e pedidos de chave): o patrimônio é a soma, a preço do momento."""
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO wallet (at, gold, diamonds, bid_gold, ask_diamonds, "
+                "request_gold, stones) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (point.at, point.gold, point.diamonds, point.bid_gold, point.ask_diamonds,
+                 point.request_gold, point.stones),
+            )  # fmt: skip
+            c.execute("DELETE FROM wallet WHERE at < ?", (point.at - WALLET_KEEP_S,))
+
+    def wallet_points(self, since: float) -> list[WalletPoint]:
+        rows = self._query(
+            "SELECT * FROM wallet WHERE at >= ? ORDER BY at LIMIT ?", (since, WALLET_POINTS_MAX)
+        )
+        return [
+            WalletPoint(float(r["at"]), int(r["gold"]), int(r["diamonds"]), int(r["bid_gold"]),
+                        int(r["ask_diamonds"]), int(r["request_gold"]),
+                        None if r["stones"] is None else int(r["stones"]))
+            for r in rows
+        ]  # fmt: skip
 
     def prices(self, since: float) -> list[PricePoint]:
         rows = self._query(
