@@ -546,6 +546,17 @@ pivô dentro desses tetos, nunca além.
     pivotar (até 5% de prejuízo, 72 h travado com o mercado caindo); sem ele, o mais barato.
   - Todo lote parado acima do mercado marca o relógio do pivô (antes só o escolhido marcava, e o
     lote caro nunca chegava ao pivô).
+- **Carteira a cada olhada (30/11, dono: "o robô está lucrando de fato?").** O livro guarda, a cada
+  olhada, ouro e cristal livres, o ouro das compras de câmbio, o cristal das vendas, o ouro ainda
+  retido nos pedidos de chave, e as Pedras e chaves (tabela `wallet`, 90 dias).
+  - Revisão (30/11): o pedido de chave conta só o ouro do que falta chegar (contava o pedido
+    inteiro até fechar: as chaves entregues valiam duas vezes e depois sumiam de uma vez). Entram
+    as chaves da bolsa e as Pedras dos anúncios do robô; sem elas o patrimônio caía a cada entrega
+    e a cada anúncio, e subia quando vendia. "Meus pedidos" segue o pedido criado e cada entrega
+    entre uma leitura e outra (a leitura é a cada 30 min).
+  - Patrimônio a preço do momento: ouro + compras + pedidos + (cristal + vendas) × meio do book +
+    (Pedras na bolsa + à venda) × cotação da Pedra + chaves × custo do pedido. Pontos gravados
+    antes da revisão não têm chaves nem Pedras à venda.
 - **Ouro da recompra primeiro (30/11).** A compra de 5💎 com sobra de ouro segurava o ouro de que
   um lote vendido precisava para a recompra, e o ciclo dele não fechava.
   - Recompra esperando (sem ouro ou sem vaga) tira a menor compra de ouro novo que, somada ao ouro

@@ -754,3 +754,38 @@ async def test_each_look_records_the_wallet_and_what_the_robot_holds(world: Worl
     assert last.at > first[0].at
     assert last.bid_gold == sum(o.gold for o in orders if o.side == "compra")
     assert last.ask_diamonds == sum(o.diamonds for o in orders if o.side == "venda")
+
+
+async def test_the_wallet_counts_what_is_left_of_requests_keys_and_listed_stones(
+    world: World,
+) -> None:
+    # Revisão de 30/11: o pedido de chave contava o ouro inteiro até fechar (as chaves entregues
+    # contavam duas vezes, depois sumiam de uma vez), e chaves na bolsa e Pedras à venda não
+    # entravam. Agora: ouro do que falta chegar, chaves da bolsa e Pedras dos anúncios do robô.
+    w = world
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
+                                                               200, "maraad")]}  # fmt: skip
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    (request,) = w.ledger.open_goods("pedido")
+    assert (request.quantity, request.unit) == (48, 175_001)
+    # 30 chaves entregues (push do jogo) e já na bolsa; 15 das 25 pedras vendidas.
+    delivered = {"id": str(request.game_id), "def_id": "chave-ogro-tirano",
+                 "unit_price": "175001", "quantity": "48", "remaining": "18",
+                 "mine": True}  # fmt: skip
+    w.feed.on_frame(encode({"market_push": {"order": {"order": delivered, "quantity": "30",
+                                                      "total": str(30 * 175_001)}}}))  # fmt: skip
+    w.feed.view.materials["pedra-encantamento"] = 0
+    w.feed.view.materials["chave-ogro-tirano"] = 30
+    listing = next(x for x in w.browser.extra_mine if x["kind"] == "MARKET_KIND_ITEM")
+    listing["quantity"] = "10"
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    point = w.ledger.wallet_points(0.0)[-1]
+    assert point.request_gold == 18 * 175_001  # não 48
+    keys = sum(n for d, n in w.feed.view.materials.items() if d.startswith("chave-"))
+    assert point.keys == keys >= 30
+    assert point.listed_stones == 10

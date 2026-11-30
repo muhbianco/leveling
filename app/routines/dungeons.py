@@ -349,7 +349,8 @@ class DungeonRunner:
         if spot is None:
             self._spent_from_town = False
             reason = f"{cause}; não fui para a caçada do grupo ({why})"
-            await self._finish("sem chaves", reason, cause)
+            # Desligada pelo dono, as chaves continuam na bolsa: o painel não diz "sem chaves".
+            await self._finish("sem chaves" if cause == KEYS_SPENT else "parado", reason, cause)
             return GATE_CHECK_S
         self._return_fails += 1
         if self._return_fails >= MAX_RETURN_FAILS:

@@ -575,7 +575,12 @@ class MarketRunner:
                 self._activity = True
             self._last_top = top
         await asyncio.to_thread(self.ledger.record_prices, now, top[0], top[1])
-        requests = await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST)
+        # Pedido de chave segura só o ouro do que falta chegar (as entregues já saíram dele e estão
+        # na bolsa); anúncio de Pedra, só o que ainda não vendeu (revisão de 30/11).
+        requests = await self._robot_requests(now, fresh=False)
+        listed = await self._robot_listings()
+        keys = (sum(n for d, n in view.materials.items() if d.startswith("chave-"))
+                if view.materials_at else None)  # fmt: skip
         await asyncio.to_thread(
             self.ledger.record_wallet,
             WalletPoint(
@@ -584,8 +589,10 @@ class MarketRunner:
                 diamonds=wallet.diamonds,
                 bid_gold=sum(o.gold for o in orders if o.side == Side.BID.value),
                 ask_diamonds=sum(o.diamonds for o in orders if o.side == Side.ASK.value),
-                request_gold=sum(g.unit * g.quantity for g in requests),
+                request_gold=sum(m.unit * m.quantity for m in requests),
                 stones=view.materials.get(model.STONE, 0) if view.materials_at else None,
+                keys=keys,
+                listed_stones=sum(m.quantity for m in listed if m.def_id == model.STONE),
             ),
         )
         plan_rows = [a.to_dict() for a in allowed]

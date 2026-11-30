@@ -480,3 +480,15 @@ async def test_turning_off_with_the_hero_already_hunting_only_forgets_the_way_ba
     assert "group-hunt" not in w.game.calls and w.game.hunting == "op-outra"
     assert not (w.dir / "hunt-return.json").exists()
     assert w.runner.state.state == "parado"
+
+
+async def test_turning_off_with_no_party_to_join_stops_without_saying_no_keys(make: Any) -> None:
+    # Revisão de 30/11: desligada pelo dono com a volta sem grupo, o painel dizia "sem chaves" com
+    # as chaves na bolsa. Fica "parado", com o motivo.
+    w = make({"Ogro Tirano": 3}, hunting=None, spot_ok=False, party_hunt=None)
+    w.runner._spent_from_town = True  # saiu da cidade e gastou chave
+    await w.flags.set(dungeons=False)
+    await w.runner.tick()
+    assert w.runner.state.state == "parado"
+    assert "chave desligada no painel; não fui para a caçada do grupo" in w.runner.state.reason
+    assert w.game.keys["Ogro Tirano"] == 3

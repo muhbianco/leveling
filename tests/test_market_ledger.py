@@ -279,3 +279,39 @@ def test_wallet_points_are_kept_for_90_days(book: Ledger) -> None:
     later = ledger_mod.WalletPoint(1_000.0 + ledger_mod.WALLET_KEEP_S + 1, 1, 2, 0, 0, 0, None)
     book.record_wallet(later)
     assert book.wallet_points(0.0) == [later]  # o de 90 dias atrás saiu
+
+
+def test_wallet_keeps_keys_and_listed_stones(book: Ledger) -> None:
+    # Revisão de 30/11: sem as chaves da bolsa e as Pedras à venda, o patrimônio caía a cada chave
+    # entregue e a cada anúncio de Pedra, e subia quando vendia.
+    point = ledger_mod.WalletPoint(1_000.0, 32_775_492, 410, 13_000_000, 120, 2_700_000, 1,
+                                   keys=39, listed_stones=12)  # fmt: skip
+    book.record_wallet(point)
+    assert book.wallet_points(0.0) == [point]
+
+
+def test_a_wallet_from_15h37_gets_the_new_columns(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "slot" / "market.db"
+    Ledger.open(path).close()
+    # A carteira como entrou às 15:37 (7 colunas), com um ponto gravado.
+    c = sqlite3.connect(path, isolation_level=None)
+    c.execute("DROP TABLE wallet")
+    c.execute(
+        "CREATE TABLE wallet (at REAL PRIMARY KEY, gold INTEGER NOT NULL, "
+        "diamonds INTEGER NOT NULL, bid_gold INTEGER NOT NULL, ask_diamonds INTEGER NOT NULL, "
+        "request_gold INTEGER NOT NULL, stones INTEGER)"
+    )
+    c.execute("INSERT INTO wallet VALUES (10.0, 1, 2, 3, 4, 5, 6)")
+    c.close()
+    book = Ledger.open(path)
+    try:
+        assert book.meta("schema_version") == "2"  # só expande: o keeper anterior ainda abre
+        assert book.wallet_points(0.0) == [ledger_mod.WalletPoint(10.0, 1, 2, 3, 4, 5, 6)]
+        book.record_wallet(ledger_mod.WalletPoint(20.0, 1, 2, 3, 4, 5, None, keys=7))
+        assert book.wallet_points(15.0)[0].keys == 7
+    finally:
+        book.close()
+    # Abrir de novo não tenta criar as colunas outra vez.
+    Ledger.open(path).close()

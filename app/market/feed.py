@@ -13,7 +13,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from google.protobuf.message import DecodeError
@@ -272,7 +272,12 @@ class MarketFeed:
                 ),
             )
         if "order_created" in raw and "order" in raw["order_created"]:
-            self._push(now, model.BuyOrderCreated(model.buy_order(raw["order_created"]["order"])))
+            created = model.buy_order(raw["order_created"]["order"])
+            # O pedido novo entra em "Meus pedidos" já na tela (a leitura é a cada 30 min), para a
+            # entrega seguinte achar onde atualizar o que falta.
+            if all(x.id != created.id for x in v.my_orders):
+                v.my_orders = (*v.my_orders, created)
+            self._push(now, model.BuyOrderCreated(created))
         if "order_canceled" in raw and "order" in raw["order_canceled"]:
             oc = raw["order_canceled"]
             self._push(
@@ -302,10 +307,20 @@ class MarketFeed:
             )
         if "order" in raw and "order" in raw["order"]:
             o = raw["order"]
+            order = model.buy_order(o["order"])
+            # "Meus pedidos" só é lido a cada 30 min: a entrega atualiza o que falta do pedido já
+            # na tela (revisão de 30/11: a carteira contava o ouro do pedido inteiro até fechar).
+            # Só o "falta": o push pode vir sem nome e sem status.
+            v = self.view
+            if any(x.id == order.id for x in v.my_orders):
+                v.my_orders = tuple(
+                    replace(x, remaining=order.remaining) if x.id == order.id else x
+                    for x in v.my_orders
+                )
             self._push(
                 now,
                 model.BuyOrderFilled(
-                    order=model.buy_order(o["order"]),
+                    order=order,
                     quantity=model.as_int(o.get("quantity")),
                     total=model.as_int(o.get("total")),
                     refunded=model.as_int(o.get("refunded")),

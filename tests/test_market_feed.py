@@ -232,3 +232,20 @@ def test_a_vitrine_purchase_becomes_an_event_and_the_page_keeps_its_total() -> N
     assert [(e.listing_id, e.quantity, e.total, e.remaining) for e in events] == [
         (901, 20, 3_000_000, 10)
     ]
+
+
+def test_my_orders_follow_the_new_request_and_each_delivery() -> None:
+    # Revisão de 30/11: "Meus pedidos" só é lido a cada 30 min; o pedido criado entra na tela e a
+    # entrega atualiza o que falta (sem perder nome e status, que o push pode não trazer).
+    feed = feed_with_schema()
+    created = {"id": "77", "status": "MARKET_ORDER_STATUS_OPEN", "def_id": "chave-ogro-tirano",
+               "name": "Chave do Ogro Tirano", "unit_price": "150000", "quantity": "100",
+               "remaining": "100", "mine": True}  # fmt: skip
+    feed.on_frame(encode({"market_response": {"order_created": {"order": created}}}))
+    delivered = {"id": "77", "def_id": "chave-ogro-tirano", "unit_price": "150000",
+                 "quantity": "100", "remaining": "90", "mine": True}  # fmt: skip
+    feed.on_frame(encode({"market_push": {"order": {"order": delivered, "quantity": "10",
+                                                    "total": "1500000"}}}))  # fmt: skip
+    (order,) = feed.view.my_orders
+    assert (order.id, order.remaining, order.open) == (77, 90, True)
+    assert order.name == "Chave do Ogro Tirano"

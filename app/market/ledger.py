@@ -113,7 +113,9 @@ CREATE TABLE IF NOT EXISTS wallet (
     bid_gold INTEGER NOT NULL,
     ask_diamonds INTEGER NOT NULL,
     request_gold INTEGER NOT NULL,
-    stones INTEGER
+    stones INTEGER,
+    keys INTEGER,
+    listed_stones INTEGER
 );
 CREATE TABLE IF NOT EXISTS goods (
     id INTEGER PRIMARY KEY,
@@ -221,8 +223,12 @@ class WalletPoint:
     diamonds: int
     bid_gold: int  # ouro nas compras de câmbio do robô
     ask_diamonds: int  # cristal nas vendas de câmbio do robô
-    request_gold: int  # ouro nos pedidos de chave do robô
+    request_gold: int  # ouro ainda retido nos pedidos de chave do robô (o que falta chegar)
     stones: int | None  # Pedras na bolsa (None = mochila ainda não lida)
+    # 30/11 (revisão): sem as chaves da bolsa e as Pedras que o robô tem à venda, o patrimônio
+    # caía a cada chave entregue e a cada anúncio de Pedra, e subia quando vendia.
+    keys: int | None = None  # chaves na bolsa (todas as "chave-*"; None = mochila não lida)
+    listed_stones: int = 0  # Pedras nos anúncios do robô que ainda não venderam
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +288,12 @@ class Ledger:
             columns = {r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
             if "pivot" not in columns:  # v1 -> v2: ordens do robô marcam se foram pivô
                 c.execute("ALTER TABLE orders ADD COLUMN pivot INTEGER NOT NULL DEFAULT 0")
+            # Carteira de 30/11 15:37 sem chaves e sem as Pedras à venda: colunas novas, anuláveis
+            # (só expande; o keeper anterior grava nas 7 colunas dele e segue abrindo o arquivo).
+            columns = {r["name"] for r in c.execute("PRAGMA table_info(wallet)").fetchall()}
+            for name in ("keys", "listed_stones"):
+                if name not in columns:
+                    c.execute(f"ALTER TABLE wallet ADD COLUMN {name} INTEGER")
             _fills_in_parts(c)
             c.execute("CREATE INDEX IF NOT EXISTS fills_listing ON fills (listing_id)")
             c.execute(
@@ -692,9 +704,9 @@ class Ledger:
         with self._tx() as c:
             c.execute(
                 "INSERT OR REPLACE INTO wallet (at, gold, diamonds, bid_gold, ask_diamonds, "
-                "request_gold, stones) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "request_gold, stones, keys, listed_stones) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (point.at, point.gold, point.diamonds, point.bid_gold, point.ask_diamonds,
-                 point.request_gold, point.stones),
+                 point.request_gold, point.stones, point.keys, point.listed_stones),
             )  # fmt: skip
             c.execute("DELETE FROM wallet WHERE at < ?", (point.at - WALLET_KEEP_S,))
 
@@ -705,7 +717,9 @@ class Ledger:
         return [
             WalletPoint(float(r["at"]), int(r["gold"]), int(r["diamonds"]), int(r["bid_gold"]),
                         int(r["ask_diamonds"]), int(r["request_gold"]),
-                        None if r["stones"] is None else int(r["stones"]))
+                        None if r["stones"] is None else int(r["stones"]),
+                        None if r["keys"] is None else int(r["keys"]),
+                        int(r["listed_stones"] or 0))
             for r in rows
         ]  # fmt: skip
 
