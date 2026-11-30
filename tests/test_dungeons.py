@@ -55,6 +55,8 @@ class Game:
     hunting: str | None = None
     spot_ok: bool = True
     return_ok: bool = True
+    # Grupo com caçada própria: o botão "Ir para a caçada do grupo" aparece no HUD.
+    party_hunt: str | None = None
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -85,6 +87,12 @@ class Game:
             if self.hunting is None or not self.spot_ok:
                 return {"ok": False, "why": "sem_cacada_atual"}
             return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}"}
+        if script == dui.GROUP_HUNT_JS:
+            self.calls.append("group-hunt")
+            if self.party_hunt is None:
+                return {"ok": False, "why": "sem_botao_do_grupo"}
+            self.hunting = self.party_hunt
+            return {"ok": True}
         if script == dui.RETURN_HUNT_JS:
             self.calls.append(f"return:{arg['op']}:{arg['dif']}")
             if not self.return_ok:
@@ -345,3 +353,31 @@ async def test_failed_return_gives_up_after_three_tries(make: Any) -> None:
     assert [c for c in w.game.calls if c.startswith("return:")] == ["return:op-arauto:d3"] * 3
     assert w.runner.state.state == "parado" and "volte pela tela remota" in w.runner.state.reason
     assert w.game.hunting is None
+
+
+async def test_keys_spent_from_town_end_in_the_party_hunt(make: Any) -> None:
+    # 29/11: o dono ligou a rotina com o personagem na cidade e perguntou se ele volta a caçar
+    # sozinho. Sem caçada guardada, vai para a do grupo pelo botão do HUD.
+    w = make({"Ogro Tirano": 2}, party_hunt="op-grupo")
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano"] * 2
+    assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-grupo"
+    assert w.runner.state.state == "caçando"
+    assert any("fui para a caçada do grupo" in m for m in events(w))
+
+
+async def test_no_party_means_staying_in_town_after_the_keys(make: Any) -> None:
+    w = make({"Ogro Tirano": 1})
+    await run_until_idle(w)
+    assert w.game.calls[-1] == "group-hunt" and w.game.hunting is None
+    assert w.runner.state.state == "sem chaves"
+    assert "sem_botao_do_grupo" in w.runner.state.reason
+    # Na volta seguinte, sem chave nova, não tenta de novo.
+    await w.runner.tick()
+    assert w.game.calls.count("group-hunt") == 1
+
+
+async def test_turning_on_without_keys_does_not_move_the_character(make: Any) -> None:
+    w = make({"Ogro Tirano": 0}, party_hunt="op-grupo")
+    await run_until_idle(w)
+    assert "group-hunt" not in w.game.calls and w.game.hunting is None

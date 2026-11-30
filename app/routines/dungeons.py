@@ -145,6 +145,7 @@ class DungeonRunner:
         self._spot: HuntSpot | None = None
         self._spot_loaded = False
         self._return_fails = 0
+        self._spent_from_town = False
         self._ui = DungeonUI(browser)
         self._slot = slot
         self._store = store
@@ -226,6 +227,15 @@ class DungeonRunner:
             if not queue:
                 await self._ui.close_panel()
                 spot = self._spot
+                if spot is None and self._spent_from_town:
+                    # Começou na cidade (sem caçada guardada) e gastou chave: vai para a caçada do
+                    # grupo pelo botão do HUD, se houver grupo (dono, 29/11: "quando as chaves
+                    # acabar, volta caçar sozinho?").
+                    self._spent_from_town = False
+                    self.active = True
+                    await self._set("rodando", "chaves gastas; indo para a caçada do grupo")
+                    joined = await self._ui.group_hunt()
+                    return await self._joined_group(joined)
                 if spot is None:
                     self.active = False
                     await self._set("sem chaves", "nenhuma chave na bolsa")
@@ -238,6 +248,8 @@ class DungeonRunner:
             target = queue[0]
             self.active = True
             await self._set("rodando", f"entrando em {target.name} ({target.keys} chaves)")
+            if self._spot is None:
+                self._spent_from_town = True
             entered = await self._ui.enter(target.name)
             if not entered.ok:
                 await self._ui.close_panel()
@@ -329,6 +341,19 @@ class DungeonRunner:
             return GATE_CHECK_S
         await self._event(f"Masmorras: não consegui voltar para {spot.name} ({why}); tento de novo")
         return 10.0
+
+    async def _joined_group(self, joined: Result) -> float:
+        """Depois do botão "Ir para a caçada do grupo": confere que entrou numa caçada. Sem grupo
+        (ou sem o botão), fica na cidade e avisa uma vez."""
+        if joined.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
+            self.active = False
+            await self._event("Masmorras: chaves gastas; fui para a caçada do grupo")
+            await self._set("caçando", "na caçada do grupo")
+            return NO_KEYS_CHECK_S
+        self.active = False
+        why = joined.why or "não entrou"
+        await self._set("sem chaves", f"chaves gastas; não fui para a caçada do grupo ({why})")
+        return NO_KEYS_CHECK_S
 
     async def _load_spot(self) -> None:
         if self._spot_loaded:

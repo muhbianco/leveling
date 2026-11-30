@@ -164,6 +164,15 @@ ENTER_JS = """async ({name, benign}) => {
   if (!side) return {ok: false, why: 'sem_lado'};
   const text = side.innerText || '';
   const group = /MASMORRA EM GRUPO/i.test(text);
+  // Em grupo, o encadeamento é a chave "Auto-masmorra" da entrada (guardada no navegador). No
+  // perfil do keeper ela vinha desligada: 29/11, uma corrida da Colmeia e volta à cidade com 36
+  // chaves.
+  let auto = null;
+  if (group) {
+    const sw = side.querySelector('.slDgSwitch input[type=checkbox]');
+    if (sw && !sw.checked) { sw.click(); await sl(300); }
+    auto = sw ? sw.checked : null;
+  }
   const max = side.querySelector('.slNumMax');
   if (max) { max.click(); await sl(400); }
   const input = side.querySelector('.slNumInput');
@@ -178,7 +187,19 @@ ENTER_JS = """async ({name, benign}) => {
   const modals = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText))
     .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
-  return {ok: true, why: group ? 'grupo' : 'chefe', detail: [label, n, ...modals]};
+  return {ok: true, why: group ? 'grupo' : 'chefe', detail: [label, n, ...modals], auto};
+}"""
+
+# Botão do painel do grupo no HUD ("Ir para a caçada do grupo"), visto na tela em 29/11.
+GROUP_HUNT_JS = """async () => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const b = [...document.querySelectorAll('button')].filter(vis)
+    .find((x) => /^Ir para a caçada do grupo$/i.test((x.innerText || '').trim()));
+  if (!b) return {ok: false, why: 'sem_botao_do_grupo'};
+  b.click();
+  await sl(1500);
+  return {ok: true};
 }"""
 
 CLOSE_PANEL_JS = """async () => {
@@ -293,6 +314,9 @@ class DungeonUI:
         if not isinstance(op, str) or not op or not isinstance(dif, str) or not dif:
             return Result(False, "resposta_invalida"), None
         return result, HuntSpot(op, dif, str(raw.get("name") or op))
+
+    async def group_hunt(self) -> Result:
+        return _result(await self._page.evaluate(GROUP_HUNT_JS))
 
     async def return_to_hunt(self, spot: HuntSpot) -> Result:
         return _result(await self._page.evaluate(RETURN_HUNT_JS, {"op": spot.op, "dif": spot.dif}))

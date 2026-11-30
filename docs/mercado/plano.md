@@ -829,6 +829,17 @@ Cada fase só começa com a anterior aceita.
   - na caçada comum, com 5 chaves ou mais, guarda a caçada, sai, gasta e volta para ela;
   - efeitos do jogo no "baixo" em todos os slots;
   - teto de CPU 3,5.
+  - No ar às 21:45 (pipeline #31): o ping caiu de 11–25 s para 0,8 s.
+- **2ª vez ligada (21:49, com o personagem na cidade):**
+  - O painel ficou em "Carregando…" e deu um "sem_aba"; a rotina se acertou sozinha na tentativa
+    seguinte.
+  - Entrou na Colmeia Rubra (grupo) "com o grupo": o dono é o líder, e os três membros entraram
+    junto.
+  - Fez uma corrida (93 s) e voltou à cidade com 36 chaves. A chave "Auto-masmorra" da entrada
+    vinha desligada no perfil do keeper. A rotina leu isso como "alguém saiu" e desligou a própria
+    chave.
+  - Conserto: liga o Auto-masmorra antes de entrar. Quem começou na cidade e gastou chave vai para
+    a caçada do grupo pelo botão do HUD.
 
 ### F3 — Correio e materiais
 
