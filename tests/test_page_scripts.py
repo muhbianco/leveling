@@ -72,3 +72,27 @@ def test_fx_quality_script_only_touches_the_game_origin(tmp_path: Path) -> None:
         )
         assert result.returncode == 0, result.stderr[-800:]
         assert result.stdout.strip() == expected
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_sell_item_finds_the_tile_with_the_quantity_in_front(tmp_path: Path) -> None:
+    # 30/11 10:00: o ladrilho do jogo traz a quantidade na frente (sinal de vezes + número + nome,
+    # sonda de 29/11) e a busca pelo texto que começa com o nome deu "sem_item". O nome sem a
+    # quantidade tem de casar, e só ele.
+    script = ui.SELL_ITEM_JS
+    line = next(x for x in script.splitlines() if x.strip().startswith("const bare"))
+    source = tmp_path / "bare.js"
+    source.write_text(
+        "const txt = (s) => s.replace(/\\s+/g, ' ').trim();\n"
+        + line.strip()
+        + "\nconsole.log(JSON.stringify([bare('\u00d726\\nPedra de Encantamento'),"
+        " bare('\u00d73 Pedra de Encantamento Bruta'), bare('Cinto de Mago')]));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=30, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    assert result.stdout.strip() == (
+        '["Pedra de Encantamento","Pedra de Encantamento Bruta","Cinto de Mago"]'
+    )

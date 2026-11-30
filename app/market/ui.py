@@ -613,9 +613,12 @@ SELL_ITEM_JS = """async ({name, price, quote, until}) => {
   };
   setV(md.querySelector('input.mkBuscaInput'), name);
   await sl(1000);
+  // O ladrilho vem com a quantidade na frente: "\u00d726 Pedra de Encantamento" (sonda de 29/11; em
+  // 30/11 10:00 a busca pelo nome que começa o texto deu "sem_item"). Tira o "\u00d7N" antes de comparar.
   const tiles = [...md.querySelectorAll('.mkTile, button')].filter(vis);
-  let hits = tiles.filter((b) => first(b) === name);
-  if (!hits.length) hits = tiles.filter((b) => txt(b).startsWith(name));
+  const bare = (b) => txt(b).replace(/^\u00d7\\s*[\\d.]+\\s*/, '');
+  let hits = tiles.filter((b) => first(b) === name || bare(b) === name);
+  if (!hits.length) hits = tiles.filter((b) => bare(b).startsWith(name));
   if (hits.length !== 1) { await cancel(); return {ok: false, why: hits.length ? 'item_ambiguo' : 'sem_item'}; }
   hits[0].click();
   await sl(1200);
