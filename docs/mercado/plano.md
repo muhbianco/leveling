@@ -511,8 +511,28 @@ pivô dentro desses tetos, nunca além.
     Os dois lados do book costumam ficar a uns 10% de distância. Por isso a linha quase nunca
     pesa fora da isca.
 
+- **Sem vai e vem (30/11, depois da 1ª madrugada ao vivo).** Em ~14 h: 24 fills e 72
+  cancelamentos, 61 deles de venda (para 10 vendas). As compras foram bem (11 cancelamentos para 14
+  fills).
+  - **A causa:** a escada parava na 10ª linha da página 1. Os degraus de cima eram achatados
+    todos no mesmo preço, colados nela, e qualquer venda nova de rival abaixo empurrava as nossas
+    para a linha 11: "saiu da página 1", cancela e reposta 3 por olhada. Quando a 10ª linha saía,
+    "venda abaixo do necessário" subia todas de novo. Cada reposição voltava a olhada para 2 min.
+  - **Escada com folga:** o último degrau fica na 7ª linha (3 de folga). Só uma venda fica achatada
+    no teto; venda nova sem degrau próprio espera ("escada cheia").
+  - **Ordem nova não se mexe:** venda com menos de 30 min, compra com menos de 10 min (vencer em
+    30 min vale sempre). A venda só sobe para o seu degrau com mais de 3% de diferença e 1 h de
+    book (era 1%, sem idade).
+  - **Guerra de +1:** o mesmo lado e tamanho reposicionado 3 vezes na última hora para de correr
+    atrás do topo e da página 1 até a hora esfriar. Renovar antes de vencer e descer a compra que
+    ficou cara (isca) continuam valendo.
+  - **Teto por hora na trava (G7):** 40 ações e 12 cancelamentos (o plano já previa as 40; o código
+    só tinha as 6 por ciclo).
+  - **Cadência:** ordem nova (repor, recomprar, vender lote) e carta no correio voltam a olhada para
+    2 min; reposicionar não. Corrigido junto: a venda que chegava pelo push entre uma olhada e
+    outra não segurava os 2 min (o ciclo zerava o sinal antes de olhar).
 - **Câmbio:** saiu da página 1 do book (10 linhas por lado, entre os lotes do mesmo lado), pode
-  reposicionar no ciclo seguinte. Os limites são o piso e o teto acima e a cadência da regra 15.
+  reposicionar no ciclo seguinte (com a idade mínima acima). Os limites são o piso e o teto acima e a cadência da regra 15.
 - **Pedidos de compra de chave:** o preço segue a pedra.
   - O teto é recalculado a cada ciclo de materiais com o preço atual da pedra.
   - O pedido acima do teto novo é reposicionado para baixo.
@@ -548,7 +568,7 @@ pivô dentro desses tetos, nunca além.
 | 14 | Vitrine cobra 10% | engine | piso de venda = custo ÷ 0,9 + 1 |
 | 14.5 | Coletar devolvidos e reanunciar | engine | `MailArrived` tipo devolução → coleta → reanuncia no preço do momento |
 | 14.6/14.7 | Chave é para farmar pedra; comprar só se valer (3 pedras a cada 3 chaves) | engine + brain | teto pelo piso (seção 2); pesca abaixo do teto (seção 6) |
-| 15 | Cadência 2–15 min, volta a 2 com ordem | runner | seção 4; o correio vem pelo push, sem olhar badge |
+| 15 | Cadência 2–15 min, volta a 2 com ordem | runner | seção 4; o correio vem pelo push, sem olhar badge; reposicionar não volta a 2 min (30/11) |
 | 16 | Sem cara de bot, respeitar cadência | runner | limites de ação por ciclo e por hora; sem disfarce (seção 1) |
 | 17 | Não mexer em equipamento, anúncios do dono nem Recompensa | guard + ui | só cancela id que o robô criou; a interface não tem ação de equipamento; reivindicação seletiva |
 | 18 | Registrar cada fill e o saldo dos lotes | ledger | fill por `MarketSold`/`MarketOrderUpdate` + ENCERRADOS na reconciliação |
@@ -568,7 +588,8 @@ Testada com casos de borda, nunca desligável pelo brain:
   `MarketCreated`). Tudo o mais em "Minhas vendas" é do dono.
 - **G6** A única compra de ordem alheia que o código tem é anúncio de vitrine das 4 chaves de
   pedra, com G4. Não existe código para tomar ordem de câmbio, item ou pedido de outro jogador.
-- **G7** Até 6 ações por ciclo e 40 por hora. Mais que isso pausa.
+- **G7** Até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11). Mais que isso
+  espera a hora seguinte.
 - **G8** Tamanho no conjunto permitido. Câmbio ≤ 6 ordens por lado. Anúncios ≤ `listing_limit`
   menos os do dono. Pedidos de compra ≤ `order_limit`.
 - **G9** Preço dentro de ±15% do meio do book. Total = quantidade × unitário. A cotação da tela

@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
@@ -176,9 +177,12 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
     proposed = engine.plan(s)
     asks = [a for a in proposed.actions if a.side is Side.ASK]
     bids = [a for a in proposed.actions if a.side is Side.BID]
-    assert [a.diamonds for a in asks] == [10, 5, 15, 50, 10, 50]
+    # A 6ª venda (o 2º 50) não tem degrau próprio abaixo do teto da escada (a faixa da trava aqui)
+    # e o teto já tem a 5ª: espera, em vez de empilhar no mesmo preço (30/11).
+    assert [a.diamonds for a in asks] == [10, 5, 15, 50, 10]
+    assert any(n.startswith("escada cheia") for n in proposed.notes)
     # Do lote mais barato primeiro; o 50 não cabe no que sobrou dele e vem do segundo.
-    assert [a.lot_id for a in asks] == [1, 1, 1, 2, 1, 2]
+    assert [a.lot_id for a in asks] == [1, 1, 1, 2, 1]
     for a in asks:
         cost = 659_999 if a.lot_id == 1 else 684_000
         assert a.unit >= cost + 1
@@ -190,7 +194,7 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
     assert [(a.diamonds, a.unit) for a in bids] == [(10, 650_001)]
     allowed, refused = guard.check(proposed, s)
     assert len(allowed) == 6
-    assert [r.code for r in refused] == ["G7"]
+    assert refused == []
 
 
 def test_rivals_below_the_floor_do_not_set_the_price_and_flag_the_lot() -> None:
@@ -615,3 +619,121 @@ def test_an_ask_left_far_below_the_top_climbs_back_to_its_rung() -> None:
     calm = [ask_order(501, 10, 818_999 - 8_000, lot_id=1)]
     proposed = engine.plan(snap(book, lots[:1], wallet=no_gold, robot=calm, trend=FLAT))
     assert not [a for a in proposed.actions if a.listing_id == 501]
+
+
+# --- sem vai e vem (30/11) ----------------------------------------------------------------------
+# Madrugada de 29-30/11: 61 cancelamentos de venda para 10 vendas. A escada parava na 10ª linha da
+# página 1, os degraus de cima iam todos para o mesmo preço colado nela, e qualquer venda nova de
+# rival abaixo empurrava as nossas para a linha 11 (cancela e reposta 3 por olhada).
+
+
+def ladder_book() -> list[ExchangeOrder]:
+    asks = [o(Side.ASK, 10, 720_000 + 2_000 * i, f"r{i}") for i in range(10)]  # até 738k
+    return [*asks, o(Side.BID, 10, 650_000, "b")]
+
+
+def test_ladder_stops_at_the_seventh_row_and_never_stacks() -> None:
+    proposed = engine.plan(snap(ladder_book(), [lot(1, 100, 600_000)], wallet=RICH, trend=FLAT))
+    units = [a.unit for a in proposed.actions if a.side is Side.ASK]
+    # 7ª linha = 732.000: o teto é 731.999. O 2º degrau (+2,5% = 737.999) não cabe e fica achatado
+    # nele; do 3º em diante não há degrau livre e o teto já está ocupado: esperam.
+    assert units == [719_999, 731_999]
+    assert any(n.startswith("escada cheia") for n in proposed.notes)
+
+
+def test_a_new_rival_below_no_longer_pushes_our_asks_off_page_one() -> None:
+    # O motor posta a escada; na olhada seguinte entra uma venda de rival abaixo das nossas.
+    first = engine.plan(snap(ladder_book(), [lot(1, 20, 600_000)], wallet=RICH, trend=FLAT))
+    asks = [a for a in first.actions if a.side is Side.ASK]
+    assert len(asks) == 2
+    robot = [ask_order(700 + i, a.diamonds, a.unit, lot_id=10 + i) for i, a in enumerate(asks)]
+    lots = [Lot(10 + i, a.diamonds, LotState.SELLING, 600_000, None, 700 + i, "teste", None,
+                0.0, 0.0) for i, a in enumerate(asks)]  # fmt: skip
+    book = [*ladder_book(), o(Side.ASK, 10, 721_000, "novo")]
+    no_gold = Wallet(gold=30_000_000, diamonds=323)
+    proposed = engine.plan(snap(book, lots, wallet=no_gold, robot=robot, trend=FLAT))
+    # Com a escada na 10ª linha a 2ª venda ia a 737.999 e, com o rival novo, para a linha 11
+    # (cancela e reposta); na 7ª ela só desce para a 8ª e fica.
+    assert not [a for a in proposed.actions if a.kind is Kind.CANCEL]
+
+
+def aged(order: RobotOrder, minutes: float) -> RobotOrder:
+    return replace(order, created_ms=int((NOW - minutes * 60) * 1000))
+
+
+def test_fresh_orders_do_not_move() -> None:
+    cheap = [o(Side.ASK, 3, 700_000 + i, f"r{i}") for i in range(12)]
+    mine = RobotOrder(listing_id=55, side=Side.ASK, diamonds=10, gold=7_600_000, lot_id=1,
+                      expires_ms=int((NOW + 10 * 3600) * 1000))  # fmt: skip
+    book = [*cheap, o(Side.ASK, 10, 760_000, "mear", id=55, mine=True), o(Side.BID, 5, 600_000)]
+    lots = [lot(1, 10, 650_000, LotState.SELLING)]
+    fresh = engine.plan(snap(book, lots, robot=[aged(mine, 10)]))
+    assert not [a for a in fresh.actions if a.listing_id == 55]  # venda com 10 min: fica
+    old = engine.plan(snap(book, lots, robot=[aged(mine, 31)]))
+    assert next(a for a in old.actions if a.listing_id == 55).reason == "saiu da página 1"
+    # Compra: 10 min.
+    rebuy = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999)]
+    bid = bid_order(70, 10, 655_001, lot_id=6)
+    early = engine.plan(snap(rebuy_book(666_000), rebuy, wallet=RICH, robot=[aged(bid, 5)],
+                             trend=FLAT))  # fmt: skip
+    assert not [a for a in early.actions if a.listing_id == 70]
+    late = engine.plan(snap(rebuy_book(666_000), rebuy, wallet=RICH, robot=[aged(bid, 11)],
+                            trend=FLAT))  # fmt: skip
+    assert next(a for a in late.actions if a.listing_id == 70).reason == "perdeu o topo da compra"
+
+
+def test_an_ask_steps_up_only_past_three_percent_after_an_hour() -> None:
+    lots = [Lot(1, 10, LotState.SELLING, 681_015, None, 501, "teste", None, 0.0, 0.0)]
+    book = [o(Side.ASK, 10, 819_000, "a"), o(Side.BID, 10, 700_000, "r")]
+    no_gold = Wallet(gold=30_000_000, diamonds=323)
+
+    def moves(order: RobotOrder) -> list[Action]:
+        proposed = engine.plan(snap(book, lots, wallet=no_gold, robot=[order], trend=FLAT))
+        return [a for a in proposed.actions if 501 in (a.listing_id, a.after)]
+
+    assert not moves(ask_order(501, 10, 800_000, lot_id=1))  # 2,4% abaixo do degrau: fica
+    far = ask_order(501, 10, 790_000, lot_id=1)  # 3,7% abaixo
+    assert not moves(aged(far, 30))
+    post = next(a for a in moves(aged(far, 61)) if a.kind is Kind.POST)
+    assert (post.unit, post.reason) == (818_999, "venda abaixo do necessário")
+
+
+def test_price_war_stops_chasing_after_three_moves_in_the_hour() -> None:
+    rebuy = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999)]
+    war = {(Side.BID, 10): engine.MAX_MOVES_HOUR}
+    s = replace(snap(rebuy_book(666_000), rebuy, wallet=RICH, robot=[bid_order(70, 10, 655_001,
+                                                                              lot_id=6)],
+                     trend=FLAT), moves_last_hour=war)  # fmt: skip
+    proposed = engine.plan(s)
+    assert not [a for a in proposed.actions if a.listing_id == 70]
+    assert any(n.startswith("guerra de +1: compra de 10💎") for n in proposed.notes)
+    # Renovar a que vai vencer continua valendo.
+    expiring = replace(bid_order(70, 10, 666_001, lot_id=6), expires_ms=int((NOW + 600) * 1000))
+    renew = engine.plan(replace(s, robot_orders=(expiring,)))
+    assert next(a for a in renew.actions if a.listing_id == 70).reason == "vence em menos de 30 min"
+    # Descer a compra que ficou cara também (a isca saiu).
+    lots = [lot(15, 10, 750_267, LotState.BUYING, sale=750_268)]
+    book = [o(Side.ASK, 10, 745_000, "a"), o(Side.BID, 10, 681_010, "r")]
+    high = replace(snap(book, lots, wallet=RICH, robot=[bid_order(9, 10, 744_901, lot_id=15)],
+                        trend=FLAT), moves_last_hour=war)  # fmt: skip
+    step_back = engine.plan(high)
+    assert next(a for a in step_back.actions if a.listing_id == 9).reason == (
+        "compra acima do necessário"
+    )
+
+
+def test_guard_caps_actions_and_cancels_per_hour() -> None:
+    robot = [bid_order(61, 10, 655_001, lot_id=41)]
+    lots = [lot(41, 10, 659_999, LotState.BUYING, sale=799_999)]
+    pair = [Action(Kind.CANCEL, Side.BID, 10, 655_001, "t", lot_id=41, listing_id=61),
+            Action(Kind.POST, Side.BID, 10, 666_001, "t", lot_id=41, after=61)]  # fmt: skip
+    s = snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT)
+    allowed, refused = guard.check(Plan(tuple(pair), (), {}), s)
+    assert len(allowed) == 2 and not refused
+    allowed, refused = guard.check(Plan(tuple(pair), (), {}), replace(s, cancels_last_hour=12))
+    assert allowed == []
+    assert {(r.code, r.detail) for r in refused} == {("G7", "limite de 12 cancelamentos por hora")}
+    fresh = [Action(Kind.POST, Side.BID, 10, 666_010 + i, "novo") for i in range(3)]
+    allowed, refused = guard.check(Plan(tuple(fresh), (), {}), replace(s, actions_last_hour=38))
+    assert len(allowed) == 2
+    assert [(r.code, r.detail) for r in refused] == [("G7", "limite de 40 ações por hora")]

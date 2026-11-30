@@ -21,7 +21,11 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
   vendas novas sobem em escada a partir do topo (29/11: o robô ficou 76% em ouro com o cristal
   subindo, e a varredura levou as nossas vendas, as mais baratas do book);
 - pivô: na venda segura (perda só com queda forte e lote > 72 h); na recompra entra com até 3% de
-  perda depois de 12 h de alta.
+  perda depois de 12 h de alta;
+- sem vai e vem (30/11): a escada para na 7ª linha da página 1 e venda nova sem degrau livre não
+  entra; ordem recém-postada não se mexe (venda 30 min, compra 10 min); venda só sobe com o degrau
+  3% acima e 1 h de book; o mesmo lado e tamanho reposicionado 3 vezes na hora para de correr
+  atrás do topo (na madrugada de 29-30/11 foram 61 cancelamentos de venda para 10 vendas).
 
 A trava (`guard.py`) confere tudo de novo antes de qualquer clique.
 """
@@ -71,6 +75,25 @@ STEP_BACK_SHARE = 0.01
 # um lance de 744.900, com venda a 745.000, levou as nossas compras de 681k a 744.901; ele sumiu às
 # 19:14 e às 19:19 venderam 45💎 nelas. O robô também nunca chega a 1% do outro lado.
 BAIT_SPREAD = 0.01
+# Sem vai e vem (30/11). Na madrugada de 29-30/11 o robô cancelou 61 vendas para vender 10: a
+# escada parava na 10ª linha da página 1, os degraus de cima caíam todos no mesmo preço colado
+# nela, e qualquer venda nova de um rival abaixo empurrava as nossas para a linha 11 ("saiu da
+# página 1": cancela e reposta 3 por olhada; a 10ª linha saindo, "venda abaixo do necessário" subia
+# todas de novo). Agora:
+# - o último degrau fica na 7ª linha (3 de folga) e venda nova sem degrau livre até ela não entra
+#   (o cristal espera em vez de empilhar no mesmo preço);
+LADDER_ROW = 7
+# - ordem recém-postada não se mexe: venda com menos de 30 min, compra com menos de 10 min (vencer
+#   em 30 min continua valendo sempre);
+ASK_MIN_AGE_S = 30 * 60.0
+BID_MIN_AGE_S = 10 * 60.0
+# - venda só sobe para o seu degrau se ele estiver mais de 3% acima e ela tiver 1 h de book;
+STEP_UP_SHARE = 0.03
+STEP_UP_MIN_AGE_S = 60 * 60.0
+# - guerra de +1: o mesmo lado e tamanho reposicionado 3 vezes na última hora não corre mais atrás
+#   do topo nem da página 1 (só renova antes de vencer e desce a compra que ficou cara) até a hora
+#   esfriar. É o que a trade 1 fazia na mão com os lotes pequenos que passavam a gente de 1 em 1.
+MAX_MOVES_HOUR = 3
 
 # Pivô (seção 4b, decidido pelo histórico de 21-29/11).
 PIVOT_SELL_LOSS = 0.05
@@ -103,10 +126,16 @@ class RobotOrder:
     gold: int
     lot_id: int | None
     expires_ms: int
+    # Hora de criação que o jogo devolveu no `MarketCreated` (0 = desconhecida: conta como antiga).
+    created_ms: int = 0
 
     @property
     def unit(self) -> int:
         return self.gold // self.diamonds
+
+    def age(self, now: float) -> float:
+        """Segundos no book; sem a hora de criação, conta como antiga (pode se mexer)."""
+        return now - self.created_ms / 1000 if self.created_ms else math.inf
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +162,11 @@ class Snapshot:
     pivots_today: Mapping[str, int] = field(default_factory=dict)
     # Jogadores que o robô nunca ultrapassa no book (minúsculas): MARKET_FRIENDS.
     friends: frozenset[str] = frozenset()
+    # O que o robô fez na última hora (o runner conta): reposições por (lado, tamanho) para a
+    # guerra de +1, e ações e cancelamentos para o teto por hora da trava (G7).
+    moves_last_hour: Mapping[tuple[Side, int], int] = field(default_factory=dict)
+    actions_last_hour: int = 0
+    cancels_last_hour: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +447,7 @@ def plan(snap: Snapshot) -> Plan:
     #    ela passava saiu (29/11: compras 64k acima do 2º lugar). As maiores primeiro.
     repositions = 0
     moved: set[int] = set()
+    warring: set[tuple[Side, int]] = set()
     ladder_cap = _ladder_cap(market)
     robot_asks = sorted((o for o in snap.robot_orders if o.side is Side.ASK), key=lambda o: o.unit)
     rank_of = {o.listing_id: i for i, o in enumerate(robot_asks)}
@@ -427,15 +462,31 @@ def plan(snap: Snapshot) -> Plan:
             # Cada venda tem o seu degrau da escada (a mais barata, o topo) e é para ele que
             # reposiciona; senão a que saiu da página voltava ao topo e desmontava a escada.
             target = _ladder(target, rank_of.get(order.listing_id, 0), ladder_cap)
-        cheap = order.side is Side.ASK and target - order.unit > slack
+        age = order.age(snap.now)
+        # Ordem recém-postada não se mexe (30/11): venda 30 min, compra 10 min.
+        settled = age >= (ASK_MIN_AGE_S if order.side is Side.ASK else BID_MIN_AGE_S)
+        cheap = (
+            order.side is Side.ASK
+            and target - order.unit > math.ceil(order.unit * STEP_UP_SHARE)
+            and age >= STEP_UP_MIN_AGE_S
+        )
         own = (order.side, order.diamonds, order.unit)
         target = prices.free(order.side, order.diamonds, target,
                              _limit(snap, order.side, lot, target), own)  # fmt: skip
         expiring = order.expires_ms and order.expires_ms / 1000 - snap.now < RENEW_BEFORE_S
-        off_page = not on_page_one(market, order.side, order.unit)
-        outbid = order.side is Side.BID and target > order.unit
-        overpaid = order.side is Side.BID and order.unit - target > slack
-        if not (expiring or outbid or overpaid or cheap) and (not off_page or target == order.unit):
+        off_page = (
+            settled and target != order.unit and not on_page_one(market, order.side, order.unit)
+        )
+        outbid = order.side is Side.BID and settled and target > order.unit
+        overpaid = order.side is Side.BID and settled and order.unit - target > slack
+        if not (expiring or outbid or overpaid or cheap or off_page):
+            continue
+        if not (expiring or overpaid) and (
+            snap.moves_last_hour.get((order.side, order.diamonds), 0) >= MAX_MOVES_HOUR
+        ):
+            # Guerra de +1: já correu atrás 3 vezes na hora; espera a hora esfriar. Descer a compra
+            # que ficou cara (a isca saiu) e renovar a que vai vencer continuam valendo.
+            warring.add((order.side, order.diamonds))
             continue
         if repositions >= MAX_REPOSITIONS:
             notes.append("reposições além de 3 ficam para a próxima olhada")
@@ -456,6 +507,9 @@ def plan(snap: Snapshot) -> Plan:
         prices.take(order.side, order.diamonds, target)
         repositions += 1
         moved.add(order.listing_id)
+    for side, size in sorted(warring):
+        notes.append(f"guerra de +1: {side.value} de {size}💎 já foi reposicionada "
+                     f"{MAX_MOVES_HOUR} vezes na hora; fica onde está")  # fmt: skip
 
     # 2. Venda: lotes em estoque, do mais barato para o mais caro; na alta segura metade do giro e
     #    as vendas novas sobem em escada.
@@ -467,8 +521,13 @@ def plan(snap: Snapshot) -> Plan:
     working, committed = _exposure(snap.lots)
     hold = snap.trend.per_day is None or snap.trend.per_day > HOLD_TREND_PER_DAY
     hold_cap = HOLD_SHARE * working if hold else None
-    held = False
+    held = crowded = False
     ask_rank = per_side[Side.ASK]
+    # Só uma venda do robô fica achatada no teto da escada: com o teto ocupado, venda nova sem
+    # degrau próprio espera (antes os degraus de cima iam todos para o mesmo preço colado nele).
+    capped = ladder_cap is not None and any(
+        o.side is Side.ASK and o.unit >= ladder_cap * (1 - LADDER_STEP) for o in snap.robot_orders
+    )
     for size in SIZE_PRIORITY:
         if per_side[Side.ASK] >= MAX_PER_SIDE:
             break
@@ -482,6 +541,13 @@ def plan(snap: Snapshot) -> Plan:
         if target is None:
             continue
         if not pivot:
+            if not _rung_fits(target, ask_rank, ladder_cap):
+                if capped:
+                    # Sem degrau livre até a 7ª linha e o teto já ocupado: não empilha no mesmo
+                    # preço colado na borda (era o que ia para a linha 11 com qualquer venda nova).
+                    crowded = True
+                    continue
+                capped = True
             target = _ladder(target, ask_rank, ladder_cap)
         target = prices.free(Side.ASK, size, target, _limit(snap, Side.ASK, lot, target))
         prices.take(Side.ASK, size, target)
@@ -497,6 +563,9 @@ def plan(snap: Snapshot) -> Plan:
     if held:
         notes.append(f"segurando cristal na alta: {committed}💎 de {working} vendidos ou à venda "
                      f"(teto {HOLD_SHARE:.0%})")  # fmt: skip
+    if crowded:
+        notes.append(f"escada cheia: venda nova só com degrau livre até a {LADDER_ROW}ª linha "
+                     "(uma só fica no teto)")  # fmt: skip
 
     # 3. Recompra dos lotes vendidos (teto = venda - 1), os maiores primeiro, e depois ouro novo.
     buying = sorted(
@@ -584,16 +653,22 @@ def _exposure(lots: Sequence[Lot]) -> tuple[int, int]:
 
 
 def _ladder_cap(market: Sequence[ExchangeOrder]) -> int | None:
-    """O mais alto que um degrau da escada vai: a última linha da página 1 (para não reposicionar
-    na olhada seguinte) e a faixa da trava em volta do meio do book."""
+    """O mais alto que um degrau da escada vai: a 7ª linha da página 1 (`LADDER_ROW`, 3 linhas de
+    folga para uma venda nova de rival não empurrar a nossa para fora dela) e a faixa da trava em
+    volta do meio do book."""
     caps: list[int] = []
     page = rows(market, Side.ASK)
-    if len(page) >= PAGE_ROWS:
-        caps.append(math.ceil(page[PAGE_ROWS - 1].price) - 1)
+    if len(page) >= LADDER_ROW:
+        caps.append(math.ceil(page[LADDER_ROW - 1].price) - 1)
     reference = mid(market)
     if reference is not None:
         caps.append(math.floor(reference * (1 + LADDER_BAND)))
     return min(caps) if caps else None
+
+
+def _rung_fits(target: int, rank: int, cap: int | None) -> bool:
+    """O degrau de posição `rank` cabe abaixo do teto da escada sem ser achatado nele?"""
+    return rank <= 0 or cap is None or math.ceil(target * (1 + LADDER_STEP * rank)) <= cap
 
 
 def _ladder(target: int, rank: int, cap: int | None) -> int:

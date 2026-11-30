@@ -12,9 +12,10 @@ A tela remota aberta não pausa: o dono assiste por ela (pedido de 29/11).
 
 Cadência (regra 15, como o dono explicou em 29/11): cada olhada fecha as janelas do jogo que o robô
 não usa, abre o correio (reivindica tudo) e lê o book. Gatilho de movimento = carta no correio
-(vendeu, comprou, venceu, voltou) ou ação no book (reposicionar, repor, recomprar): olha de novo em
-2 min. Nada disso = mercado parado: o intervalo dobra (2 -> 4 -> 8 -> 15 min). O topo do book
-mexer sem pedir ação não conta como movimento.
+(vendeu, comprou, venceu, voltou) ou ordem nova no book (repor, recomprar, vender lote): olha de
+novo em 2 min. Nada disso = mercado parado: o intervalo dobra (2 -> 4 -> 8 -> 15 min). O topo do
+book mexer sem pedir ação não conta como movimento, e reposicionar também não (30/11: cada
+reposição chamava outra olhada em 2 min e as vendas iam e voltavam a noite inteira).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import enum
 import logging
 import statistics
 import time
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +53,7 @@ SCHEMA_GRACE_S = 60.0
 SELL_WINDOW_S = 7 * 86_400.0
 TREND_WINDOW_S = 3 * 86_400.0
 DAY_S = 86_400.0
+HOUR_S = 3_600.0
 GROWTH = 2.0
 # Post sem confirmação (estouro de tempo ou o jogo calado): o próximo ciclo procura a ordem em
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
@@ -81,6 +84,17 @@ class Attempt:
     lot_id: int | None
     pivot: bool
     at: float
+
+
+@dataclass(frozen=True, slots=True)
+class Done:
+    """Uma ação que chegou ao jogo (feita ou incerta), para o teto por hora e a guerra de +1."""
+
+    at: float
+    kind: engine.Kind
+    side: Side
+    diamonds: int
+    reposition: bool  # postagem que repõe uma ordem cancelada na mesma olhada
 
 
 @dataclass
@@ -142,6 +156,9 @@ class MarketRunner:
         self._last_signature = ""
         self._last_event = ""
         self._activity = False
+        # Venda/compra que chegou pelo push entre uma olhada e outra (o `tick` consome os eventos
+        # antes do ciclo, que zerava o `_activity`): a olhada seguinte conta como movimento.
+        self._filled_between = False
         self._last_top: tuple[int | None, int | None] = (None, None)
         self._created: list[model.Listing] = []
         self._canceled: set[int] = set()
@@ -151,6 +168,9 @@ class MarketRunner:
         self._last_popups = ""
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
+        # Ações que chegaram ao jogo (feitas ou incertas) na última hora: teto por hora da trava e
+        # guerra de +1 do motor.
+        self._done: deque[Done] = deque()
 
     @property
     def live(self) -> bool:
@@ -220,7 +240,7 @@ class MarketRunner:
         return await call()
 
     async def _cycle(self, now: float) -> None:
-        self._activity = False
+        self._activity, self._filled_between = self._filled_between, False
         s = self.state
         low, high = self._settings.market_min_interval_s, self._settings.market_max_interval_s
         if not await self._prepare():
@@ -236,7 +256,9 @@ class MarketRunner:
         await self._decide(self._clock())
         if self.live and self._probe_path is not None and not self._probe_path.exists():
             await self._probe_forms(self._probe_path)
-        # Regra 15: carta no correio ou ação no book = movimento, volta a 2 min; senão dobra.
+        # Regra 15: carta no correio ou ordem nova no book = movimento, volta a 2 min; senão dobra.
+        # A venda que chegou durante este ciclo já contou aqui: não conta de novo no próximo.
+        self._filled_between = False
         if self._activity:
             s.interval_s = low
         else:
@@ -458,6 +480,12 @@ class MarketRunner:
 
     # --- decisão e execução ----------------------------------------------------------------------
 
+    def _last_hour(self, now: float) -> list[Done]:
+        """O que o robô fez na última hora (o mais velho sai da fila)."""
+        while self._done and now - self._done[0].at >= HOUR_S:
+            self._done.popleft()
+        return list(self._done)
+
     async def _decide(self, now: float) -> None:
         view = self.feed.view
         wallet = view.wallet
@@ -485,6 +513,7 @@ class MarketRunner:
         sells = await asyncio.to_thread(self.ledger.sell_units, now - SELL_WINDOW_S)
         pivots = await asyncio.to_thread(self.ledger.pivots_since, now - DAY_S)
         config = view.config
+        hour = self._last_hour(now)
         snap = engine.Snapshot(
             now=now,
             wallet=wallet,
@@ -498,6 +527,11 @@ class MarketRunner:
             trend=engine.trend(points, now),
             pivots_today=pivots,
             friends=self._settings.market_friend_set,
+            moves_last_hour=Counter(
+                (d.side, d.diamonds) for d in hour if d.kind is engine.Kind.POST and d.reposition
+            ),
+            actions_last_hour=len(hour),
+            cancels_last_hour=sum(1 for d in hour if d.kind is engine.Kind.CANCEL),
         )
         proposed = engine.plan(snap)
         allowed, refused = guard.check(proposed, snap)
@@ -538,7 +572,10 @@ class MarketRunner:
         if not allowed:
             await self._set("ativo", "ordens no lugar")
             return
-        self._activity = True
+        # Regra 15 (30/11): ordem nova (repor, recomprar, vender lote) volta a olhada para 2 min;
+        # reposicionar (cancelar + repostar) não, senão cada reposição chamava a próxima.
+        if any(a.kind is engine.Kind.POST and a.after is None for a in allowed):
+            self._activity = True
         await self._execute(allowed, {o.listing_id: o for o in orders})
 
     async def _execute(self, actions: list[engine.Action], orders: dict[int, Order]) -> None:
@@ -555,6 +592,9 @@ class MarketRunner:
                     continue  # o cancelamento de que dependia não aconteceu: fica como estava
                 result = await (self._cancel(action, orders) if action.kind is engine.Kind.CANCEL
                                 else self._post(action))  # fmt: skip
+                if result is not SKIP:  # chegou ao jogo (feita ou incerta): conta na hora
+                    self._done.append(Done(self._clock(), action.kind, action.side,
+                                           action.diamonds, action.after is not None))  # fmt: skip
                 if result is STOP:
                     break  # resultado incerto: o próximo ciclo lê e reconcilia antes de agir
                 if result is SKIP:
@@ -677,7 +717,7 @@ class MarketRunner:
             )  # fmt: skip
         side = await asyncio.to_thread(self.ledger.record_sold, listing_id, at)
         # Venda: o mercado está vivo, volta a olhar logo (regra 15).
-        self._activity = True
+        self._activity = self._filled_between = True
         self.state.interval_s = self._settings.market_min_interval_s
         self.state.next_read_at = min(
             self.state.next_read_at, at + self._settings.market_min_interval_s
@@ -777,6 +817,7 @@ def _robot(order: Order) -> engine.RobotOrder:
         gold=order.gold,
         lot_id=order.lot_id,
         expires_ms=order.expires_ms,
+        created_ms=order.created_ms,
     )
 
 

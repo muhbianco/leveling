@@ -5,7 +5,8 @@ clique. Função pura; nenhuma regra daqui é desligável por quem propõe.
 - G2 recompra ≤ teto (pivô de compra: ≤ 3% acima da venda, 2 por dia);
 - G3 o saldo livre nunca fica abaixo da base (100💎 + 30M de ouro), garantias incluídas;
 - G5 cancelar só ordem que o robô criou;
-- G7 até 6 ações por ciclo;
+- G7 até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11: na madrugada de
+  29-30/11 foram 72 cancelamentos para 24 fills);
 - G8 tamanhos 5/10/15/50, até 6 ordens por lado, dentro do limite de anúncios;
 - G9 preço dentro de ±15% do meio do book e sem cruzar o outro lado.
 (G4/G6 são das chaves e da vitrine, fora do câmbio; G10 é do runner: estado desconhecido não age.)
@@ -35,6 +36,10 @@ from app.market.ledger import Lot, LotState
 from app.market.model import Side
 
 MAX_ACTIONS = 6
+# Teto por hora (plano, G7; o de cancelamentos veio da madrugada de 29-30/11). O runner conta o que
+# foi feito na última hora (`Snapshot.actions_last_hour`/`cancels_last_hour`).
+MAX_ACTIONS_HOUR = 40
+MAX_CANCELS_HOUR = 12
 PRICE_BAND = 0.15
 
 
@@ -75,8 +80,15 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
     reference = mid(market)
     best_ask = best(market, Side.ASK, accessible=False)
     best_bid = best(market, Side.BID, accessible=False)
+    hour_left = max(0, MAX_ACTIONS_HOUR - snap.actions_last_hour)
+    over = (
+        f"mais de {MAX_ACTIONS} ações no ciclo"
+        if hour_left >= MAX_ACTIONS
+        else f"limite de {MAX_ACTIONS_HOUR} ações por hora"
+    )
+    cancels_left = max(0, MAX_CANCELS_HOUR - snap.cancels_last_hour)
     room = _Room(
-        actions=MAX_ACTIONS,
+        actions=min(MAX_ACTIONS, hour_left),
         diamonds=snap.wallet.diamonds - snap.base.diamonds,
         gold=snap.wallet.gold - snap.base.gold,
         per_side=Counter(o.side for o in snap.robot_orders),
@@ -95,7 +107,7 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
         if code is not None:
             return code, detail
         if r.actions <= 0:
-            return "G7", f"mais de {MAX_ACTIONS} ações no ciclo"
+            return "G7", over
         if r.per_side[action.side] >= MAX_PER_SIDE:
             return "G8", f"já há {MAX_PER_SIDE} ordens do lado de {action.side.value}"
         if r.listings <= 0:
@@ -145,10 +157,15 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
             if repost is not None:
                 refused.append(Refusal(repost, "G5", "repostagem de ordem que o robô não criou"))
             continue
-        if room.actions < (2 if repost is not None else 1):
-            refused.append(Refusal(action, "G7", f"mais de {MAX_ACTIONS} ações no ciclo"))
+        problem = (
+            f"limite de {MAX_CANCELS_HOUR} cancelamentos por hora" if cancels_left <= 0
+            else over if room.actions < (2 if repost is not None else 1)
+            else None
+        )  # fmt: skip
+        if problem is not None:
+            refused.append(Refusal(action, "G7", problem))
             if repost is not None:
-                refused.append(Refusal(repost, "G7", f"mais de {MAX_ACTIONS} ações no ciclo"))
+                refused.append(Refusal(repost, "G7", problem))
             continue
         draft = room.copy()
         draft.actions -= 1
@@ -169,6 +186,7 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
             take(repost, draft)
             following.append(repost)
         room = draft
+        cancels_left -= 1
         canceled.add(order.listing_id)
         cancels.append(action)
     for orphan in reposts.values():

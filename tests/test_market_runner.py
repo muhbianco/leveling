@@ -242,8 +242,9 @@ async def test_post_past_the_deadline_is_adopted_from_my_sales(world: World) -> 
     status = world.runner.status()
     assert status["uncertain"] == [] and status["untracked"] == []
     sells = [o for o in world.ledger.open_orders() if o.side == "venda"]
-    # A adotada ocupa a vaga dela: o ciclo seguinte completa as 6 vendas, sem passar.
-    assert len(sells) == 6 and len({o.listing_id for o in sells}) == 6
+    # A adotada ocupa a vaga dela: o ciclo seguinte completa a escada, sem passar. São 5: a 6ª não
+    # tem degrau próprio abaixo do teto e o teto já tem uma (30/11: não empilha no mesmo preço).
+    assert len(sells) == 5 and len({o.listing_id for o in sells}) == 5
 
 
 async def test_repeated_errors_keep_showing_up(world: World) -> None:
@@ -543,3 +544,14 @@ async def test_twin_cancel_books_the_order_the_game_closed(world: World) -> None
     assert b not in orders(world) and a in orders(world)
     assert not [c for c in world.browser.calls if c.startswith("post:")]  # replaneja na próxima
     assert any("cancelei a ordem 502, igual à 501" in m for m in events(world))
+
+
+async def test_actions_count_for_the_hourly_caps_and_leave_after_an_hour(world: World) -> None:
+    # 30/11: a trava limita ações e cancelamentos por hora e o motor para a guerra de +1 pelo que
+    # o robô fez na última hora; o runner é quem conta.
+    await world.runner.tick()
+    posted = len([c for c in world.browser.calls if c.startswith("post:")])
+    hour = world.runner._last_hour(world.clock.now)
+    assert posted and len(hour) == posted
+    assert all(d.kind is Kind.POST and not d.reposition for d in hour)
+    assert world.runner._last_hour(world.clock.now + 3_600) == []
