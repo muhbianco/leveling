@@ -23,6 +23,8 @@ ACTIVE = "MARKET_STATUS_ACTIVE"
 ORDER_OPEN = "MARKET_ORDER_STATUS_OPEN"
 
 STONE = "pedra-encantamento"
+STONE_NAME = "Pedra de Encantamento"
+ITEM = "MARKET_KIND_ITEM"
 # As 4 chaves que dão Pedra de Encantamento (tela de masmorras, 29/11). O id do Colosso ainda não
 # apareceu em anúncio: casa pelo nome até aparecer.
 STONE_KEYS: Mapping[str, str] = {
@@ -130,6 +132,9 @@ class Listing:
     expires_ms: int
     closed_ms: int
     deposit: int
+    seller: str = ""
+    offer_only: bool = False
+    mine: bool = False
 
     @property
     def active(self) -> bool:
@@ -151,6 +156,9 @@ def listing(raw: Mapping[str, Any]) -> Listing:
         expires_ms=as_int(raw.get("expires_at_ms")),
         closed_ms=as_int(raw.get("closed_at_ms")),
         deposit=as_int(raw.get("deposit")),
+        seller=as_str(raw.get("seller_name")),
+        offer_only=bool(raw.get("offer_only")),
+        mine=bool(raw.get("mine")),
     )
 
 

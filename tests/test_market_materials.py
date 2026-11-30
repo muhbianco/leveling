@@ -1,0 +1,177 @@
+"""Materiais (30/11): Pedra à venda no preço do momento e chaves até 200 com o ouro que sobra."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from app.market import materials
+from app.market.materials import Action, Kind, Mine, Offer, Plan, Snapshot
+
+NOW = 1_800_000_000.0
+OGRO, MATRIARCA, MINOTAURO, COLOSSO = (
+    "chave-ogro-tirano",
+    "chave-matriarca-tumular",
+    "chave-minotauro-do-labirinto",
+    "chave-colosso-glacial",
+)
+NAMES = {
+    OGRO: "Chave do Ogro Tirano",
+    MATRIARCA: "Chave da Matriarca Tumular",
+    MINOTAURO: "Chave do Minotauro do Labirinto",
+    COLOSSO: "Chave do Colosso Glacial",
+}
+
+
+def snap(**kw: object) -> Snapshot:
+    base = Snapshot(
+        now=NOW,
+        gold_budget=50_000_000,
+        stones=0,
+        keys=dict.fromkeys(NAMES, 0),
+        key_names=NAMES,
+        offers=(Offer(255_000, 212, "leozinho"), Offer(270_000, 30, "x")),
+        key_bids={OGRO: 175_000, MINOTAURO: 225_000},
+        listing_headroom=10,
+        order_headroom=20,
+    )
+    return replace(base, **kw)  # type: ignore[arg-type]
+
+
+def mine(ref: int, def_id: str, unit: int, quantity: int, hours_ago: float) -> Mine:
+    return Mine(ref, def_id, NAMES.get(def_id, "Pedra de Encantamento"), unit, quantity,
+                int((NOW - hours_ago * 3600) * 1000))  # fmt: skip
+
+
+def kinds(plan: Plan) -> list[tuple[str, str, int, int]]:
+    return [(a.kind.value, a.def_id, a.quantity, a.unit) for a in plan.actions]
+
+
+def test_stone_price_is_one_below_the_cheapest_other_listing_with_a_floor() -> None:
+    assert materials.stone_price((Offer(255_000, 212, "a"), Offer(250_000, 1, "b"))) == 249_999
+    assert materials.stone_price((Offer(120_000, 5, "troll"),)) == materials.STONE_FLOOR
+    assert materials.stone_price(()) is None
+    assert materials.stone_price(None) is None
+
+
+def test_key_ceiling_and_fishing_price() -> None:
+    assert materials.key_ceiling(254_999) == 208_589  # 0,9 / 1,1 da Pedra
+    assert materials.key_unit(175_000, 208_589) == 175_001
+    assert materials.key_unit(225_000, 208_589) == 208_589  # rival acima do teto: fica no teto
+    assert materials.key_unit(None, 208_589) == 146_012  # sem rival: pesca a 70%
+
+
+def test_stones_in_the_bag_go_to_the_vitrine() -> None:
+    plan = materials.plan(snap(stones=25, keys=None))
+    assert kinds(plan)[0] == ("anunciar", "pedra-encantamento", 25, 254_999)
+    assert "sem a mochila: não sei quantas chaves há" in plan.notes
+    no_room = materials.plan(snap(stones=25, keys=None, listing_headroom=0))
+    assert not [a for a in no_room.actions if a.kind is Kind.SELL]
+    no_price = materials.plan(snap(stones=25, offers=None))
+    assert no_price.actions == ()
+    assert "25 pedras na bolsa esperam a cotação da vitrine" in no_price.notes
+
+
+def test_keys_split_the_deficit_cheapest_first_within_the_spare_gold() -> None:
+    plan = materials.plan(snap(keys={OGRO: 20, MATRIARCA: 0, MINOTAURO: 0, COLOSSO: 0}))
+    asked = [(a.def_id, a.quantity, a.unit) for a in plan.actions if a.kind is Kind.REQUEST]
+    # Faltam 180: 45 para cada; da mais barata (pesca a 146.012, sem rival) para a mais cara.
+    assert asked == [
+        (COLOSSO, 45, 146_012),
+        (MATRIARCA, 45, 146_012),
+        (OGRO, 45, 175_001),
+        (MINOTAURO, 45, 208_589),
+    ]
+    tight = materials.plan(snap(gold_budget=10_000_000))
+    sizes = [(a.def_id, a.quantity) for a in tight.actions if a.kind is Kind.REQUEST]
+    assert sizes == [(COLOSSO, 50), (MATRIARCA, 18)]  # 7,3M + 2,6M: acabou o ouro de sobra
+    assert "chaves: sem ouro sobrando para mais pedidos" in tight.notes
+    broke = materials.plan(snap(gold_budget=0))
+    assert not broke.actions
+
+
+def test_open_requests_count_toward_the_200_and_only_confirmed_keys_are_bought() -> None:
+    open_requests = (mine(1, OGRO, 175_001, 150, 0.5), mine(2, MATRIARCA, 146_012, 50, 0.5))
+    covered = materials.plan(snap(requests=open_requests))
+    assert not [a for a in covered.actions if a.kind is Kind.REQUEST]
+    unconfirmed = materials.plan(snap(key_names={OGRO: NAMES[OGRO]}))
+    assert {a.def_id for a in unconfirmed.actions} == {OGRO}
+
+
+def test_requests_follow_the_stone_price_and_the_rivals() -> None:
+    # A Pedra caiu: o teto desceu para 163.599 e o pedido de 175.001 sai.
+    cheap = (Offer(200_000, 50, "y"),)
+    over = materials.plan(snap(offers=cheap, requests=(mine(7, OGRO, 175_001, 100, 3),)))
+    cancel = next(a for a in over.actions if a.kind is Kind.UNREQUEST)
+    assert (cancel.ref, cancel.reason) == (7, "acima do teto (163.599)")
+    # Um rival passou o nosso pedido: sobe para 1 acima dele, com 1 h de pedido no book.
+    passed = snap(key_bids={OGRO: 180_000}, requests=(mine(8, OGRO, 175_001, 100, 2),))
+    moved = materials.plan(passed)
+    assert [(a.kind, a.unit, a.after) for a in moved.actions[:2]] == [
+        (Kind.UNREQUEST, 175_001, None),
+        (Kind.REQUEST, 180_001, 8),
+    ]
+    fresh = materials.plan(replace(passed, requests=(mine(8, OGRO, 175_001, 100, 0.5),)))
+    assert not [a for a in fresh.actions if a.ref == 8 or a.after == 8]
+
+
+def test_a_stale_robot_listing_leaves_the_vitrine() -> None:
+    stale = (mine(30, "pedra-encantamento", 290_000, 20, 7),)
+    plan = materials.plan(snap(listings=stale))
+    delist = next(a for a in plan.actions if a.kind is Kind.DELIST)
+    assert (delist.ref, delist.quantity) == (30, 20)
+    young = materials.plan(snap(listings=(mine(30, "pedra-encantamento", 290_000, 20, 2),)))
+    assert not [a for a in young.actions if a.kind is Kind.DELIST]
+    close = materials.plan(snap(listings=(mine(30, "pedra-encantamento", 260_000, 20, 7),)))
+    assert not [a for a in close.actions if a.kind is Kind.DELIST]  # menos de 5% acima
+
+
+def check(actions: list[Action], **kw: object) -> list[str]:
+    s = snap(**kw)
+    allowed, refused = materials.check(Plan(tuple(actions), (), None, None), s)
+    return ["ok" for _ in allowed] + [r.code for r in refused]
+
+
+def sell(quantity: int, unit: int) -> Action:
+    return Action(Kind.SELL, "pedra-encantamento", "Pedra de Encantamento", quantity, unit, "t")
+
+
+def ask(def_id: str, quantity: int, unit: int, after: int | None = None) -> Action:
+    return Action(Kind.REQUEST, def_id, NAMES.get(def_id, def_id), quantity, unit, "t",
+                  after=after)  # fmt: skip
+
+
+def test_guard_on_stones() -> None:
+    assert check([sell(25, 254_999)], stones=25) == ["ok"]
+    assert check([sell(25, 149_999)], stones=25) == ["G4"]  # abaixo do piso
+    assert check([sell(26, 254_999)], stones=25) == ["G4"]  # mais do que há na bolsa
+    assert check([sell(25, 254_999)], stones=25, listing_headroom=0) == ["G8"]
+    other = Action(Kind.SELL, "cinto-de-mago", "Cinto de Mago", 1, 1_000_000, "t")
+    assert check([other], stones=25) == ["G6"]
+
+
+def test_guard_on_keys() -> None:
+    assert check([ask(OGRO, 50, 175_001)]) == ["ok"]
+    assert check([ask(OGRO, 50, 208_590)]) == ["G4"]  # acima do teto pela Pedra
+    assert check([ask(OGRO, 201, 100_000)]) == ["G4"]  # passaria de 200
+    assert check([ask(OGRO, 50, 175_001)], gold_budget=1_000_000) == ["G3"]
+    assert check([ask("chave-rei-da-ruina", 50, 1_000)]) == ["G4"]  # não é chave de Pedra
+    assert check([ask(OGRO, 50, 175_001)], keys=None) == ["G4"]  # sem a mochila
+    assert check([ask(OGRO, 50, 175_001)], order_headroom=0) == ["G8"]
+    assert check([ask(OGRO, 50, 175_001)], offers=None) == ["G4"]  # sem cotação da Pedra
+    assert check([ask(OGRO, 50, 175_001, after=9)]) == ["G5"]  # repostagem sem o cancelamento
+
+
+def test_guard_cancels_only_what_the_robot_created_and_caps_the_look() -> None:
+    robot = (mine(5, OGRO, 175_001, 100, 3),)
+    cancel = Action(Kind.UNREQUEST, OGRO, NAMES[OGRO], 100, 175_001, "t", ref=5)
+    stranger = Action(Kind.UNREQUEST, OGRO, NAMES[OGRO], 100, 175_001, "t", ref=6)
+    assert check([cancel], requests=robot) == ["ok"]
+    assert check([stranger], requests=robot) == ["G5"]
+    # Cancelar e repostar mais alto devolve o ouro e a vaga do pedido antes de conferir: com 1M
+    # de sobra, os 17,5M devolvidos pagam a repostagem de 18M; sem sobra, não pagam.
+    pair = [cancel, ask(OGRO, 100, 180_001, after=5)]
+    assert check(pair, requests=robot, gold_budget=1_000_000, order_headroom=0) == ["ok", "ok"]
+    assert check(pair, requests=robot, gold_budget=0, order_headroom=0) == ["ok", "G3"]
+    many = [ask(OGRO, 5, 100_000), ask(MATRIARCA, 5, 100_000), ask(COLOSSO, 5, 100_000),
+            ask(MINOTAURO, 5, 100_000)]  # fmt: skip
+    assert check(many) == ["ok", "ok", "ok", "G7"]

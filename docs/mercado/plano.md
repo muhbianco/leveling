@@ -881,6 +881,39 @@ Cada fase só começa com a anterior aceita.
     sem grupo caçando, pelo atlas (só a caçada comum). As abas são esperadas até 6 s, e a saída
     aceita outro texto de confirmação (ou nenhuma), conferida pelo HUD.
 
+### F3/F4 — Materiais no ar (30/11)
+
+Pedido do dono (30/11): "a compra de chaves que dropam pedra (4 masmorras), comprar até 200 chaves
+quando tiver ouro sobrando; toggle pro script consumir todas as chaves da minha conta; no final, a
+toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço competitivo".
+
+- **Onde:** `app/market/materials.py` (plano e trava, funções puras), passo `_materials` do runner,
+  scripts de tela em `ui.py` (portados do `rt.js` da trade 1, que anunciou Pedra e pediu chave ao
+  vivo de 21 a 27/11) e a tabela `goods` do livro (anúncios e pedidos que o robô criou).
+- **Quando:** só ao vivo e só nas olhadas em que o câmbio não agiu (o ouro dele vem primeiro), a
+  cada 30 min, ou a cada 5 com pedra na bolsa.
+- **Leitura pelo protocolo:** a tela só dispara a busca; a vitrine vem em `MarketPage`, os pedidos
+  de todo mundo em `MarketOrderPage` e os do robô em `MarketMyOrders`.
+- **Pedra:** tudo o que está na bolsa, por 2 dias, a 1 abaixo do menor anúncio em ouro de outro
+  jogador (piso 150k). Anúncio do robô mais de 5% acima disso por 6 h sai e volta mais barato.
+- **Chaves:** alvo de 200 somadas (bolsa + o que falta chegar dos pedidos do robô). Teto 0,818 ×
+  Pedra; 1 acima do melhor pedido alheio; sem rival, 70% do teto. A falta se divide entre as
+  chaves, da mais barata para a mais cara. Ouro: acima da base e fora das recompras que esperam.
+  Pedido passado por rival sobe 1 vez por hora; pedido acima do teto novo (a Pedra caiu) sai.
+- **Id da chave:** o id da chave na bolsa só é usado depois de aparecer no protocolo junto com o
+  nome (pedido ou anúncio). Com o id errado a bolsa leria 0 e o robô compraria sem parar. O
+  Colosso e o Minotauro ainda não tinham sido vistos em 30/11.
+- **Trava (`materials.check`):** G4 chave até o teto, até 200 e dentro do ouro que sobra; Pedra
+  nunca abaixo do piso nem além do que há na bolsa; G5 cancela só o que está em `goods`; G6 só
+  anuncia Pedra; até 3 ações por olhada.
+- **Masmorras:** a chave do painel virou "gaste todas agora". Acabaram as chaves, o herói volta
+  pela "Ir para a caçada do grupo" e a rotina desliga a própria chave; ligada sem chave, desliga na
+  hora. O mínimo de 5 chaves para sair da caçada caiu (era para não sair a cada chave que cai com a
+  chave ligada para sempre).
+- **Bancada:** `tests/fixtures/market/materials.html` (todos os fluxos ok no Chrome em 30/11; no
+  `forms.html`, sem RESUMO, cada ação cancela antes do clique final).
+- **Fora:** comprar chave anunciada na vitrine (G6 do plano) e as escadas de 70/80/90% da seção 6.
+
 ### F3 — Correio e materiais
 
 - **Decisões do dono (29/11):**

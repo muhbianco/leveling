@@ -95,6 +95,19 @@ CREATE TABLE IF NOT EXISTS prices (
     best_ask INTEGER,
     best_bid INTEGER
 );
+CREATE TABLE IF NOT EXISTS goods (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('anuncio', 'pedido')),
+    game_id INTEGER NOT NULL,
+    def_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    unit_price INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    closed_at REAL,
+    UNIQUE (kind, game_id)
+);
 CREATE TABLE IF NOT EXISTS dungeon_runs (
     id INTEGER PRIMARY KEY,
     at REAL NOT NULL,
@@ -148,6 +161,25 @@ class Lot:
     flag_since: float | None
     opened_at: float
     updated_at: float
+
+
+GOOD_LISTING = "anuncio"  # anúncio de Pedra na vitrine (id do anúncio)
+GOOD_REQUEST = "pedido"  # pedido de compra de chave (id do pedido; outro espaço de ids)
+
+
+@dataclass(frozen=True, slots=True)
+class Good:
+    """Anúncio de vitrine ou pedido de compra que o robô criou (materiais, 30/11). Só o que está
+    aqui o robô pode cancelar (G5); o resto de "Minhas vendas" e "Meus pedidos" é do dono."""
+
+    kind: str
+    game_id: int
+    def_id: str
+    quantity: int
+    unit: int
+    status: OrderStatus
+    created_ms: int
+    expires_ms: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +489,44 @@ class Ledger:
                 c.execute("UPDATE lots SET listing_id = NULL, updated_at = ? WHERE id = ?",
                           (at, lot["id"]))  # fmt: skip
             return True
+
+    # --- materiais (anúncios de Pedra e pedidos de chave do robô) --------------------------------
+
+    def record_good(
+        self, kind: str, game_id: int, def_id: str, quantity: int, unit: int, created_ms: int,
+        expires_ms: int,
+    ) -> bool:  # fmt: skip
+        """Anúncio ou pedido criado e confirmado pelo jogo. False se já estava no livro."""
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO goods (kind, game_id, def_id, quantity, unit_price, status, "
+                "created_ms, expires_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (kind, game_id, def_id, quantity, unit, OrderStatus.OPEN.value, created_ms,
+                 expires_ms),
+            )  # fmt: skip
+            return cur.rowcount == 1
+
+    def close_good(self, kind: str, game_id: int, status: OrderStatus, at: float) -> bool:
+        """Vendido/atendido ou fechado (cancelado, vencido). False se não estava aberto."""
+        with self._tx() as c:
+            cur = c.execute(
+                "UPDATE goods SET status = ?, closed_at = ? WHERE kind = ? AND game_id = ? "
+                "AND status = ?",
+                (status.value, at, kind, game_id, OrderStatus.OPEN.value),
+            )
+            return cur.rowcount == 1
+
+    def open_goods(self, kind: str) -> list[Good]:
+        rows = self._query(
+            "SELECT * FROM goods WHERE kind = ? AND status = ? ORDER BY game_id",
+            (kind, OrderStatus.OPEN.value),
+        )
+        return [
+            Good(str(r["kind"]), int(r["game_id"]), str(r["def_id"]), int(r["quantity"]),
+                 int(r["unit_price"]), OrderStatus(r["status"]), int(r["created_ms"]),
+                 int(r["expires_ms"]))
+            for r in rows
+        ]  # fmt: skip
 
     def recent_activity(self, since: float) -> Activity:
         """O que o robô fez no câmbio desde `since` (teto por hora da trava e guerra de +1 do

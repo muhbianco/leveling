@@ -214,6 +214,8 @@ async def test_spends_every_key_leaving_as_soon_as_the_boss_dies(make: Any) -> N
     assert w.game.entered == ["Ogro Tirano", "Ogro Tirano", "Rei da Ruína"]
     assert w.game.calls.count("leave") == 3
     assert w.runner.state.state == "sem chaves" and not w.runner.active
+    # Dono, 30/11: a chave é "gaste todas agora"; acabaram, ela desliga sozinha.
+    assert not w.flags.flags.dungeons and "rotina desligada" in w.runner.state.reason
     assert w.runner.state.done == {"Ogro Tirano": 2, "Rei da Ruína": 1}
     assert w.runner.state.stones == 3
     runs = w.ledger.runs()
@@ -250,7 +252,9 @@ async def test_group_dungeon_chains_runs_and_ends_with_the_keys(make: Any) -> No
     await run_until_idle(w)
     assert w.game.entered == ["Colmeia Rubra"]  # o auto-masmorra encadeia sozinho
     assert "leave" not in w.game.calls
-    assert w.flags.flags.dungeons  # acabou a chave: não é alguém saindo
+    # Acabou a chave: não é alguém saindo; a rotina desliga por ter gastado tudo (30/11).
+    assert not w.flags.flags.dungeons
+    assert not any("alguém saiu" in m for m in events(w))
     outcomes = [r["outcome"] for r in reversed(w.ledger.runs())]
     assert outcomes == ["ok", "ok", "fim"]
 
@@ -316,12 +320,24 @@ async def test_a_hunt_is_not_a_dungeon_keys_are_spent_and_the_character_goes_bac
     assert any("voltei para a caçada Arauto · op-arauto" in m for m in said)
 
 
-async def test_few_keys_keep_the_character_hunting(make: Any) -> None:
+async def test_any_key_takes_the_hero_out_of_the_hunt_and_back(make: Any) -> None:
+    # 30/11: a chave do painel é "gaste todas as chaves agora" e desliga sozinha no fim, então o
+    # mínimo de 5 para sair da caçada caiu: 4 chaves também saem, são gastas e o herói volta.
     w = make({"Ogro Tirano": 2, "Rei da Ruína": 2}, hunting="op-arauto")
+    await run_until_idle(w)
+    assert "leave-hunt" in w.game.calls
+    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano", "Rei da Ruína", "Rei da Ruína"]
+    assert w.game.hunting == "op-arauto"
+    assert not w.flags.flags.dungeons and w.runner.pause_reason() is None
+
+
+async def test_no_keys_while_hunting_turns_off_and_keeps_hunting(make: Any) -> None:
+    w = make({"Ogro Tirano": 0}, hunting="op-arauto")
     await w.runner.tick()
     assert "leave-hunt" not in w.game.calls and w.game.entered == []
     assert w.game.hunting == "op-arauto"
-    assert w.runner.state.state == "caçando" and "4 chaves" in w.runner.state.reason
+    assert w.runner.state.state == "caçando" and "rotina desligada" in w.runner.state.reason
+    assert not w.flags.flags.dungeons
     assert w.runner.pause_reason() is None  # o mercado segue
 
 
@@ -391,6 +407,8 @@ async def test_keys_spent_from_town_end_in_the_party_hunt(make: Any) -> None:
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-grupo"
     assert w.runner.state.state == "caçando"
     assert any("voltei para a caçada do grupo" in m for m in events(w))
+    assert not w.flags.flags.dungeons  # gastou tudo e voltou: a chave do painel desliga
+    assert "Masmorras: rotina desligada (chaves gastas)" in events(w)
 
 
 async def test_no_party_means_staying_in_town_after_the_keys(make: Any) -> None:
@@ -408,3 +426,4 @@ async def test_turning_on_without_keys_does_not_move_the_character(make: Any) ->
     w = make({"Ogro Tirano": 0}, party_hunt="op-grupo")
     await run_until_idle(w)
     assert "group-hunt" not in w.game.calls and w.game.hunting is None
+    assert not w.flags.flags.dungeons  # ligou sem chave: desliga na hora

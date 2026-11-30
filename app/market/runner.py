@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import enum
+import functools
 import logging
 import statistics
 import time
@@ -34,10 +35,19 @@ from typing import Any, Protocol
 from playwright.async_api import Error as PlaywrightError
 
 from app.config import Settings
-from app.market import engine, guard, model
+from app.market import engine, guard, materials, model
 from app.market.feed import MarketFeed
-from app.market.ledger import Ledger, Order, OrderStatus
-from app.market.model import ListingCanceled, ListingCreated, Side, Sold
+from app.market.ledger import GOOD_LISTING, GOOD_REQUEST, Good, Ledger, LotState, Order, OrderStatus
+from app.market.model import (
+    BuyOrder,
+    BuyOrderCanceled,
+    BuyOrderCreated,
+    BuyOrderFilled,
+    ListingCanceled,
+    ListingCreated,
+    Side,
+    Sold,
+)
 from app.market.ui import TAB_EXCHANGE, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
 from app.routines.flags import FlagStore
@@ -53,6 +63,11 @@ SELL_WINDOW_S = 7 * 86_400.0
 TREND_WINDOW_S = 3 * 86_400.0
 DAY_S = 86_400.0
 HOUR_S = 3_600.0
+# Materiais (Pedra e chaves, 30/11): olha a cada 30 min, ou a cada 5 com pedra na bolsa; só nas
+# olhadas em que o câmbio não agiu (o ouro dele vem primeiro).
+MATERIALS_EVERY_S = 30 * 60.0
+MATERIALS_STONES_EVERY_S = 5 * 60.0
+ORDER_LIMIT = 20  # pedidos de compra abertos por conta (MarketConfig.order_limit, laboratório)
 GROWTH = 2.0
 # Post sem confirmação (estouro de tempo ou o jogo calado): o próximo ciclo procura a ordem em
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
@@ -98,6 +113,7 @@ class RunnerState:
     last_notes: list[str] = field(default_factory=list)
     last_done: list[str] = field(default_factory=list)
     untracked: list[dict[str, Any]] = field(default_factory=list)
+    materials_notes: list[str] = field(default_factory=list)
     last_mail_at: str | None = None
     mail_claims: int = 0
     best_ask: int | None = None
@@ -156,6 +172,13 @@ class MarketRunner:
         self._last_popups = ""
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
+        # Materiais: quando olhou por último, se o câmbio agiu nesta olhada, os pedidos criados e
+        # cancelados que o jogo confirmou e o id de cada chave visto no protocolo (nome -> def_id).
+        self._materials_at = 0.0
+        self._acted = False
+        self._orders_created: list[BuyOrder] = []
+        self._orders_canceled: set[int] = set()
+        self._key_ids: dict[str, str] = {}
 
     @property
     def live(self) -> bool:
@@ -239,6 +262,8 @@ class MarketRunner:
         await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
+        if self.live and not self._acted:
+            await self._materials(self._clock())
         if self.live and self._probe_path is not None and not self._probe_path.exists():
             await self._probe_forms(self._probe_path)
         # Regra 15: carta no correio ou ordem nova no book = movimento, volta a 2 min; senão dobra.
@@ -452,6 +477,15 @@ class MarketRunner:
                                   "diamonds": exchange.diamonds,
                                   "unit": exchange.gold // max(1, exchange.diamonds)})  # fmt: skip
         self.state.untracked = untracked
+        for good in await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING):
+            seen = mine.get(good.game_id)
+            if seen is None or seen.active:
+                continue
+            status = OrderStatus.SOLD if seen.status == "MARKET_STATUS_SOLD" else OrderStatus.CLOSED
+            await asyncio.to_thread(self.ledger.close_good, GOOD_LISTING, good.game_id, status, at)
+            if status is OrderStatus.CLOSED:
+                what = _status(seen.status)
+                await self._event(f"Mercado: anúncio de Pedra {good.game_id} {what}")
         for order in await asyncio.to_thread(self.ledger.open_orders):
             seen = mine.get(order.listing_id)
             if seen is None or seen.active:
@@ -466,6 +500,7 @@ class MarketRunner:
     # --- decisão e execução ----------------------------------------------------------------------
 
     async def _decide(self, now: float) -> None:
+        self._acted = False
         view = self.feed.view
         wallet = view.wallet
         if wallet is None:
@@ -554,6 +589,7 @@ class MarketRunner:
         # reposicionar (cancelar + repostar) não, senão cada reposição chamava a próxima.
         if any(a.kind is engine.Kind.POST and a.after is None for a in allowed):
             self._activity = True
+        self._acted = True
         await self._execute(allowed, {o.listing_id: o for o in orders})
 
     async def _execute(self, actions: list[engine.Action], orders: dict[int, Order]) -> None:
@@ -683,8 +719,31 @@ class MarketRunner:
                 self._created.append(event.order)
             elif isinstance(event, ListingCanceled):
                 self._canceled.add(event.listing_id)
+            elif isinstance(event, BuyOrderCreated):
+                self._orders_created.append(event.order)
+            elif isinstance(event, BuyOrderCanceled):
+                self._orders_canceled.add(event.order.id)
+            elif isinstance(event, BuyOrderFilled):
+                await self._request_filled(event, at)
+
+    async def _request_filled(self, event: BuyOrderFilled, at: float) -> None:
+        """Pedido de chave do robô recebeu itens (as chaves chegam pelo correio)."""
+        order = event.order
+        robot = {g.game_id for g in await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST)}
+        if order.id not in robot:
+            return
+        name = order.name or order.def_id
+        await self._event(f"Mercado: pedido atendido: +{event.quantity} {name} "
+                          f"({order.remaining} ainda por chegar)")  # fmt: skip
+        if order.remaining <= 0:
+            await asyncio.to_thread(self.ledger.close_good, GOOD_REQUEST, order.id,
+                                    OrderStatus.SOLD, at)  # fmt: skip
+        self._activity = self._filled_between = True
 
     async def _sold(self, listing_id: int, at: float, event: Sold | None = None) -> None:
+        if event is not None and event.kind == model.ITEM and event.def_id == model.STONE:
+            await self._event(f"Mercado: vendeu {event.quantity} pedras por {_br(event.net)} "
+                              "(líquido)")  # fmt: skip
         if event is not None:
             await asyncio.to_thread(
                 self.ledger.record_fill, event.listing_id, event.kind, event.def_id,
@@ -700,6 +759,232 @@ class MarketRunner:
         if side is not None:
             verb = "vendeu" if side == Side.ASK.value else "comprou"
             await self._event(f"Mercado: ordem {listing_id} do robô {verb}")
+
+    # --- materiais: Pedra e chaves (30/11) -------------------------------------------------------
+
+    async def _materials(self, now: float) -> None:
+        """Lê a vitrine da Pedra, os pedidos de chave de todo mundo e os meus pedidos; planeja
+        (`materials.plan`), passa na trava (`materials.check`) e age. Só ao vivo e só nas olhadas
+        em que o câmbio não agiu (o ouro dele vem primeiro)."""
+        view = self.feed.view
+        wallet = view.wallet
+        stones = view.materials.get(model.STONE, 0) if view.materials_at else None
+        since = now - self._materials_at
+        if wallet is None or not (
+            since >= MATERIALS_EVERY_S or (stones and since >= MATERIALS_STONES_EVERY_S)
+        ):
+            return
+        self._materials_at = now
+        opened = await self._do("abrir o mercado", self._ui.open_market)
+        if not opened.ok:
+            await self._set("erro", f"tela: {opened.why}")
+            return
+        try:
+            snap = await self._materials_read(now, stones)
+            if snap is None:
+                return
+            proposed = materials.plan(snap)
+            allowed, refused = materials.check(proposed, snap)
+            for refusal in refused:
+                logger.info("materials refused %s: %s", refusal.code, refusal.detail)
+            notes = list(proposed.notes)
+            if proposed.stone_price is not None:
+                notes.append(f"Pedra a {_br(proposed.stone_price)}; teto da chave "
+                             f"{_br(proposed.key_ceiling or 0)}")  # fmt: skip
+            self.state.materials_notes = notes
+            done = await self._materials_execute(allowed, snap) if allowed else []
+        finally:
+            with contextlib.suppress(PlaywrightError, TimeoutError):
+                await self._ui.close_market()
+        if done:
+            await self._event("Mercado: materiais: " + "; ".join(done))
+
+    async def _materials_read(self, now: float, stones: int | None) -> materials.Snapshot | None:
+        view = self.feed.view
+        started = self._clock()
+        step = await self._do("vitrine: Pedra", lambda: self._ui.search_vitrine(model.STONE_NAME))
+        offers: tuple[materials.Offer, ...] | None = None
+        if step.ok and await self._wait(lambda: view.page_at >= started):
+            offers = tuple(
+                materials.Offer(x.unit_price, x.quantity, x.seller)
+                for x in view.page
+                if x.active and x.kind == model.ITEM and x.currency == model.GOLD
+                and not x.mine and not x.offer_only
+                and (x.def_id == model.STONE or x.name == model.STONE_NAME)
+            )  # fmt: skip
+        bids: dict[str, int] = {}
+        for name in model.STONE_KEYS.values():
+            asked = self._clock()
+            search = functools.partial(self._ui.search_orders, name)
+            step = await self._do(f"pedidos: {name}", search)
+            if not step.ok or not await self._wait(functools.partial(_after, view, asked)):
+                continue
+            for o in view.order_page:
+                if o.name != name or not o.def_id:
+                    continue
+                self._key_ids[name] = o.def_id
+                if o.open and not o.mine and o.currency == model.GOLD:
+                    bids[o.def_id] = max(bids.get(o.def_id, 0), o.unit_price)
+        asked = self._clock()
+        step = await self._do("meus pedidos", self._ui.my_orders)
+        mine_ok = step.ok and await self._wait(lambda: view.my_orders_at >= asked)
+        for o in view.my_orders:
+            if o.name in model.STONE_KEYS.values() and o.def_id:
+                self._key_ids[o.name] = o.def_id
+        requests = await self._robot_requests(now, mine_ok)
+        listings = await self._robot_listings()
+        lots = await asyncio.to_thread(self.ledger.lots)
+        # Ouro de sobra: acima da base e fora das recompras que ainda esperam (seção 3 do motor).
+        reserved = sum((lot.sale_unit or 0) * lot.diamonds for lot in lots
+                       if lot.state is LotState.BUYING and lot.listing_id is None)  # fmt: skip
+        assert view.wallet is not None
+        budget = view.wallet.gold - self._settings.market_base_gold - reserved
+        key_names = {def_id: name for name, def_id in self._key_ids.items()}
+        keys = {d: view.materials.get(d, 0) for d in key_names} if view.materials_at else None
+        limit = (view.config.order_limit if view.config and view.config.order_limit
+                 else ORDER_LIMIT)  # fmt: skip
+        open_orders = sum(1 for o in view.my_orders if o.open)
+        return materials.Snapshot(
+            now=now,
+            gold_budget=max(0, budget),
+            stones=stones,
+            keys=keys,
+            key_names=key_names,
+            offers=offers,
+            key_bids=bids,
+            listings=listings,
+            requests=requests,
+            listing_headroom=max(0, view.listing_limit - view.listing_active),
+            order_headroom=max(0, limit - open_orders) if mine_ok else 0,
+        )
+
+    async def _robot_requests(self, now: float, fresh: bool) -> tuple[materials.Mine, ...]:
+        """Pedidos de chave do robô ainda abertos, com o que falta de cada um ("Meus pedidos").
+        O que sumiu de lá (atendido, cancelado pelo dono, vencido) sai do livro."""
+        view = self.feed.view
+        seen = {o.id: o for o in view.my_orders}
+        out: list[materials.Mine] = []
+        for good in await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST):
+            order = seen.get(good.game_id)
+            if fresh and (order is None or not order.open):
+                status = (OrderStatus.SOLD if order is not None and order.remaining <= 0
+                          else OrderStatus.CLOSED)  # fmt: skip
+                await asyncio.to_thread(self.ledger.close_good, GOOD_REQUEST, good.game_id,
+                                        status, now)  # fmt: skip
+                continue
+            remaining = order.remaining if order is not None else good.quantity
+            name = order.name if order is not None and order.name else _key_name(good)
+            out.append(materials.Mine(good.game_id, good.def_id, name, good.unit, remaining,
+                                      good.created_ms))  # fmt: skip
+        return tuple(out)
+
+    async def _robot_listings(self) -> tuple[materials.Mine, ...]:
+        mine = {x.id: x for x in self.feed.view.mine}
+        out: list[materials.Mine] = []
+        for good in await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING):
+            listing = mine.get(good.game_id)
+            if listing is None or not listing.active:
+                continue
+            out.append(materials.Mine(good.game_id, good.def_id, model.STONE_NAME, good.unit,
+                                      listing.quantity, good.created_ms))  # fmt: skip
+        return tuple(out)
+
+    async def _materials_execute(
+        self, actions: list[materials.Action], snap: materials.Snapshot
+    ) -> list[str]:
+        done: list[str] = []
+        canceled: set[int] = set()
+        for action in actions:
+            if action.after is not None and action.after not in canceled:
+                continue  # o cancelamento de que dependia não aconteceu
+            label = _describe_material(action)
+            if action.kind is materials.Kind.SELL:
+                ok = await self._sell_stones(action, label)
+            elif action.kind is materials.Kind.REQUEST:
+                ok = await self._request_keys(action, label)
+            else:
+                ok = await self._cancel_material(action, label)
+                if ok and action.ref is not None:
+                    canceled.add(action.ref)
+            if ok is None:
+                break  # incerto: a próxima olhada lê de novo antes de agir
+            if ok:
+                done.append(label)
+                self._activity = True
+        return done
+
+    async def _sell_stones(self, action: materials.Action, label: str) -> bool | None:
+        self._created.clear()
+        step = await self._do(label, lambda: self._ui.sell_item(action.name, action.unit))
+        if not step.ok:
+            await self._event(f"Mercado: não anunciei ({step.why} {step.detail}): {label}")
+            return False
+
+        def match() -> model.Listing | None:
+            hits = (x for x in self._created if x.kind == model.ITEM and x.unit_price == action.unit
+                    and (x.def_id == action.def_id or x.name == action.name))  # fmt: skip
+            return next(hits, None)
+
+        await self._wait(lambda: match() is not None, self.confirm_wait_s)
+        created = match()
+        if created is None:
+            await self._event(f"Mercado: anunciei e o jogo não confirmou: {label}")
+            return None
+        await asyncio.to_thread(
+            self.ledger.record_good, GOOD_LISTING, created.id, model.STONE, created.quantity,
+            action.unit, created.created_ms, created.expires_ms,
+        )  # fmt: skip
+        return True
+
+    async def _request_keys(self, action: materials.Action, label: str) -> bool | None:
+        self._orders_created.clear()
+        step = await self._do(
+            label, lambda: self._ui.new_request(action.name, action.unit, action.quantity)
+        )
+        if not step.ok:
+            await self._event(f"Mercado: não pedi ({step.why} {step.detail}): {label}")
+            return False
+
+        def match() -> BuyOrder | None:
+            hits = (o for o in self._orders_created
+                    if o.unit_price == action.unit and o.quantity == action.quantity
+                    and (o.def_id == action.def_id or o.name == action.name))  # fmt: skip
+            return next(hits, None)
+
+        await self._wait(lambda: match() is not None, self.confirm_wait_s)
+        created = match()
+        if created is None:
+            await self._event(f"Mercado: pedi e o jogo não confirmou: {label}")
+            return None
+        await asyncio.to_thread(
+            self.ledger.record_good, GOOD_REQUEST, created.id, created.def_id or action.def_id,
+            action.quantity, action.unit, created.created_ms, created.expires_ms,
+        )  # fmt: skip
+        return True
+
+    async def _cancel_material(self, action: materials.Action, label: str) -> bool | None:
+        ref = action.ref
+        if ref is None:
+            return False
+        listing = action.kind is materials.Kind.DELIST
+        if listing:
+            self._canceled.discard(ref)
+            step = await self._do(label, lambda: self._ui.cancel_listing(action.name, action.unit))
+        else:
+            self._orders_canceled.discard(ref)
+            step = await self._do(label, lambda: self._ui.cancel_request(action.name, action.unit))
+        if not step.ok:
+            await self._event(f"Mercado: não cancelei ({step.why}): {label}")
+            return None if step.why == "sem_confirmacao" else False
+        confirmed = self._canceled if listing else self._orders_canceled
+        if not await self._wait(lambda: ref in confirmed, self.confirm_wait_s):
+            await self._event(f"Mercado: cancelei e o jogo não confirmou: {label}")
+            return None
+        await asyncio.to_thread(
+            self.ledger.close_good, GOOD_LISTING if listing else GOOD_REQUEST, ref,
+            OrderStatus.CLOSED, self._clock(),
+        )  # fmt: skip
+        return True
 
     # --- estado ----------------------------------------------------------------------------------
 
@@ -738,6 +1023,9 @@ class MarketRunner:
         self._last_event = message
         await self._store.add_event("mercado", message)
 
+    def _shown(self) -> frozenset[str]:
+        return _SHOWN_MATERIALS | frozenset(self._key_ids.values())
+
     def status(self) -> dict[str, Any]:
         s = self.state
         view = self.feed.view
@@ -771,7 +1059,8 @@ class MarketRunner:
             "last_mail_at": s.last_mail_at,
             "mail_claims": s.mail_claims,
             "uncertain": [_describe_attempt(a) for a in self._uncertain],
-            "materials": {k: v for k, v in view.materials.items() if k in _SHOWN_MATERIALS},
+            "materials": {k: v for k, v in view.materials.items() if k in self._shown()},
+            "materials_notes": s.materials_notes,
             "feed": {
                 "frames": self.feed.stats.frames,
                 "decoded": self.feed.stats.decoded,
@@ -855,6 +1144,29 @@ def _summary(allowed: list[engine.Action], refused: list[guard.Refusal]) -> str:
     parts = [_describe(a) for a in allowed[:6]]
     tail = f"; {len(refused)} recusadas pela trava" if refused else ""
     return "Sombra: faria " + ", ".join(parts) + tail
+
+
+def _after(view: Any, at: float) -> bool:
+    """A busca de pedidos voltou depois de `at`?"""
+    return bool(view.order_page_at >= at)
+
+
+def _br(value: int) -> str:
+    return f"{value:,}".replace(",", ".")
+
+
+def _key_name(good: Good) -> str:
+    return model.STONE_KEYS.get(good.def_id, good.def_id)
+
+
+def _describe_material(a: materials.Action) -> str:
+    if a.kind is materials.Kind.SELL:
+        return f"anunciar {a.quantity} pedras a {_br(a.unit)}"
+    if a.kind is materials.Kind.DELIST:
+        return f"tirar da vitrine {a.quantity} pedras a {_br(a.unit)} ({a.reason})"
+    if a.kind is materials.Kind.REQUEST:
+        return f"pedir {a.quantity} {a.name} a {_br(a.unit)}"
+    return f"cancelar o pedido de {a.name} a {_br(a.unit)} ({a.reason})"
 
 
 __all__ = ["MarketRunner", "OrderStatus"]

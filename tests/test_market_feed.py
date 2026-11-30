@@ -197,3 +197,26 @@ def test_inventory_delta_tracks_stones_and_keys_only() -> None:
     assert feed.view.materials == {"chave-ogro-tirano": 12}
     feed.on_frame(encode({"inventory_delta": {"removed": ["11", "12"]}}))
     assert feed.view.materials == {"chave-ogro-tirano": 0}
+
+
+def test_vitrine_and_open_orders_searches_are_kept() -> None:
+    # Materiais (30/11): a tela só dispara a busca; o resultado vem pelo protocolo.
+    clock = Clock()
+    feed = feed_with_schema(clock)
+    feed.on_frame(frame("market_page"))
+    page = feed.view.page
+    assert len(page) == 24 and feed.view.page_at == clock.now
+    assert page[0].seller == "pairosouza" and page[0].kind == model.ITEM
+    assert not page[0].offer_only and not page[0].mine
+    clock.now += 5
+    feed.on_frame(frame("market_order_page"))
+    assert len(feed.view.order_page) == 24 and feed.view.order_page_at == clock.now
+    assert feed.view.order_page[0].open
+
+
+def test_inventory_delta_tracks_any_key_id() -> None:
+    # O id na bolsa da chave do Colosso e do Minotauro ainda não foi visto: toda chave é seguida.
+    feed = feed_with_schema()
+    feed.on_frame(encode({"inventory_delta": {"added": [
+        {"uid": "21", "def_id": "chave-colosso-de-gelo", "qty": 3}]}}))  # fmt: skip
+    assert feed.view.materials == {"chave-colosso-de-gelo": 3}

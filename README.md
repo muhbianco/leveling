@@ -185,8 +185,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   modal desconhecido ou janela aberta = não mexe.
 - **Duas chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
   `/data/slots/<n>/routines.json` e desligadas até o dono ligar:
-  - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro.
-  - **Masmorras:** gasta todas as chaves da bolsa, as de Pedra de Encantamento primeiro.
+  - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro; Pedra de Encantamento à venda e chaves
+    das 4 masmorras de Pedra compradas até 200 com o ouro que sobra.
+  - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
+    herói para a caçada do grupo e desliga a própria chave (30/11).
 - **As duas não disputam a tela:** um lock único da página; enquanto a rotina de masmorras gasta
   chave, o mercado fica pausado e volta quando acabam as chaves.
 - **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela
@@ -211,6 +213,19 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.
+  - **Materiais (30/11, `materials.py`):** nas olhadas em que o câmbio não agiu, a cada 30 min
+    (5 min com pedra na bolsa), o robô busca a Pedra na vitrine, os pedidos de compra das 4 chaves
+    e os próprios pedidos.
+    - **Pedra:** tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em
+      ouro de outro jogador (piso 150k). Anúncio do robô mais de 5% acima disso por 6 h sai da
+      vitrine e volta mais barato.
+    - **Chaves:** alvo de 200 somando as 4 (bolsa + o que falta chegar dos pedidos do robô).
+      Pedido de compra 1 acima do melhor pedido alheio, até o teto de 0,818 × Pedra (1 Pedra por
+      chave, taxa de 10% e 10% de margem); sem rival, pesca a 70% do teto. A falta se divide
+      entre as chaves, da mais barata para a mais cara, e só com o ouro que sobra (acima da base e
+      fora das recompras que esperam). Chave cujo id na bolsa ainda não apareceu no protocolo não
+      é comprada.
+    - Só cancela anúncio ou pedido que ele criou (tabela `goods` do livro).
   - `MARKET_MODE=shadow` calcula e registra sem agir; `off` desliga as duas rotinas.
 - **Masmorras:**
   - Chefe de chave: entra com MAX lutas e sai no "Voltando" (boss morto) ou no Portal Vermelho,
@@ -223,14 +238,17 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     masmorra e tirou o personagem dela.
   - **Personagem numa caçada qualquer** (comum, Fenda, qualquer uma; dono, 30/11: "o robô precisa
     ser onipotente"):
-    - com 5 chaves ou mais: guarda de onde saiu (`/data/slots/<n>/hunt-return.json`, sobrevive a
+    - com chave na bolsa: guarda de onde saiu (`/data/slots/<n>/hunt-return.json`, sobrevive a
       reinício), sai e gasta as chaves. A caçada comum fica guardada pelo atlas; a que não está
       no atlas (a Fenda) fica só como "caçada do grupo";
-    - com menos de 5: segue caçando e confere de novo em 5 min.
+    - sem chave: segue caçando e a rotina desliga.
   - **Volta, quando as chaves acabam:** primeiro o botão "Ir para a caçada do grupo" do HUD (o
     herói volta para o grupo, onde ele estiver). Sem grupo caçando: a caçada guardada no atlas. 3
     tentativas sem entrar: para e pede a volta pela tela remota.
   - **Começou na cidade e gastou chave:** o mesmo botão do grupo. Sem grupo, fica na cidade.
+  - **Fim (30/11):** acabaram as chaves (e o herói voltou, ou não tinha para onde voltar), a
+    rotina desliga a própria chave. Ligada sem chave nenhuma, desliga na hora sem mexer no herói.
+    Para gastar as chaves que o mercado comprar depois, é ligar de novo.
   - **Masmorra em grupo:** liga a chave "Auto-masmorra" da entrada antes de entrar. Ela é guardada
     no navegador e no perfil do keeper vinha desligada: em 29/11 a Colmeia fez uma corrida só.
   - **Sempre sozinho** (dono, 29/11: "nunca em grupo"). Com o dono líder do grupo, o botão

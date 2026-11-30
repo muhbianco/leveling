@@ -84,6 +84,12 @@ class MarketView:
     mail_unclaimed: int | None = None
     history: tuple[Mapping[str, Any], ...] = ()
     history_at: float = 0.0
+    # Última busca da vitrine (MarketPage) e dos pedidos abertos (MarketOrderPage): a tela só
+    # dispara a busca; o que vem é lido aqui (materiais, 30/11).
+    page: tuple[Listing, ...] = ()
+    page_at: float = 0.0
+    order_page: tuple[BuyOrder, ...] = ()
+    order_page_at: float = 0.0
 
 
 class MarketFeed:
@@ -200,7 +206,8 @@ class MarketFeed:
         changed = False
         for item in [*raw.get("added", []), *raw.get("updated", [])]:
             def_id = model.as_str(item.get("def_id"))
-            if def_id in model.TRACKED_MATERIALS:
+            # Toda chave (o id da chave do Colosso e do Minotauro na bolsa ainda não foi visto).
+            if def_id in model.TRACKED_MATERIALS or def_id.startswith("chave-"):
                 self._tracked_uids[model.as_int(item.get("uid"))] = def_id
                 self.view.materials[def_id] = model.as_int(item.get("qty"))
                 changed = True
@@ -234,6 +241,12 @@ class MarketFeed:
         if "history" in raw:
             v.history = tuple(raw["history"].get("sales", [])[:MAX_HISTORY])
             v.history_at = now
+        if "page" in raw:
+            v.page = tuple(model.listing(x) for x in raw["page"].get("listings", []))
+            v.page_at = now
+        if "order_page" in raw:
+            v.order_page = tuple(model.buy_order(x) for x in raw["order_page"].get("orders", []))
+            v.order_page_at = now
         if "created" in raw and "listing" in raw["created"]:
             self._push(now, model.ListingCreated(model.listing(raw["created"]["listing"])))
         if "canceled" in raw:

@@ -188,3 +188,19 @@ def test_dungeon_runs_are_kept_and_summarized(book: Ledger) -> None:
     assert book.runs_summary(0.0) == [
         {"dungeon": "Ogro Tirano", "runs": 2, "stones": 1, "portals": 1}
     ]
+
+
+def test_goods_are_the_robot_listings_and_requests(book: Ledger) -> None:
+    # Materiais (30/11): anúncios de Pedra e pedidos de chave têm ids de espaços diferentes.
+    assert book.record_good("anuncio", 500, "pedra-encantamento", 25, 254_999, 1_000, 2_000)
+    assert book.record_good("pedido", 500, "chave-ogro-tirano", 48, 175_001, 1_000, 2_000)
+    assert not book.record_good("pedido", 500, "chave-ogro-tirano", 48, 175_001, 1_000, 2_000)
+    assert [(g.kind, g.game_id, g.quantity, g.unit) for g in book.open_goods("pedido")] == [
+        ("pedido", 500, 48, 175_001)
+    ]
+    assert book.close_good("pedido", 500, ledger_mod.OrderStatus.SOLD, at=5.0)
+    assert not book.close_good("pedido", 500, ledger_mod.OrderStatus.CLOSED, at=6.0)
+    assert book.open_goods("pedido") == []
+    assert [g.def_id for g in book.open_goods("anuncio")] == ["pedra-encantamento"]
+    # Fora do câmbio: não entram na contagem por hora nem nas ordens do motor.
+    assert book.recent_activity(0.0).actions == 0 and book.open_orders() == []

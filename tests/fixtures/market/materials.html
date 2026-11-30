@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Bancada dos scripts de materiais (app/market/ui.py, 30/11): SEARCH_VITRINE_JS, SEARCH_ORDERS_JS,
+     MY_ORDERS_JS, SELL_ITEM_JS, NEW_REQUEST_JS, CANCEL_REQUEST_JS e CANCEL_LISTING_JS, com a
+     estrutura que o rt.js da trade 1 usou ao vivo (mkCriarBt, .mkModalCard, .mkTile, .mkOpcao,
+     .mkPrecoInput escondido até escolher o item, "Máx", "2 DIAS", RESUMO, "CONFIRMAR ANÚNCIO",
+     "PUBLICAR PEDIDO" com confirmação, "Meus pedidos" com "Retido", .mkLinha.st-ativo). Tem um item
+     de nome parecido ("Bruta", "Ancestral") e uma ordem e um anúncio do dono no mesmo item, que nunca
+     podem ser clicados (DANGER_* em window.__log). Rodada em 30/11 no Chrome: todos os fluxos ok;
+     no forms.html (sem RESUMO) cada ação cancela antes do clique final. -->
+<html><head><meta charset="utf-8"><style>.slWin,.slModal{position:fixed;left:10px;top:10px;width:800px;min-height:200px;background:#eee}.slModal{top:300px}.hide{display:none}.pane{display:none}.pane.on{display:block}</style></head><body>
+<div class="slWin slPanel-market">MERCADO <button class="slWinClose">✕</button> SEU SALDO 61.030.284
+ <button class="mkCriarBt" onclick="openSell()">+ ANUNCIAR</button>
+ <button class="slTab" onclick="show('vitrine')">Vitrine</button><button class="slTab" onclick="show('pedidos')">Pedidos de compra</button><button class="slTab" onclick="show('mine')">Minhas vendas</button>
+ <div class="pane on" id="vitrine"><button onclick="__log.push('limpar')">Limpar filtros</button><button class="slChip">Todos</button><input type="search"><button onclick="__log.push('BUSCAR:'+document.querySelector('#vitrine input').value)">Buscar</button></div>
+ <div class="pane" id="pedidos"><button onclick="__log.push('ABERTOS')">Pedidos abertos</button><button onclick="__log.push('MEUS');document.getElementById('meus').classList.remove('hide')">Meus pedidos</button><input type="search" oninput="__log.push('BUSCA_PEDIDO:'+this.value)">
+   <button onclick="openOrder()">+ NOVO PEDIDO</button>
+   <div id="meus" class="hide">
+     <div class="card"><div>Chave do Ogro Tirano</div><div>175.001 cada · 48 restantes · Retido 8.400.048</div><button onclick="openCancelOrder('Chave do Ogro Tirano')">Cancelar</button></div>
+     <div class="card"><div>Chave do Ogro Tirano</div><div>150.000 cada · 10 restantes · Retido 1.500.000 (DO DONO)</div><button onclick="__log.push('DANGER_DONO')">Cancelar</button></div>
+   </div></div>
+ <div class="pane" id="mine">
+   <div class="mkLinha st-ativo">Pedra de Encantamento ×25 / à venda · 47h / 254.999 / cada <button class="mkCancelar" onclick="openCancelListing()">Cancelar</button></div>
+   <div class="mkLinha st-ativo">Pedra de Encantamento ×32 / à venda · 23h / 255.000 / cada <button class="mkCancelar" onclick="__log.push('DANGER_DONO_PEDRA')">Cancelar</button></div>
+ </div>
+</div>
+<script>
+window.__log=[];
+function show(id){document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id===id));}
+function modal(cls, html){const m=document.createElement('div');m.className='slModal '+cls;m.innerHTML=html;document.body.appendChild(m);return m;}
+function openSell(){
+  const m=modal('mkModalCard largo','<h3>ANUNCIAR NO MERCADO</h3><input type="search" class="mkBuscaInput"><div class="grid"></div><div class="preco hide"><button class="mkSegBt on">Ouro</button><button class="mkSegBt">Diamante</button><input class="slInput mkPrecoInput"><input class="slInput qty" value="1"><button onclick="this.previousElementSibling.value=25">Máx</button><button class="mkDuracao">2 DIAS</button><div class="res">RESUMO <span></span></div></div><button onclick="this.closest(\'.slModal\').remove();__log.push(\'SELL_CANCEL\')">Cancelar</button><button onclick="__log.push(\'CONFIRMAR:\'+document.querySelector(\'.mkPrecoInput\').value+\':\'+document.querySelector(\'.qty\').value);this.closest(\'.slModal\').remove()">CONFIRMAR ANÚNCIO</button>');
+  const grid=m.querySelector('.grid');
+  m.querySelector('.mkBuscaInput').addEventListener('input',e=>{grid.innerHTML='';for(const n of ['Pedra de Encantamento\n×25','Pedra de Encantamento Bruta\n×3','Cinto de Mago']){if(!n.toLowerCase().includes(e.target.value.toLowerCase()))continue;const b=document.createElement('button');b.className='mkTile';b.innerText=n;b.onclick=()=>{__log.push('TILE:'+n.split('\n')[0]);m.querySelector('.preco').classList.remove('hide')};grid.appendChild(b);}});
+  const pin=m.querySelector('.mkPrecoInput');pin.addEventListener('input',()=>{m.querySelector('.res span').textContent=Number(pin.value).toLocaleString('pt-BR')+' cada'});
+}
+function openOrder(){
+  const m=modal('mkModalCard','<h3>NOVO PEDIDO DE COMPRA</h3><input type="search" class="mkBuscaInput"><div class="sugs"></div><div class="campos hide"><input class="slInput qty" value="1"><input class="slInput mkPrecoInput"><button>Ouro</button><button>2 DIAS</button><div class="res">RESUMO <span></span></div></div><button onclick="this.closest(\'.slModal\').remove();__log.push(\'ORDER_CANCEL\')">Cancelar</button><button onclick="__log.push(\'PUBLICAR:\'+document.querySelector(\'.mkPrecoInput\').value+\':\'+document.querySelector(\'.qty\').value);this.closest(\'.slModal\').remove();modal(\'\',\'Você está pedindo 48 <button onclick=&quot;__log.push(\\\'CONFIRMOU\\\');this.parentElement.remove()&quot;>CONFIRMAR</button>\')">PUBLICAR PEDIDO</button>');
+  const sugs=m.querySelector('.sugs');
+  m.querySelector('.mkBuscaInput').addEventListener('input',e=>{sugs.innerHTML='';for(const n of ['Chave do Ogro Tirano','Chave do Ogro Tirano Ancestral']){if(!n.toLowerCase().includes(e.target.value.toLowerCase()))continue;const b=document.createElement('button');b.className='mkOpcao';b.textContent=n;b.onclick=()=>{__log.push('PICK:'+n);m.querySelector('.campos').classList.remove('hide')};sugs.appendChild(b);}});
+  const pin=m.querySelector('.mkPrecoInput');const q=m.querySelector('.qty');const upd=()=>{m.querySelector('.res span').textContent=q.value+' × '+Number(pin.value).toLocaleString('pt-BR')};pin.addEventListener('input',upd);q.addEventListener('input',upd);
+}
+function openCancelOrder(n){modal('','CANCELAR PEDIDO de '+n+' <button onclick="__log.push(\'CANCEL_PEDIDO_OK\');this.parentElement.remove()">Cancelar pedido</button>');}
+function openCancelListing(){modal('','CANCELAR ANÚNCIO <button onclick="__log.push(\'CANCEL_ANUNCIO_OK\');this.parentElement.remove()">Cancelar anúncio</button>');}
+</script></body></html>

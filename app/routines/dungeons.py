@@ -10,9 +10,12 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
   desliga a própria chave e avisa (melhoria sobre a trade 1, que já parava nesse caso).
 - AFK ou modal desconhecido: para sem clicar. Nunca responde anti-AFK.
 - Personagem numa caçada comum (29/11: a rotina confundiu a caçada do dono em grupo com masmorra
-  e tirou o personagem dela): com pelo menos MIN_KEYS_TO_LEAVE_HUNT chaves, guarda a caçada
-  (`hunt-return.json` do slot, sobrevive a reinício), sai, gasta as chaves e volta para ela; com
-  menos, segue caçando. Sem achar a caçada atual, não sai.
+  e tirou o personagem dela): com chave na bolsa, guarda a caçada (`hunt-return.json` do slot,
+  sobrevive a reinício), sai, gasta as chaves e volta para ela.
+- A chave do painel é "gaste todas as chaves agora" (dono, 30/11): acabaram as chaves, o herói volta
+  para a caçada do grupo ("Ir para a caçada do grupo") e a rotina DESLIGA a própria chave. Ligada
+  sem chave nenhuma, desliga na hora sem mexer no personagem. Para gastar as chaves que chegarem
+  depois (a rotina de mercado compra até 200), é só ligar de novo.
 Enquanto gasta chave, a rotina de mercado fica pausada (as duas usam a mesma tela).
 """
 
@@ -68,9 +71,9 @@ BOSS_TIMEOUT_S = 180.0
 GROUP_RUN_TIMEOUT_S = 300.0
 MAX_ENTER_FAILS = 3
 RUN_RE = re.compile(r"corrida (\d+)")
-# Sair da caçada só com chave bastante: a caçada também dá chave, e sair a cada uma que cai tiraria
-# o personagem (e o grupo) da caçada toda hora. Na cidade, qualquer chave vale.
-MIN_KEYS_TO_LEAVE_HUNT = 5
+# A chave do painel desliga sozinha no fim (30/11), então qualquer chave vale para sair da caçada:
+# não há mais o risco de sair a cada chave que cai na caçada (era o motivo do mínimo de 5).
+MIN_KEYS_TO_LEAVE_HUNT = 1
 LEAVE_CONFIRM_S = 15.0
 RETURN_CONFIRM_S = 20.0
 MAX_RETURN_FAILS = 3
@@ -227,9 +230,8 @@ class DungeonRunner:
             if not queue:
                 await self._ui.close_panel()
                 if self._spot is None and not self._spent_from_town:
-                    self.active = False
-                    await self._set("sem chaves", "nenhuma chave na bolsa")
-                    return NO_KEYS_CHECK_S
+                    await self._finish("sem chaves", "nenhuma chave na bolsa")
+                    return GATE_CHECK_S
                 return await self._go_back(self._spot)
             target = queue[0]
             self.active = True
@@ -282,10 +284,8 @@ class DungeonRunner:
             total = sum(self.state.keys.values())
             if total < MIN_KEYS_TO_LEAVE_HUNT:
                 await self._ui.close_panel()
-                self.active = False
-                await self._set("caçando", f"{total} chaves na bolsa; sai da caçada para as "
-                                f"masmorras a partir de {MIN_KEYS_TO_LEAVE_HUNT}")  # fmt: skip
-                return NO_KEYS_CHECK_S
+                await self._finish("caçando", "nenhuma chave na bolsa; o herói segue caçando")
+                return GATE_CHECK_S
             found, spot = await self._ui.hunt_spot()
             await self._ui.close_panel()
             if spot is None:
@@ -327,16 +327,15 @@ class DungeonRunner:
             why = back.why or "não entrou"
         if spot is None:
             self._spent_from_town = False
-            self.active = False
-            await self._set("sem chaves", f"chaves gastas; não fui para a caçada do grupo ({why})")
-            return NO_KEYS_CHECK_S
+            reason = f"chaves gastas; não fui para a caçada do grupo ({why})"
+            await self._finish("sem chaves", reason)
+            return GATE_CHECK_S
         self._return_fails += 1
         if self._return_fails >= MAX_RETURN_FAILS:
             self._return_fails = 0
             await self._save_spot(None)
-            self.active = False
-            await self._set("parado", f"não consegui voltar para a {spot.where} ({why}); "
-                            "volte pela tela remota")  # fmt: skip
+            await self._finish("parado", f"não consegui voltar para a {spot.where} ({why}); "
+                               "volte pela tela remota")  # fmt: skip
             return GATE_CHECK_S
         await self._event(
             f"Masmorras: não consegui voltar para a {spot.where} ({why}); tento de novo"
@@ -347,10 +346,17 @@ class DungeonRunner:
         self._return_fails = 0
         self._spent_from_town = False
         await self._save_spot(None)
-        self.active = False
         await self._event(f"Masmorras: chaves gastas; voltei para a {where}")
-        await self._set("caçando", f"de volta à {where}")
-        return NO_KEYS_CHECK_S
+        await self._finish("caçando", f"de volta à {where}")
+        return GATE_CHECK_S
+
+    async def _finish(self, state: str, reason: str) -> None:
+        """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave."""
+        self.active = False
+        await self._flags.set(dungeons=False)
+        await self._set(state, f"{reason}; rotina desligada")
+        if state not in ("parado", "erro", "sem chaves"):  # esses o `_set` já leva ao painel
+            await self._event("Masmorras: rotina desligada (chaves gastas)")
 
     async def _load_spot(self) -> None:
         if self._spot_loaded:

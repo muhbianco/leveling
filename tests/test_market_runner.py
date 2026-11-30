@@ -56,6 +56,10 @@ class FakeBrowser:
     cancel_replies: list[dict[str, Any]] = field(default_factory=list)
     cancel_emits: list[int] = field(default_factory=list)
     extra_mine: list[dict[str, Any]] = field(default_factory=list)
+    # Materiais (30/11): o que a vitrine e os pedidos devolvem pelo protocolo.
+    page: list[dict[str, Any]] | None = None
+    order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    my_orders: list[dict[str, Any]] = field(default_factory=list)
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
@@ -108,6 +112,51 @@ class FakeBrowser:
                 closed = self.cancel_emits.pop(0)
                 self.feed.on_frame(encode({"market_response": {"canceled": {"id": str(closed)}}}))
             return reply
+        if script == ui.SEARCH_VITRINE_JS:
+            self.calls.append(f"vitrine:{arg['name']}")
+            if self.page is None:
+                self.feed.on_frame(frame("market_page"))
+            else:
+                self.feed.on_frame(encode({"market_response": {"page": {"listings": self.page}}}))
+            return {"ok": True}
+        if script == ui.SEARCH_ORDERS_JS:
+            self.calls.append(f"pedidos:{arg['name']}")
+            rows = self.order_rows.get(arg["name"], [])
+            self.feed.on_frame(encode({"market_response": {"order_page": {"orders": rows}}}))
+            return {"ok": True}
+        if script == ui.MY_ORDERS_JS:
+            self.calls.append("meus_pedidos")
+            mine = {"orders": self.my_orders, "open": len(self.my_orders), "limit": 20}
+            self.feed.on_frame(encode({"market_response": {"my_orders": mine}}))
+            return {"ok": True}
+        if script == ui.SELL_ITEM_JS:
+            self.calls.append(f"anunciar:{arg['name']}:{arg['quote']}")
+            listing = {
+                "id": str(next(_ids)), "kind": "MARKET_KIND_ITEM", "mine": True,
+                "status": "MARKET_STATUS_ACTIVE", "currency": "MARKET_CURRENCY_GOLD",
+                "unit_price": str(arg["price"]), "quantity": "25", "def_id": "pedra-encantamento",
+                "name": arg["name"], "created_at_ms": "1800000000000",
+                "expires_at_ms": "1800172800000",
+            }  # fmt: skip
+            self.feed.on_frame(encode({"market_response": {"created": {"listing": listing}}}))
+            self.extra_mine.append(listing)
+            return {"ok": True}
+        if script == ui.NEW_REQUEST_JS:
+            self.calls.append(f"pedir:{arg['name']}:{arg['quote']}:{arg['quantity']}")
+            order = {
+                "id": str(next(_ids)), "status": "MARKET_ORDER_STATUS_OPEN",
+                "def_id": KEY_IDS[arg["name"]], "name": arg["name"],
+                "currency": "MARKET_CURRENCY_GOLD", "unit_price": str(arg["price"]),
+                "quantity": str(arg["quantity"]), "remaining": str(arg["quantity"]),
+                "buyer_name": "mear", "mine": True, "created_at_ms": "1800000000000",
+                "expires_at_ms": "1800172800000",
+            }  # fmt: skip
+            self.feed.on_frame(encode({"market_response": {"order_created": {"order": order}}}))
+            self.my_orders.append(order)
+            return {"ok": True}
+        if script in (ui.CANCEL_LISTING_JS, ui.CANCEL_REQUEST_JS):
+            self.calls.append(f"cancelar:{arg['name']}:{arg['quote']}")
+            return {"ok": False, "why": "nao_achei"}
         if script == ui.PROBE_FORMS_JS:
             self.calls.append("probe")
             return {"ok": True, "pedido": {"inputs": [{"tag": "input"}] * 4, "where": "modal"},
@@ -126,6 +175,14 @@ class FakeBrowser:
     async def fetch_proto_bundle(self) -> str | None:
         self.calls.append("fetch_bundle")
         return self.bundle
+
+
+KEY_IDS = {
+    "Chave do Ogro Tirano": "chave-ogro-tirano",
+    "Chave da Matriarca Tumular": "chave-matriarca-tumular",
+    "Chave do Minotauro do Labirinto": "chave-minotauro-do-labirinto",
+    "Chave do Colosso Glacial": "chave-colosso-glacial",
+}
 
 
 @dataclass
@@ -554,3 +611,70 @@ async def test_actions_count_for_the_hourly_caps_and_leave_after_an_hour(world: 
     hour = world.ledger.recent_activity(world.clock.now - 3_600)
     assert posted and (hour.actions, hour.cancels, hour.moves) == (posted, 0, {})
     assert world.ledger.recent_activity(world.clock.now + 1).actions == 0
+
+
+# --- materiais: Pedra e chaves (30/11) ----------------------------------------------------------
+
+
+def stone(unit: int, quantity: int, seller: str) -> dict[str, Any]:
+    return {"id": str(next(_ids)), "kind": "MARKET_KIND_ITEM", "status": "MARKET_STATUS_ACTIVE",
+            "currency": "MARKET_CURRENCY_GOLD", "unit_price": str(unit), "quantity": str(quantity),
+            "total": str(unit * quantity), "name": "Pedra de Encantamento",
+            "def_id": "pedra-encantamento", "seller_name": seller}  # fmt: skip
+
+
+def key_order(name: str, unit: int, remaining: int, buyer: str) -> dict[str, Any]:
+    return {"id": str(next(_ids)), "status": "MARKET_ORDER_STATUS_OPEN",
+            "def_id": KEY_IDS[name], "name": name, "currency": "MARKET_CURRENCY_GOLD",
+            "unit_price": str(unit), "quantity": str(remaining), "remaining": str(remaining),
+            "buyer_name": buyer}  # fmt: skip
+
+
+async def test_materials_sell_stones_and_fish_keys_with_spare_gold(world: World) -> None:
+    w = world
+    w.browser.page = [stone(255_000, 212, "leozinho"), stone(270_000, 30, "x"),
+                      stone(1, 5, "oferta-em-diamante")]  # fmt: skip
+    w.browser.page[2]["currency"] = "MARKET_CURRENCY_DIAMOND"  # outra moeda: não é cotação
+    w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
+                                                               200, "maraad")]}  # fmt: skip
+    await w.runner.tick()  # o câmbio age nesta olhada: materiais esperam
+    assert not [c for c in w.browser.calls if c.startswith("vitrine:")]
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    calls = w.browser.calls
+    assert "vitrine:Pedra de Encantamento" in calls and "meus_pedidos" in calls
+    # 25 pedras da mochila a 1 abaixo do menor anúncio em ouro de outro jogador.
+    assert "anunciar:Pedra de Encantamento:254.999" in calls
+    # Só a chave com id confirmado (o Ogro, visto no pedido do maraad): 1 acima dele, dentro do
+    # teto (0,818 * 254.999 = 208.589) e do ouro de sobra (~8,5M acima da base).
+    asked = [c for c in calls if c.startswith("pedir:")]
+    assert asked == ["pedir:Chave do Ogro Tirano:175.001:48"]
+    listings = w.ledger.open_goods("anuncio")
+    requests = w.ledger.open_goods("pedido")
+    assert [(g.def_id, g.quantity, g.unit) for g in listings] == [("pedra-encantamento", 25,
+                                                                   254_999)]  # fmt: skip
+    assert [(g.def_id, g.quantity, g.unit) for g in requests] == [("chave-ogro-tirano", 48,
+                                                                   175_001)]  # fmt: skip
+    assert any("materiais: anunciar 25 pedras a 254.999" in m for m in events(w))
+    # Na olhada seguinte não repete: o pedido conta no total e as pedras já estão à venda.
+    w.feed.on_frame(encode({"inventory_delta": {"removed": []}}))
+    w.feed.view.materials["pedra-encantamento"] = 0
+    w.browser.calls.clear()
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
+
+
+async def test_materials_never_buy_keys_without_a_stone_price(world: World) -> None:
+    w = world
+    w.browser.page = []  # vitrine sem Pedra em ouro
+    w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
+                                                               200, "maraad")]}  # fmt: skip
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert "vitrine:Pedra de Encantamento" in w.browser.calls
+    assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
+    assert "chaves esperam a cotação da Pedra" in w.runner.status()["materials_notes"]

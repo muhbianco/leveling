@@ -1,4 +1,4 @@
-"""A interface do Mercado pelo DOM: só navegar e ler (F1). Cada passo é uma função JS autocontida
+"""A interface do Mercado pelo DOM: navegar, ler e agir (câmbio, Pedra e pedidos de chave). Cada passo é uma função JS autocontida
 executada com `page.evaluate` (nada fica injetado na página) e usa `element.click()`: evento
 sintético, `isTrusted=false`, que o jogo não conta como presença. Mouse e teclado do Playwright não
 são usados.
@@ -417,6 +417,286 @@ PROBE_FORMS_JS = """async ({until, orderItem, sellItems}) => {
   return out;
 }"""
 
+# --- materiais (F3/F4, 30/11): portados do rt.js da trade 1, que anunciou Pedra e pediu chave ao
+# vivo de 21 a 27/11 (mkCriarBt, .mkModalCard, .mkBuscaInput, .mkPrecoInput, "Máx", "2 DIAS",
+# "CONFIRMAR ANÚNCIO"; "NOVO PEDIDO", .mkOpcao, "PUBLICAR PEDIDO"; "Meus pedidos" com "Retido").
+# A tela só dispara a busca: o que ela devolve (MarketPage, MarketOrderPage, MarketMyOrders) vem
+# pelo protocolo. Nas ações, o RESUMO tem de mostrar o preço antes do clique final; senão, cancela.
+
+# Vitrine: limpa os filtros que o dono tenha deixado (a trava da trade 1 em 22/11: a busca de Pedra
+# vinha vazia com o filtro de categoria) e busca pelo nome.
+SEARCH_VITRINE_JS = """async ({name, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Vitrine'));
+  if (!tab) return {ok: false, why: 'sem_aba'};
+  tab.click();
+  await sl(700);
+  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
+  const bs = () => [...w.querySelectorAll('button')].filter(vis);
+  for (const label of ['Limpar filtros', 'Remover todos os filtros']) {
+    const b = bs().find((x) => txt(x) === label);
+    if (b) { b.click(); await sl(400); }
+  }
+  const todos = bs().find((x) => txt(x) === 'Todos');
+  if (todos && !todos.classList.contains('on')) { todos.click(); await sl(400); }
+  const inp = [...w.querySelectorAll('input[type="search"]')].find(vis);
+  if (!inp) return {ok: false, why: 'sem_busca'};
+  setV(inp, name);
+  await sl(300);
+  const go = bs().find((x) => txt(x) === 'Buscar');
+  if (go) go.click();
+  await sl(800);
+  return {ok: true};
+}"""
+
+# Pedidos de compra abertos de todo mundo, buscando pelo nome do item.
+SEARCH_ORDERS_JS = """async ({name, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
+  if (!tab) return {ok: false, why: 'sem_aba'};
+  tab.click();
+  await sl(700);
+  const open = [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === 'Pedidos abertos');
+  if (open) { open.click(); await sl(700); }
+  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
+  const inp = [...w.querySelectorAll('input[type="search"]')].find(vis);
+  if (!inp) return {ok: false, why: 'sem_busca'};
+  setV(inp, name);
+  await sl(1200);
+  return {ok: true};
+}"""
+
+# "Meus pedidos" (o protocolo manda a lista com o que falta de cada um).
+MY_ORDERS_JS = """async ({until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
+  if (!tab) return {ok: false, why: 'sem_aba'};
+  tab.click();
+  await sl(700);
+  const mine = [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === 'Meus pedidos');
+  if (!mine) return {ok: false, why: 'sem_meus_pedidos'};
+  mine.click();
+  await sl(800);
+  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
+  return {ok: true};
+}"""
+
+# Anunciar um item da mochila: tudo o que houver ("Máx"), em ouro, por 2 dias.
+SELL_ITEM_JS = """async ({name, price, quote, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const first = (e) => ((e && e.innerText) || '').split('\\n')[0].trim();
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const open = w.querySelector('button.mkCriarBt');
+  if (!open) return {ok: false, why: 'sem_anunciar'};
+  open.click();
+  let md = null;
+  for (let i = 0; i < 40 && !md && Date.now() < until; i += 1) {
+    await sl(300);
+    md = [...document.querySelectorAll('.slModal.mkModalCard')].filter(vis)
+      .filter((m) => /ANUNCIAR NO MERCADO/i.test(m.innerText) && m.querySelector('input.mkBuscaInput')).pop();
+  }
+  if (!md) return {ok: false, why: 'sem_modal'};
+  const cancel = async () => {
+    const c = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
+    if (c) { c.click(); await sl(400); }
+  };
+  setV(md.querySelector('input.mkBuscaInput'), name);
+  await sl(1000);
+  const tiles = [...md.querySelectorAll('.mkTile, button')].filter(vis);
+  let hits = tiles.filter((b) => first(b) === name);
+  if (!hits.length) hits = tiles.filter((b) => txt(b).startsWith(name));
+  if (hits.length !== 1) { await cancel(); return {ok: false, why: hits.length ? 'item_ambiguo' : 'sem_item'}; }
+  hits[0].click();
+  await sl(1200);
+  const gold = [...md.querySelectorAll('button.mkSegBt')].find((x) => txt(x) === 'Ouro');
+  if (gold && !gold.classList.contains('on')) { gold.click(); await sl(300); }
+  const priceIn = md.querySelector('input.mkPrecoInput');
+  if (!priceIn) { await cancel(); return {ok: false, why: 'sem_preco'}; }
+  setV(priceIn, price);
+  await sl(300);
+  const max = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Máx');
+  if (max) { max.click(); await sl(300); }
+  const two = [...md.querySelectorAll('button')].find((x) => txt(x) === '2 DIAS');
+  if (two) { two.click(); await sl(400); }
+  const t = md.innerText;
+  const i = t.indexOf('RESUMO');
+  const res = i < 0 ? '' : t.slice(i, i + 300).replace(/\\n/g, ' | ');
+  if (!res.includes(quote)) { await cancel(); return {ok: false, why: 'resumo', detail: [res]}; }
+  const go = [...md.querySelectorAll('button')].find((x) => txt(x) === 'CONFIRMAR ANÚNCIO');
+  if (!go || go.disabled) { await cancel(); return {ok: false, why: 'sem_confirmar'}; }
+  if (Date.now() > until) { await cancel(); return {ok: false, why: 'prazo'}; }
+  go.click();
+  await sl(1500);
+  return {ok: true, detail: [res]};
+}"""
+
+# Tirar um anúncio de item da vitrine (Minhas vendas): só com exatamente uma linha ativa com o
+# nome e o preço (o resto é do dono).
+CANCEL_LISTING_JS = """async ({name, quote, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Minhas vendas'));
+  if (tab) { tab.click(); await sl(800); }
+  const rows = [...w.querySelectorAll('.mkLinha.st-ativo')]
+    .filter((r) => txt(r).startsWith(name) && txt(r).includes(quote));
+  if (!rows.length) return {ok: false, why: 'nao_achei'};
+  if (rows.length > 1) return {ok: false, why: 'ambigua'};
+  const btn = rows[0].querySelector('button.mkCancelar')
+    || [...rows[0].querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
+  if (!btn) return {ok: false, why: 'sem_cancelar'};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  btn.click();
+  let confirm = null;
+  for (let k = 0; k < 40 && !confirm; k += 1) {
+    await sl(300);
+    const md = [...document.querySelectorAll('.slModal')].find((m) => /CANCELAR ANÚNCIO/i.test(m.innerText));
+    confirm = md && [...md.querySelectorAll('button')].find((x) => /^Cancelar an/i.test(txt(x)));
+  }
+  if (!confirm) return {ok: false, why: 'sem_confirmacao'};
+  confirm.click();
+  await sl(1200);
+  return {ok: true};
+}"""
+
+# Novo pedido de compra: busca o item, escolhe a sugestão com o nome exato, preço em ouro,
+# quantidade e 2 dias. Confere o RESUMO e a quantidade antes de publicar.
+NEW_REQUEST_JS = """async ({name, price, quantity, quote, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+    inp.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
+  if (!tab) return {ok: false, why: 'sem_aba'};
+  tab.click();
+  await sl(700);
+  const modal = () => [...document.querySelectorAll('.slModal')].filter(vis)
+    .filter((m) => /NOVO PEDIDO/i.test(m.innerText)).pop();
+  let md = modal();
+  if (!md) {
+    const nb = [...w.querySelectorAll('button')].filter(vis).find((b) => /NOVO PEDIDO/i.test(txt(b)));
+    if (!nb) return {ok: false, why: 'sem_novo_pedido'};
+    nb.click();
+    for (let i = 0; i < 40 && !(md = modal()) && Date.now() < until; i += 1) await sl(300);
+  }
+  if (!md) return {ok: false, why: 'sem_modal'};
+  const cancel = async () => {
+    const c = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
+    if (c) { c.click(); await sl(400); }
+  };
+  // O passo de preço só aparece depois de escolher o item (pode já existir escondido no DOM).
+  if (!vis(md.querySelector('input.mkPrecoInput'))) {
+    const busca = md.querySelector('input.mkBuscaInput');
+    if (!busca) { await cancel(); return {ok: false, why: 'sem_busca'}; }
+    setV(busca, name);
+    await sl(1300);
+    const pick = [...md.querySelectorAll('button.mkOpcao, .mkSug, [role=option], li')].filter(vis)
+      .find((x) => txt(x) === name);
+    if (!pick) { await cancel(); return {ok: false, why: 'sem_item'}; }
+    pick.click();
+    await sl(1000);
+  }
+  const gold = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Ouro');
+  if (gold && !gold.classList.contains('on')) { gold.click(); await sl(300); }
+  const priceIn = md.querySelector('input.mkPrecoInput');
+  const qtyIn = [...md.querySelectorAll('input.slInput')].find((i) => !i.classList.contains('mkPrecoInput'));
+  if (!priceIn || !qtyIn) { await cancel(); return {ok: false, why: 'sem_campos'}; }
+  setV(priceIn, price);
+  await sl(300);
+  setV(qtyIn, quantity);
+  await sl(300);
+  const two = [...md.querySelectorAll('button')].find((x) => txt(x) === '2 DIAS');
+  if (two) { two.click(); await sl(400); }
+  if (String(qtyIn.value) !== String(quantity)) { await cancel(); return {ok: false, why: 'quantidade', detail: [String(qtyIn.value)]}; }
+  const t = md.innerText;
+  const i = t.indexOf('RESUMO');
+  const res = i < 0 ? '' : t.slice(i, i + 300).replace(/\\n/g, ' | ');
+  if (!res.includes(quote)) { await cancel(); return {ok: false, why: 'resumo', detail: [res]}; }
+  const pub = [...md.querySelectorAll('button')].find((x) => txt(x) === 'PUBLICAR PEDIDO');
+  if (!pub || pub.disabled) { await cancel(); return {ok: false, why: 'sem_publicar'}; }
+  if (Date.now() > until) { await cancel(); return {ok: false, why: 'prazo'}; }
+  pub.click();
+  await sl(1200);
+  const md2 = [...document.querySelectorAll('.slModal')].filter(vis).pop();
+  if (md2 && /Você está pedindo|Confirm/i.test(md2.innerText)) {
+    const p2 = [...md2.querySelectorAll('button')].find((x) => /PUBLICAR|CONFIRMAR/i.test(txt(x)));
+    if (p2) { p2.click(); await sl(1200); }
+  }
+  return {ok: true, detail: [res]};
+}"""
+
+# Cancelar um pedido de compra (Meus pedidos): o cartão com o nome, o preço e "Retido", com um
+# único "Cancelar"; o modal tem de citar o item.
+CANCEL_REQUEST_JS = """async ({name, quote, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
+  if (!tab) return {ok: false, why: 'sem_aba'};
+  tab.click();
+  await sl(700);
+  const mine = [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === 'Meus pedidos');
+  if (mine) { mine.click(); await sl(900); }
+  const cards = [...w.querySelectorAll('*')].filter((n) => txt(n).startsWith(name) && /Retido/i.test(txt(n))
+    && txt(n).includes(quote) && [...n.querySelectorAll('button')].filter((x) => txt(x) === 'Cancelar').length === 1);
+  const card = cards.sort((a, b) => txt(a).length - txt(b).length)[0];
+  if (!card) return {ok: false, why: 'nao_achei'};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  [...card.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar').click();
+  let md = null;
+  for (let k = 0; k < 40 && !md; k += 1) {
+    await sl(300);
+    md = [...document.querySelectorAll('.slModal')].filter(vis).filter((m) => /CANCELAR PEDIDO/i.test(m.innerText)).pop();
+  }
+  if (!md) return {ok: false, why: 'sem_confirmacao'};
+  if (!md.innerText.includes(name)) return {ok: false, why: 'outro_pedido'};
+  const go = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar pedido');
+  if (!go) return {ok: false, why: 'sem_confirmacao'};
+  go.click();
+  await sl(1300);
+  return {ok: true};
+}"""
+
 TAB_EXCHANGE = "Câmbio"
 TAB_MINE = "Minhas vendas"
 
@@ -498,6 +778,32 @@ class MarketUI:
 
     async def claim_mail(self) -> StepResult:
         return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)
+
+    async def search_vitrine(self, name: str) -> StepResult:
+        return await self._run(SEARCH_VITRINE_JS, {"name": name}, READ_BUDGET_S)
+
+    async def search_orders(self, name: str) -> StepResult:
+        return await self._run(SEARCH_ORDERS_JS, {"name": name}, READ_BUDGET_S)
+
+    async def my_orders(self) -> StepResult:
+        return await self._run(MY_ORDERS_JS, {}, READ_BUDGET_S)
+
+    async def sell_item(self, name: str, unit: int) -> StepResult:
+        """Anuncia tudo o que há do item na mochila, por `unit` de ouro cada, por 2 dias."""
+        arg = {"name": name, "price": unit, "quote": br_number(unit)}
+        return await self._run(SELL_ITEM_JS, arg, ACT_BUDGET_S)
+
+    async def cancel_listing(self, name: str, unit: int) -> StepResult:
+        return await self._run(CANCEL_LISTING_JS, {"name": name, "quote": br_number(unit)},
+                               ACT_BUDGET_S)  # fmt: skip
+
+    async def new_request(self, name: str, unit: int, quantity: int) -> StepResult:
+        arg = {"name": name, "price": unit, "quantity": quantity, "quote": br_number(unit)}
+        return await self._run(NEW_REQUEST_JS, arg, ACT_BUDGET_S)
+
+    async def cancel_request(self, name: str, unit: int) -> StepResult:
+        return await self._run(CANCEL_REQUEST_JS, {"name": name, "quote": br_number(unit)},
+                               ACT_BUDGET_S)  # fmt: skip
 
     async def probe_forms(self, order_item: str, sell_items: list[str]) -> dict[str, Any]:
         """A sonda devolve a descrição crua (vai para um arquivo do slot, não para o painel)."""
