@@ -48,3 +48,27 @@ def test_script_sources_have_no_invalid_escapes(module: object) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", SyntaxWarning)
         compile(source, str(path), "exec")
+
+
+def test_fx_quality_script_only_touches_the_game_origin(tmp_path: Path) -> None:
+    from app.game import fx_quality_script
+
+    script = fx_quality_script("https://levelingidle2d.com.br/jogar", "baixo")
+    assert '=== "levelingidle2d.com.br"' in script
+    assert "'leveling.fx-quality', \"baixo\"" in script
+    if NODE is None:
+        return
+    # Roda no node com um location/localStorage de mentira: grava na origem do jogo e só nela.
+    for host, expected in (("levelingidle2d.com.br", "baixo"), ("accounts.google.com", "null")):
+        source = tmp_path / f"{host}.js"
+        source.write_text(
+            "const store = {}; globalThis.localStorage = {setItem: (k, v) => { store[k] = v; }};\n"
+            f"globalThis.location = {{hostname: '{host}'}};\n{script}\n"
+            "console.log(store['leveling.fx-quality'] ?? 'null');\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+            [str(NODE), str(source)], capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode == 0, result.stderr[-800:]
+        assert result.stdout.strip() == expected

@@ -145,6 +145,17 @@ class Driver(Protocol):
     async def screenshot(self) -> bytes | None: ...
 
 
+def fx_quality_script(game_url: str, level: str) -> str:
+    """Script que roda antes do jogo em cada página: grava a qualidade de efeitos que o jogo lê ao
+    carregar (a mesma opção das Configurações). Só na origem do jogo; qualquer outra página passa
+    reto."""
+    host, value = json.dumps(urlsplit(game_url).hostname or ""), json.dumps(level)
+    return (
+        f"(() => {{ try {{ if (location.hostname === {host}) "
+        f"localStorage.setItem('leveling.fx-quality', {value}); }} catch (e) {{}} }})();"
+    )
+
+
 def clear_profile_locks(profile: Path) -> None:
     """Um kill deixa SingletonLock/Socket/Cookie no perfil e o Chromium recusa abrir.
     Uma réplica só, update stop-first: ninguém mais usa este perfil."""
@@ -250,6 +261,10 @@ class GameDriver:
         self._ctx = ctx
         self._gone = False
         ctx.on("close", self._on_context_close)
+        if self._settings.game_fx_quality:
+            await ctx.add_init_script(
+                fx_quality_script(self._settings.game_url, self._settings.game_fx_quality)
+            )
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         for extra in ctx.pages:
             if extra is not page:

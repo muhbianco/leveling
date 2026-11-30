@@ -9,17 +9,23 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
 - Saiu da masmorra sem a rotina e ainda há chave = alguém saiu (o dono pela tela remota): a rotina
   desliga a própria chave e avisa (melhoria sobre a trade 1, que já parava nesse caso).
 - AFK ou modal desconhecido: para sem clicar. Nunca responde anti-AFK.
+- Personagem numa caçada comum (29/11: a rotina confundiu a caçada do dono em grupo com masmorra
+  e tirou o personagem dela): com pelo menos MIN_KEYS_TO_LEAVE_HUNT chaves, guarda a caçada
+  (`hunt-return.json` do slot, sobrevive a reinício), sai, gasta as chaves e volta para ela; com
+  menos, segue caçando. Sem achar a caçada atual, não sai.
 Enquanto gasta chave, a rotina de mercado fica pausada (as duas usam a mesma tela).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from playwright.async_api import Error as PlaywrightError
@@ -29,9 +35,9 @@ from app.market import model
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.policy import Phase
-from app.routines.dungeon_ui import DungeonUI, Node
+from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Node, Result
 from app.routines.flags import FlagStore
-from app.state import StateStore, utcnow_iso
+from app.state import StateStore, utcnow_iso, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +68,12 @@ BOSS_TIMEOUT_S = 180.0
 GROUP_RUN_TIMEOUT_S = 300.0
 MAX_ENTER_FAILS = 3
 RUN_RE = re.compile(r"corrida (\d+)")
+# Sair da caçada só com chave bastante: a caçada também dá chave, e sair a cada uma que cai tiraria
+# o personagem (e o grupo) da caçada toda hora. Na cidade, qualquer chave vale.
+MIN_KEYS_TO_LEAVE_HUNT = 5
+LEAVE_CONFIRM_S = 15.0
+RETURN_CONFIRM_S = 20.0
+MAX_RETURN_FAILS = 3
 
 
 class Slot(Protocol):
@@ -94,6 +106,23 @@ class DungeonState:
     stones: int = 0
     hud: str = ""
     last_loot: str = ""
+    return_to: str = ""
+
+
+def _read_spot(path: Path) -> HuntSpot | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        logger.warning("%s ilegível; a volta para a caçada fica sem destino", path.name)
+        return None
+    if not isinstance(raw, dict):
+        return None
+    op, dif = raw.get("op"), raw.get("dif")
+    if not isinstance(op, str) or not op or not isinstance(dif, str) or not dif:
+        return None
+    return HuntSpot(op, dif, str(raw.get("name") or op))
 
 
 class DungeonRunner:
@@ -109,8 +138,13 @@ class DungeonRunner:
         ui_lock: asyncio.Lock,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        spot_path: Path | None = None,
     ) -> None:
         self._settings = settings
+        self._spot_path = spot_path
+        self._spot: HuntSpot | None = None
+        self._spot_loaded = False
+        self._return_fails = 0
         self._ui = DungeonUI(browser)
         self._slot = slot
         self._store = store
@@ -162,6 +196,7 @@ class DungeonRunner:
         return None
 
     async def _step(self) -> float:
+        await self._load_spot()
         hud = await self._ui.state()
         if hud.afk:
             self.active = False
@@ -171,13 +206,15 @@ class DungeonRunner:
             self.active = False
             await self._set("parado", f"modal aberto no jogo: {'; '.join(hud.modals)}")
             return GATE_CHECK_S
-        if hud.in_dungeon:
+        if hud.in_hunt and hud.in_dungeon:
             # Já dentro (reinício do keeper no meio, ou o dono entrou): acompanha até o fim.
             self.active = True
             kind = "grupo" if "Auto-masmorra" in hud.hud else "chefe"
             await self._set("rodando", "acompanhando a masmorra em andamento")
             await self._follow(self.state.current or "?", kind, None)
             return 1.0
+        if hud.in_hunt:
+            return await self._from_hunt()
         async with self._ui_lock:
             opened, nodes = await self._ui.open_dungeons()
             if not opened.ok:
@@ -188,9 +225,16 @@ class DungeonRunner:
             queue = order_dungeons(nodes)
             if not queue:
                 await self._ui.close_panel()
-                self.active = False
-                await self._set("sem chaves", "nenhuma chave na bolsa")
-                return NO_KEYS_CHECK_S
+                spot = self._spot
+                if spot is None:
+                    self.active = False
+                    await self._set("sem chaves", "nenhuma chave na bolsa")
+                    return NO_KEYS_CHECK_S
+                self.active = True
+                await self._set("rodando", f"voltando para a caçada {spot.name}")
+                back = await self._ui.return_to_hunt(spot)
+                await self._ui.close_panel()
+                return await self._returned(spot, back)
             target = queue[0]
             self.active = True
             await self._set("rodando", f"entrando em {target.name} ({target.keys} chaves)")
@@ -216,12 +260,93 @@ class DungeonRunner:
         return 1.0
 
     async def _wait_inside(self) -> bool:
-        deadline = self._clock() + ENTER_CONFIRM_S
+        return await self._wait_hud(lambda s: s.in_hunt, ENTER_CONFIRM_S)
+
+    async def _wait_hud(self, done: Callable[[HudState], bool], seconds: float) -> bool:
+        deadline = self._clock() + seconds
         while self._clock() < deadline:
-            if (await self._ui.state()).in_dungeon:
+            if done(await self._ui.state()):
                 return True
             await self._sleep(0.5)
         return False
+
+    async def _from_hunt(self) -> float:
+        """Caçada comum, não masmorra. Com chave bastante: guarda a caçada, sai e gasta (volta no
+        fim, em `_step`); com pouca, segue caçando. Sem achar a caçada atual, não sai."""
+        async with self._ui_lock:
+            opened, nodes = await self._ui.open_dungeons()
+            if not opened.ok:
+                await self._ui.close_panel()
+                self.active = False
+                await self._set("erro", f"tela das masmorras: {opened.why}")
+                return GATE_CHECK_S
+            self.state.keys = {n.name: n.keys for n in nodes if n.keys > 0}
+            total = sum(self.state.keys.values())
+            if total < MIN_KEYS_TO_LEAVE_HUNT:
+                await self._ui.close_panel()
+                self.active = False
+                await self._set("caçando", f"{total} chaves na bolsa; sai da caçada para as "
+                                f"masmorras a partir de {MIN_KEYS_TO_LEAVE_HUNT}")  # fmt: skip
+                return NO_KEYS_CHECK_S
+            found, spot = await self._ui.hunt_spot()
+            if spot is None:
+                await self._ui.close_panel()
+                self.active = False
+                await self._set("parado", f"não achei a caçada atual ({found.why}); não saio dela")
+                return NO_KEYS_CHECK_S
+            await self._ui.close_panel()
+            self.active = True
+            await self._save_spot(spot)
+            await self._set("rodando", f"saindo da caçada {spot.name} para gastar {total} chaves")
+            left = await self._ui.leave()
+        if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt, LEAVE_CONFIRM_S):
+            await self._save_spot(None)
+            self.active = False
+            await self._set("erro", f"não consegui sair da caçada ({left.why or 'continua nela'})")
+            return NO_KEYS_CHECK_S
+        await self._event(
+            f"Masmorras: saí da caçada {spot.name} com {total} chaves; volto quando acabarem"
+        )
+        return 1.0
+
+    async def _returned(self, spot: HuntSpot, back: Result) -> float:
+        """Depois do clique de voltar: confere que entrou na caçada guardada."""
+        if back.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
+            self._return_fails = 0
+            await self._save_spot(None)
+            self.active = False
+            await self._event(f"Masmorras: chaves gastas; voltei para a caçada {spot.name}")
+            await self._set("caçando", f"de volta à caçada {spot.name}")
+            return NO_KEYS_CHECK_S
+        self._return_fails += 1
+        why = back.why or "não entrou"
+        if self._return_fails >= MAX_RETURN_FAILS:
+            self._return_fails = 0
+            await self._save_spot(None)
+            self.active = False
+            await self._set("parado", f"não consegui voltar para a caçada {spot.name} ({why}); "
+                            "volte pela tela remota")  # fmt: skip
+            return GATE_CHECK_S
+        await self._event(f"Masmorras: não consegui voltar para {spot.name} ({why}); tento de novo")
+        return 10.0
+
+    async def _load_spot(self) -> None:
+        if self._spot_loaded:
+            return
+        self._spot_loaded = True
+        if self._spot_path is not None:
+            self._spot = await asyncio.to_thread(_read_spot, self._spot_path)
+            self.state.return_to = self._spot.name if self._spot else ""
+
+    async def _save_spot(self, spot: HuntSpot | None) -> None:
+        self._spot = spot
+        self.state.return_to = spot.name if spot else ""
+        if self._spot_path is None:
+            return
+        if spot is None:
+            await asyncio.to_thread(self._spot_path.unlink, missing_ok=True)
+        else:
+            await asyncio.to_thread(write_json_atomic, self._spot_path, asdict(spot))
 
     async def _follow(self, name: str, kind: str, keys_before: int | None) -> None:
         """Acompanha a masmorra até sair dela. Chefe: sai no "Voltando"/portal. Grupo: deixa o
@@ -261,7 +386,7 @@ class DungeonRunner:
                     await self._record(name, "ok", now - run_started, None, stones_before, "")
                     stones_before = self._feed.view.materials.get(model.STONE)
                 last_run, run_started = match.group(1), now
-            if not hud.in_dungeon:
+            if not hud.in_hunt:
                 out_since = out_since or now
                 if now - out_since >= OUT_GRACE_S:
                     await self._outside(name, now - run_started, stones_before)
@@ -358,4 +483,5 @@ class DungeonRunner:
             "stones": s.stones,
             "hud": s.hud,
             "last_loot": s.last_loot,
+            "return_to": s.return_to,
         }

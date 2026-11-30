@@ -531,6 +531,7 @@ const MARKET_STATES = {
   ativo: ["Ativo", "ok"],
   rodando: ["Rodando", "ok"],
   "sem chaves": ["Sem chaves", "off"],
+  "caçando": ["Caçando", "ok"],
   erro: ["Erro", "bad"],
 };
 
@@ -557,7 +558,8 @@ function renderDungeons(d) {
   const badge = $("dungeon-state");
   badge.textContent = label;
   badge.className = `badge ${tone}`;
-  $("dungeon-reason").textContent = d.reason || "";
+  const back = d.return_to ? ` · volta para ${d.return_to}` : "";
+  $("dungeon-reason").textContent = `${d.reason || ""}${back}`;
   $("dungeon-now").textContent = d.active && d.current ? `${d.current} · ${d.hud || ""}` : "—";
   const keys = Object.entries(d.keys || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
   $("dungeon-keys").textContent = keys.length ? keys.join(" · ") : "—";

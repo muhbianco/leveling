@@ -819,6 +819,16 @@ Cada fase só começa com a anterior aceita.
 - **Pausa do mercado:** o mercado pausa enquanto há chave sendo gasta (pedido do dono: "se não o
   robo não vai ter tempo de fazer chave e mercado"). As duas rotinas dividem um lock da página, e
   o mercado confere a pausa de novo depois de pegar a tela.
+- **1ª vez ligada (29/11, 21:18–21:25, desligada pelo dono):**
+  - O personagem caçava em grupo. A rotina leu o botão "Sair da caçada" como masmorra, acompanhou
+    a caçada por 180 s e saiu dela ("? passou de 180 s; saindo"). Nenhuma chave foi gasta.
+  - O ping do jogo ficou em 11 a 25 s: duas vagas no teto de 2,5 CPU, com os efeitos no "alto".
+    O mercado deu 6 timeouts seguidos e a masmorra deu "tela interrompida".
+- **Ajustes (dono: "pode fazer os ajustes pra todos slots do keeper"):**
+  - masmorra só pelo contador do HUD;
+  - na caçada comum, com 5 chaves ou mais, guarda a caçada, sai, gasta e volta para ela;
+  - efeitos do jogo no "baixo" em todos os slots;
+  - teto de CPU 3,5.
 
 ### F3 — Correio e materiais
 

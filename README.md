@@ -218,6 +218,18 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - Masmorra em grupo: deixa o auto-masmorra encadear e só sai em Portal Vermelho.
   - Mais de 3 min no chefe (5 min por corrida em grupo) sai sozinho.
   - Cada corrida vai para o livro (`dungeon_runs`: resultado, tempo, pedras ganhas).
+  - **Em masmorra** é só com o contador do HUD ("luta X de Y", "corrida N"). O botão "Sair da
+    caçada" aparece também na caçada comum: em 29/11 a rotina leu a caçada do dono em grupo como
+    masmorra e tirou o personagem dela.
+  - **Personagem numa caçada comum:**
+    - com 5 chaves ou mais: guarda a caçada (`/data/slots/<n>/hunt-return.json`, sobrevive a
+      reinício), sai, gasta as chaves e volta para ela;
+    - com menos de 5: segue caçando e confere de novo em 5 min;
+    - sem achar a caçada atual no atlas: não sai;
+    - 3 tentativas de volta sem entrar: para e pede a volta pela tela remota.
+- **Efeitos do jogo no "baixo"** em todos os slots (`GAME_FX_QUALITY`, padrão `baixo`; vazio não
+  mexe). É a mesma opção das Configurações do jogo e só vale no navegador do keeper. No "alto" (o
+  padrão no PC), com duas vagas e as masmorras, o ping foi a 11–25 s em 29/11.
 - **Livro:** `/data/slots/<n>/market.db` (SQLite, 600).
   - O que guarda: lotes de cristal com custo, ordens do robô, ciclos com lucro, fills, decisões,
     série de preços e corridas de masmorra.
@@ -353,5 +365,5 @@ wsl -e docker build -t leveling-keeper:local .
 | Pedido de acesso sem WhatsApp | conferir `PLAYER_PHONES` do dono da instância e os `WUZAPI_*` do arquivo; o evento do dono diz qual foi ("sem WhatsApp cadastrado", "o WhatsApp falhou"…) |
 | Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
 | Desligar tudo | `docker service scale leveling_keeper=0` (religar com `=1`) |
-| Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. ~1 núcleo e ~750 MB por instância jogando; limite 2 CPU / 3 GB |
+| Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 3,5 CPU / 4 GB (`infra/docker-stack.yml`) |
 | Logs | `docker service logs leveling_keeper`. Nunca contêm senha; o login loga só o tipo do erro |

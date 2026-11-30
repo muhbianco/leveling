@@ -18,6 +18,7 @@ from app.market.ui import BENIGN_MODALS, Page
 
 STATE_JS = """({benign}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const shown = (sel) => [...document.querySelectorAll(sel)].some(vis);
   const benignRe = new RegExp(benign);
   const hudEl = document.querySelector('.slHudCounts');
   return {
@@ -28,9 +29,91 @@ STATE_JS = """({benign}) => {
       .filter((m) => vis(m) && !benignRe.test(m.innerText) && !/Sair da caçada/i.test(m.innerText))
       .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' ')),
     hud: hudEl ? hudEl.innerText.replace(/\\n/g, ' | ') : '',
-    inDg: [...document.querySelectorAll('.slHudQbLeave')].some(vis),
+    inHunt: shown('.slHudQbLeave'),
+    inDg: shown('.slHudCountAuto'),
   };
 }"""
+
+# Painel das caçadas (o mesmo das masmorras) aberto na aba "Caçadas", a 1ª: o ícone dela é o portal
+# comum (a de masmorras é o chefe; a da fenda, o portal vermelho). No atlas, cada caçada é um
+# `button.slAtlasNode` com `data-op` (id) e `data-state` (live = onde o personagem está,
+# available, locked); só aparecem as da dificuldade escolhida no trilho (`button.slAtlasRank`,
+# `data-dif`). A faixa `.slAtlasLive` diz a dificuldade da caçada atual. Lido do bundle público
+# (rift-*.js e app-core-*.js) em 29/11.
+_OPEN_HUNTS = """
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const panel = () => document.querySelector('.slWin.slPanel-hunts');
+  let w = panel();
+  if (!w) {
+    const dock = [...document.querySelectorAll('button.slHudDockBtn')]
+      .find((b) => b.dataset.cat === 'adventure');
+    if (!dock) return {ok: false, why: 'sem_dock'};
+    dock.click();
+    await sl(600);
+    const item = [...document.querySelectorAll('button.slHudDrawerItem')]
+      .filter(vis).find((b) => /^Caçadas/i.test((b.innerText || '').trim()));
+    if (!item) return {ok: false, why: 'sem_cacadas'};
+    item.click();
+    for (let i = 0; i < 30 && !(w = panel()); i += 1) await sl(250);
+    if (!w) return {ok: false, why: 'sem_painel'};
+    await sl(600);
+  }
+  const label = [...w.querySelectorAll('.slHuntTabLabel')]
+    .find((l) => ((l.querySelector('img') || {}).src || '').endsWith('/portal.png'));
+  if (!label) return {ok: false, why: 'sem_aba_cacadas'};
+  (label.closest('button,[role=tab],.slTab') || label).click();
+  let rail = null;
+  for (let i = 0; i < 20 && !rail; i += 1) {
+    await sl(300);
+    rail = w.querySelector('.slAtlasRail');
+  }
+  if (!rail) return {ok: false, why: 'sem_trilho'};
+  const pickDif = async (dif) => {
+    const b = [...w.querySelectorAll('button.slAtlasRank')].find((x) => x.dataset.dif === dif);
+    if (!b) return false;
+    if (b.getAttribute('aria-selected') !== 'true') { b.click(); await sl(700); }
+    return true;
+  };
+  const node = (pred) => [...w.querySelectorAll('button.slAtlasNode')].find(pred);
+"""
+
+HUNT_SPOT_JS = (
+    "async () => {"
+    + _OPEN_HUNTS
+    + """
+  const live = [...w.querySelectorAll('.slAtlasLive')].find(vis);
+  if (!live || !live.dataset.dif) return {ok: false, why: 'sem_cacada_atual'};
+  const dif = live.dataset.dif;
+  if (!(await pickDif(dif))) return {ok: false, why: 'sem_dificuldade'};
+  const here = node((b) => b.dataset.state === 'live');
+  if (!here || !here.dataset.op) return {ok: false, why: 'sem_no_atual'};
+  return {ok: true, op: here.dataset.op, dif, name: here.getAttribute('aria-label') || ''};
+}"""
+)
+
+RETURN_HUNT_JS = (
+    "async ({op, dif}) => {"
+    + _OPEN_HUNTS
+    + """
+  if (!(await pickDif(dif))) return {ok: false, why: 'sem_dificuldade'};
+  const target = node((b) => b.dataset.op === op);
+  if (!target) return {ok: false, why: 'sem_no'};
+  if (target.dataset.state === 'live') return {ok: true, why: 'ja_esta'};
+  if (target.dataset.state !== 'available') return {ok: false, why: 'estado_' + target.dataset.state};
+  target.click();
+  let enter = null;
+  for (let i = 0; i < 12 && !enter; i += 1) {
+    await sl(300);
+    enter = [...w.querySelectorAll('.slAtlasEnter')].find((b) => vis(b) && b.dataset.op === op);
+  }
+  if (!enter) return {ok: false, why: 'sem_entrar'};
+  if (enter.disabled) return {ok: false, why: 'entrar_desligado'};
+  enter.click();
+  await sl(1500);
+  return {ok: true, why: 'entrou'};
+}"""
+)
 
 OPEN_DUNGEONS_JS = """async () => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -154,7 +237,20 @@ class HudState:
     afk: bool = False
     modals: tuple[str, ...] = ()
     hud: str = ""
+    # Numa caçada qualquer (botão "Sair da caçada" no HUD). Masmorra é só com o contador do chefe
+    # automático ou do auto-masmorra: o botão aparece também na caçada comum, e em 29/11 a rotina
+    # tratou a caçada do dono em grupo como masmorra e tirou o personagem dela.
+    in_hunt: bool = False
     in_dungeon: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HuntSpot:
+    """A caçada em que o personagem estava, para voltar depois das masmorras."""
+
+    op: str
+    dif: str
+    name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,8 +280,22 @@ class DungeonUI:
             afk=bool(raw.get("afk")),
             modals=tuple(str(m) for m in raw.get("modals") or ()),
             hud=str(raw.get("hud") or ""),
+            in_hunt=bool(raw.get("inHunt")),
             in_dungeon=bool(raw.get("inDg")),
         )
+
+    async def hunt_spot(self) -> tuple[Result, HuntSpot | None]:
+        raw = await self._page.evaluate(HUNT_SPOT_JS)
+        result = _result(raw)
+        if not result.ok or not isinstance(raw, dict):
+            return result, None
+        op, dif = raw.get("op"), raw.get("dif")
+        if not isinstance(op, str) or not op or not isinstance(dif, str) or not dif:
+            return Result(False, "resposta_invalida"), None
+        return result, HuntSpot(op, dif, str(raw.get("name") or op))
+
+    async def return_to_hunt(self, spot: HuntSpot) -> Result:
+        return _result(await self._page.evaluate(RETURN_HUNT_JS, {"op": spot.op, "dif": spot.dif}))
 
     async def open_dungeons(self) -> tuple[Result, list[Node]]:
         raw = await self._page.evaluate(OPEN_DUNGEONS_JS)

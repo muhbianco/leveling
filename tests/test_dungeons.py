@@ -51,6 +51,10 @@ class Game:
     current: str | None = None
     since: float = 0.0
     runs_left: int = 0
+    # Caçada comum em que o personagem está (o `data-op` do atlas), fora das masmorras.
+    hunting: str | None = None
+    spot_ok: bool = True
+    return_ok: bool = True
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -74,7 +78,19 @@ class Game:
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if script == dui.STATE_JS:
             inside, hud = self.hud()
-            return {"afk": self.afk, "modals": [], "hud": hud, "inDg": inside}
+            in_hunt = inside or self.hunting is not None
+            return {"afk": self.afk, "modals": [], "hud": hud, "inHunt": in_hunt, "inDg": inside}
+        if script == dui.HUNT_SPOT_JS:
+            self.calls.append("spot")
+            if self.hunting is None or not self.spot_ok:
+                return {"ok": False, "why": "sem_cacada_atual"}
+            return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}"}
+        if script == dui.RETURN_HUNT_JS:
+            self.calls.append(f"return:{arg['op']}:{arg['dif']}")
+            if not self.return_ok:
+                return {"ok": False, "why": "estado_locked"}
+            self.hunting = arg["op"]
+            return {"ok": True, "why": "entrou"}
         if script == dui.OPEN_DUNGEONS_JS:
             self.calls.append("open")
             nodes = [{"name": n, "keys": k, "level": "Nv 1"} for n, k in self.keys.items()]
@@ -91,6 +107,10 @@ class Game:
                 self.keys[name] -= 1
             return {"ok": True, "why": "grupo" if grouped else "chefe", "detail": ["Entrar", "1"]}
         if script == dui.LEAVE_JS:
+            if self.current is None and self.hunting is not None:
+                self.calls.append("leave-hunt")
+                self.hunting = None
+                return {"ok": True}
             self.calls.append("leave")
             if self.current is not None and self.current not in self.group:
                 self.feed.view.materials[model.STONE] = (
@@ -114,6 +134,7 @@ class World:
     store: StateStore
     ledger: Ledger
     clock: Clock
+    dir: Path
 
 
 def build(tmp_path: Path, keys: dict[str, int], **game: Any) -> World:
@@ -137,8 +158,9 @@ def build(tmp_path: Path, keys: dict[str, int], **game: Any) -> World:
         clock.now += seconds
 
     runner = DungeonRunner(settings, g, FakeSlot(), store, feed, ledger, flags, asyncio.Lock(),
-                           clock=clock, sleep=sleep)  # fmt: skip
-    return World(runner, g, flags, store, ledger, clock)
+                           clock=clock, sleep=sleep,
+                           spot_path=tmp_path / "hunt-return.json")  # fmt: skip
+    return World(runner, g, flags, store, ledger, clock, tmp_path)
 
 
 @pytest.fixture
@@ -158,7 +180,7 @@ def make(tmp_path: Path) -> Iterator[Any]:
 async def run_until_idle(w: World, ticks: int = 60) -> None:
     for _ in range(ticks):
         await w.runner.tick()
-        if w.runner.state.state in ("sem chaves", "parado"):
+        if w.runner.state.state in ("sem chaves", "parado", "caçando"):
             return
     raise AssertionError(f"não parou: {w.runner.status()}")
 
@@ -264,3 +286,62 @@ async def test_restart_inside_a_dungeon_follows_it_to_the_end(make: Any) -> None
     await run_until_idle(w)
     assert w.game.entered == ["Ogro Tirano"]  # acompanhou a luta e depois gastou a que sobrou
     assert w.game.calls.count("leave") == 2
+
+
+async def test_a_hunt_is_not_a_dungeon_keys_are_spent_and_the_character_goes_back(
+    make: Any,
+) -> None:
+    # 29/11 21:19: o personagem caçava em grupo; o botão "Sair da caçada" foi lido como masmorra e
+    # a rotina tirou ele da caçada sem volta. Agora: guarda a caçada, sai, gasta e volta.
+    w = make({"Ogro Tirano": 5}, hunting="op-arauto")
+    await run_until_idle(w)
+    assert w.game.calls[:3] == ["open", "spot", "close"]
+    assert w.game.calls[3] == "leave-hunt"
+    assert w.game.entered == ["Ogro Tirano"] * 5
+    assert w.game.calls[-2:] == ["return:op-arauto:d3", "close"]
+    assert w.game.hunting == "op-arauto"
+    assert w.runner.state.state == "caçando" and not w.runner.active
+    assert not (w.dir / "hunt-return.json").exists()
+    said = events(w)
+    assert any("saí da caçada Arauto · op-arauto com 5 chaves" in m for m in said)
+    assert any("voltei para a caçada Arauto · op-arauto" in m for m in said)
+
+
+async def test_few_keys_keep_the_character_hunting(make: Any) -> None:
+    w = make({"Ogro Tirano": 2, "Rei da Ruína": 2}, hunting="op-arauto")
+    await w.runner.tick()
+    assert "leave-hunt" not in w.game.calls and w.game.entered == []
+    assert w.game.hunting == "op-arauto"
+    assert w.runner.state.state == "caçando" and "4 chaves" in w.runner.state.reason
+    assert w.runner.pause_reason() is None  # o mercado segue
+
+
+async def test_unknown_hunt_is_never_left(make: Any) -> None:
+    w = make({"Ogro Tirano": 9}, hunting="op-arauto", spot_ok=False)
+    await w.runner.tick()
+    assert "leave-hunt" not in w.game.calls and w.game.hunting == "op-arauto"
+    assert "não achei a caçada atual" in w.runner.state.reason and not w.runner.active
+
+
+async def test_the_way_back_survives_a_restart(make: Any) -> None:
+    w = make({"Ogro Tirano": 6}, hunting="op-arauto")
+    for _ in range(3):  # sai da caçada e entra na 1ª masmorra
+        await w.runner.tick()
+    spot = w.dir / "hunt-return.json"
+    assert '"op-arauto"' in spot.read_text(encoding="utf-8")
+    assert w.runner.status()["return_to"] == "Arauto · op-arauto"
+    # O keeper reinicia no meio: o runner novo lê o destino do arquivo e volta no fim.
+    reborn = DungeonRunner(w.runner._settings, w.game, FakeSlot(), w.store, w.runner._feed,
+                           w.ledger, w.flags, asyncio.Lock(), clock=w.clock,
+                           sleep=w.runner._sleep, spot_path=spot)  # fmt: skip
+    w.runner = reborn
+    await run_until_idle(w)
+    assert w.game.hunting == "op-arauto" and not spot.exists()
+
+
+async def test_failed_return_gives_up_after_three_tries(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-arauto", return_ok=False)
+    await run_until_idle(w, ticks=80)
+    assert [c for c in w.game.calls if c.startswith("return:")] == ["return:op-arauto:d3"] * 3
+    assert w.runner.state.state == "parado" and "volte pela tela remota" in w.runner.state.reason
+    assert w.game.hunting is None

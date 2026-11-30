@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")
 
     game_url: str = "https://levelingidle2d.com.br/jogar"
+    # Efeitos do jogo no navegador do keeper (dono, 29/11: "todos os slots"). É a mesma opção das
+    # Configurações do jogo (Efeitos: Alto/Médio/Baixo, `leveling.fx-quality` no localStorage) e só
+    # vale aqui, não no aparelho do jogador. O WebGL roda em software, e no "alto" (o padrão no PC:
+    # luzes, partículas, tremor) a CPU ia ao teto e o ping a 11 a 25 s. Vazio = não mexe.
+    game_fx_quality: Literal["", "alto", "medio", "baixo"] = "baixo"
     # Xvfb + X0tigervnc são do container; no desenvolvimento ficam desligados.
     manage_display: bool = True
     # Slot N usa a tela :(display_base + N - 1) e o servidor VNC em vnc_port_base + N - 1.

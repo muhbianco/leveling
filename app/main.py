@@ -104,7 +104,8 @@ def runtime_factory(
             flags = FlagStore(slot_dir / "routines.json")
             await asyncio.to_thread(flags.load)
             ui_lock = asyncio.Lock()
-            dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock)
+            dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock,
+                                     spot_path=slot_dir / "hunt-return.json")  # fmt: skip
             market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger, flags,
                                   ui_lock, paused_by=dungeons.pause_reason,
                                   probe_path=slot_dir / "probe-forms-2.json")  # fmt: skip
