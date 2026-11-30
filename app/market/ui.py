@@ -760,6 +760,10 @@ CANCEL_REQUEST_JS = """async ({name, quote, until}) => {
   if (mine) { mine.click(); await sl(900); }
   const cards = [...w.querySelectorAll('*')].filter((n) => txt(n).startsWith(name) && /Retido/i.test(txt(n))
     && txt(n).includes(quote) && [...n.querySelectorAll('button')].filter((x) => txt(x) === 'Cancelar').length === 1);
+  // Cada cartão casa também pelos ancestrais com um só "Cancelar": conta os botões distintos. Mais de
+  // um = há outro pedido com o mesmo nome e preço (pode ser do dono): não cancela nenhum (G5).
+  const btns = new Set(cards.map((n) => [...n.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar')));
+  if (btns.size > 1) return {ok: false, why: 'ambiguo'};
   const card = cards.sort((a, b) => txt(a).length - txt(b).length)[0];
   if (!card) return {ok: false, why: 'nao_achei'};
   if (Date.now() > until) return {ok: false, why: 'prazo'};

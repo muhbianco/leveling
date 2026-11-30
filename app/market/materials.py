@@ -12,7 +12,8 @@
 - **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio sem ouro para as compras
   dele, o pedido de chave que mais segura ouro sai (um por olhada) e nada de chave é comprado.
 - **Pedras:** tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em
-  ouro de outro jogador, com piso de 150k. Anúncio do robô parado mais de 5% acima disso por 6 h
+  ouro de outro jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta),
+  com piso de 150k. Anúncio do robô parado mais de 5% acima disso por 6 h
   sai da vitrine (as pedras voltam pelo correio e são anunciadas de novo no preço do momento).
 - Chave cujo id na bolsa ainda não foi confirmado pelo protocolo (nome e id juntos num pedido ou
   anúncio) não é comprada: com o id errado a bolsa leria 0 e o robô compraria sem parar.
@@ -23,6 +24,7 @@ Função pura, como `engine.py`; `check` é a trava (G4/G5 do plano) e confere t
 from __future__ import annotations
 
 import math
+import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -33,6 +35,11 @@ KEY_TARGET = 200
 KEY_CEILING_SHARE = 0.818
 KEY_FISH_SHARE = 0.70
 STONE_FLOOR = 150_000
+# Anúncio de Pedra mais de 10% abaixo da mediana dos 5 mais baratos não dá o preço (30/11): um
+# anúncio isolado barato (despejo ou isca, mesmo de 1 pedra) puxaria a bolsa inteira para baixo, e
+# a retirada depois de 6 h seguiria a queda. É a mesma ideia da isca no câmbio.
+STONE_REFERENCE_ROWS = 5
+STONE_OUTLIER_SHARE = 0.10
 # Pedido de chave fora do topo sobe para 1 acima do rival, no máximo 1 vez por hora por pedido.
 REQUEST_MIN_AGE_S = 60 * 60.0
 # Anúncio de Pedra do robô mais de 5% acima do preço do momento por 6 h sai da vitrine.
@@ -141,13 +148,16 @@ class Plan:
 
 
 def stone_price(offers: Sequence[Offer] | None) -> int | None:
-    """1 abaixo do menor anúncio em ouro de outro jogador, nunca abaixo do piso."""
+    """1 abaixo do menor anúncio em ouro de outro jogador que não esteja isolado bem abaixo dos
+    outros (mais de 10% abaixo da mediana dos 5 mais baratos), nunca abaixo do piso."""
     if offers is None:
         return None
-    units = [o.unit for o in offers if o.unit > 0 and o.quantity > 0]
+    units = sorted(o.unit for o in offers if o.unit > 0 and o.quantity > 0)
     if not units:
         return None
-    return max(STONE_FLOOR, min(units) - 1)
+    reference = statistics.median(units[:STONE_REFERENCE_ROWS])
+    valid = [u for u in units if u >= reference * (1 - STONE_OUTLIER_SHARE)]
+    return max(STONE_FLOOR, min(valid) - 1)
 
 
 def key_ceiling(price: int) -> int:

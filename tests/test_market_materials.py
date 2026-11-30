@@ -53,6 +53,17 @@ def test_stone_price_is_one_below_the_cheapest_other_listing_with_a_floor() -> N
     assert materials.stone_price(None) is None
 
 
+def test_an_isolated_cheap_stone_listing_does_not_set_the_price() -> None:
+    # 30/11: um anúncio barato isolado (mesmo de 1 pedra, ou dois iguais) puxaria a bolsa inteira.
+    bait = (Offer(160_000, 1, "isca"), Offer(160_000, 1, "isca"), Offer(250_000, 9, "a"),
+            Offer(252_000, 4, "b"), Offer(255_000, 30, "c"))  # fmt: skip
+    assert materials.stone_price(bait) == 249_999
+    assert materials.stone_price((Offer(180_000, 1, "x"), Offer(250_000, 3, "a"))) == 249_999
+    # Mercado caindo de verdade (todos perto): o mais barato vale.
+    falling = (Offer(238_000, 5, "a"), Offer(240_000, 5, "b"), Offer(246_000, 5, "c"))
+    assert materials.stone_price(falling) == 237_999
+
+
 def test_key_ceiling_and_fishing_price() -> None:
     assert materials.key_ceiling(254_999) == 208_589  # 0,9 / 1,1 da Pedra
     assert materials.key_unit(175_000, 208_589) == 175_001

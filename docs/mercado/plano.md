@@ -895,7 +895,10 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
 - **Leitura pelo protocolo:** a tela só dispara a busca; a vitrine vem em `MarketPage`, os pedidos
   de todo mundo em `MarketOrderPage` e os do robô em `MarketMyOrders`.
 - **Pedra:** tudo o que está na bolsa, por 2 dias, a 1 abaixo do menor anúncio em ouro de outro
-  jogador (piso 150k). Anúncio do robô mais de 5% acima disso por 6 h sai e volta mais barato.
+  jogador (piso 150k). Anúncio isolado mais de 10% abaixo da mediana dos 5 mais baratos não dá o
+  preço (30/11, revisão: um anúncio de 1 pedra puxaria a bolsa inteira). Anúncio do robô mais de 5%
+  acima disso por 6 h sai e volta mais barato. Cancelar pedido de chave com outro igual na tela
+  (mesmo nome e preço, pode ser do dono) recusa ("ambiguo"), como já fazia o anúncio.
 - **Chaves:** alvo de 200 somadas (bolsa + o que falta chegar dos pedidos do robô). Teto 0,818 ×
   Pedra; 1 acima do melhor pedido alheio; sem rival, 70% do teto. A falta se divide entre as
   chaves, da mais barata para a mais cara. Ouro: acima da base e fora das recompras que esperam.

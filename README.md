@@ -220,8 +220,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       conseguir ordenar e com mais anúncios do que a página traz, a cotação fica para a próxima
       olhada.
     - **Pedra:** tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em
-      ouro de outro jogador (piso 150k). Anúncio do robô mais de 5% acima disso por 6 h sai da
-      vitrine e volta mais barato.
+      ouro de outro jogador (piso 150k). Anúncio isolado mais de 10% abaixo da mediana dos 5 mais
+      baratos não dá o preço (isca ou despejo). Anúncio do robô mais de 5% acima disso por 6 h sai
+      da vitrine e volta mais barato. Cancelar pedido de chave com outro igual (nome e preço, pode
+      ser do dono) não cancela nenhum.
     - **Chaves:** alvo de 200 somando as 4 (bolsa + o que falta chegar dos pedidos do robô).
       Pedido de compra 1 acima do melhor pedido alheio, até o teto de 0,818 × Pedra (1 Pedra por
       chave, taxa de 10% e 10% de margem); sem rival, pesca a 70% do teto. A falta se divide
