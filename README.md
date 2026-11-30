@@ -183,12 +183,15 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   DOM (`element.click()`, `isTrusted=false`; nada fica injetado).
 - **O que continua igual:** sem disfarce, sem simular presença e sem responder anti-AFK. AFK,
   modal desconhecido ou janela aberta = não mexe.
-- **Duas chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
+- **Três chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
   `/data/slots/<n>/routines.json` e desligadas até o dono ligar:
   - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro; Pedra de Encantamento à venda e chaves
     das 4 masmorras de Pedra compradas até 200 com o ouro que sobra.
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
+  - **Lucro em ouro** (30/11): a sobra de cada volta fica em ouro. O ouro de giro não abre compra
+    nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem iguais.
+    Desligada, a sobra volta a virar cristal (compra nova com o ouro acima da base).
 - **As duas não disputam a tela:** um lock único da página; enquanto a rotina de masmorras gasta
   chave, o mercado fica pausado e volta quando acabam as chaves.
 - **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela

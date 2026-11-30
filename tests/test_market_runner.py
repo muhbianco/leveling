@@ -4,7 +4,7 @@ import asyncio
 import itertools
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -789,3 +789,45 @@ async def test_the_wallet_counts_what_is_left_of_requests_keys_and_listed_stones
     keys = sum(n for d, n in w.feed.view.materials.items() if d.startswith("chave-"))
     assert point.keys == keys >= 30
     assert point.listed_stones == 10
+
+
+async def test_gold_profit_flag_keeps_the_spare_gold_out_of_new_bids(world: World) -> None:
+    # Lucro em ouro (30/11): com a chave ligada no painel o ouro de giro não abre compra nova (a
+    # sobra fica em ouro); as vendas seguem iguais.
+    w = world
+    await w.flags.set(gold_profit=True)
+    await settle(w)
+    assert not [o for o in w.ledger.open_orders() if o.side == "compra"]
+    assert [o for o in w.ledger.open_orders() if o.side == "venda"]
+    notes = w.runner.status()["notes"]
+    assert "lucro em ouro: a sobra fica em ouro, sem compra nova de cristal" in notes
+
+
+@pytest.mark.parametrize("gold_profit", [False, True])
+async def test_gold_profit_does_not_take_key_gold_for_an_empty_bid_slot(
+    world: World, gold_profit: bool
+) -> None:
+    # Sem compra nova no câmbio, vaga de compra sem ouro para 5💎 não cancela pedido de chave (senão
+    # o pedido saía, o ouro ficava parado e o pedido voltava na olhada seguinte).
+    w = world
+    await w.flags.set(gold_profit=True)  # sem compras novas: as 6 vagas de compra ficam livres
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
+                                                               200, "maraad")]}  # fmt: skip
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    (request,) = w.ledger.open_goods("pedido")
+    assert not [o for o in w.ledger.open_orders() if o.side == "compra"]
+    await w.flags.set(gold_profit=gold_profit)
+    # O ouro livre cai abaixo de um lote de 5 acima da base (e não há recompra esperando).
+    assert w.feed.view.wallet is not None
+    w.feed.view.wallet = replace(w.feed.view.wallet, gold=30_000_000 + 1_000_000)
+    w.browser.calls.clear()
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    cancelled = [c for c in w.browser.calls if c.startswith("cancelar:Chave")]
+    assert bool(cancelled) is not gold_profit
+    if gold_profit:
+        assert [g.game_id for g in w.ledger.open_goods("pedido")] == [request.game_id]

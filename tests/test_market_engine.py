@@ -829,3 +829,39 @@ def test_with_no_lot_in_profit_the_one_that_may_pivot_sells_at_a_loss() -> None:
     ask = next(a for a in proposed.actions if a.side is Side.ASK)
     assert ask.lot_id == 2 and ask.pivot  # o travado vende com até 5% de prejuízo
     assert ask.unit >= math.ceil(730_000 * (1 - engine.PIVOT_SELL_LOSS))
+
+
+# --- lucro em ouro (30/11) -----------------------------------------------------------------------
+# Dono: "o script do keeper lucra em diamante, vamos lucrar em ouro agora pra equilibrar". A sobra
+# de cada volta virava compra nova de cristal; com a chave ligada ela fica em ouro.
+
+
+def test_gold_profit_keeps_the_spare_gold_and_still_rebuys() -> None:
+    wallet = Wallet(gold=50_000_000, diamonds=323)  # 20M de giro, nenhuma recompra esperando
+    crystal = engine.plan(snap(rebuy_book(666_000), [], wallet=wallet, trend=FLAT))
+    first = next(a for a in crystal.actions if a.side is Side.BID)
+    assert first.reason == "comprar com ouro de giro"
+    gold = engine.plan(replace(snap(rebuy_book(666_000), [], wallet=wallet, trend=FLAT),
+                               gold_profit=True))  # fmt: skip
+    assert not [a for a in gold.actions if a.side is Side.BID]
+    assert "lucro em ouro: a sobra fica em ouro, sem compra nova de cristal" in gold.notes
+    # A recompra do lote vendido segue: é ela que fecha a volta e deixa a diferença em ouro.
+    sold = lot(6, 10, 659_999, LotState.BUYING, sale=799_999)
+    s = replace(snap(rebuy_book(666_000), [sold], wallet=wallet, trend=FLAT), gold_profit=True)
+    (post,) = [a for a in engine.plan(s).actions if a.side is Side.BID]
+    assert (post.kind, post.lot_id, post.diamonds, post.unit) == (Kind.POST, 6, 10, 666_001)
+
+
+def test_gold_profit_cancels_the_open_fresh_bid_and_leaves_the_rebuy() -> None:
+    fresh_lot = Lot(90, 5, LotState.BUYING, None, None, 80, "compra", None, 0.0, 0.0)
+    rebuy_lot = replace(lot(91, 10, 659_999, LotState.BUYING, sale=799_999), listing_id=81)
+    robot = [bid_order(80, 5, 666_001, lot_id=90), bid_order(81, 10, 666_001, lot_id=91),
+             replace(bid_order(82, 5, 666_001, lot_id=0), lot_id=None)]  # fmt: skip
+    s = replace(snap(rebuy_book(666_000), [fresh_lot, rebuy_lot], wallet=RICH, robot=robot,
+                     trend=FLAT), gold_profit=True)  # fmt: skip
+    proposed = engine.plan(s)
+    cancels = [(a.kind, a.listing_id, a.reason) for a in proposed.actions]
+    assert cancels == [(Kind.CANCEL, 80, engine.GOLD_PROFIT_REASON),
+                       (Kind.CANCEL, 82, engine.GOLD_PROFIT_REASON)]  # fmt: skip
+    allowed, refused = guard.check(proposed, s)
+    assert len(allowed) == 2 and not refused

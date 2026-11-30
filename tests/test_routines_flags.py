@@ -35,3 +35,19 @@ def test_unreadable_or_odd_file_means_all_off(tmp_path: Path) -> None:
     path.write_text(json.dumps({"market": "true", "dungeons": 1}), encoding="utf-8")
     store.load()
     assert not store.flags.market and not store.flags.dungeons  # só `true` liga
+
+
+async def test_gold_profit_starts_off_and_survives_a_restart(tmp_path: Path) -> None:
+    # Lucro em ouro (30/11): terceira chave, desligada até o dono ligar; só `true` liga.
+    path = tmp_path / "routines.json"
+    store = FlagStore(path)
+    store.load()
+    assert not store.flags.gold_profit
+    after = await store.set(gold_profit=True)
+    assert after.gold_profit and not after.market and not after.dungeons
+    again = FlagStore(path)
+    again.load()
+    assert again.flags.gold_profit
+    path.write_text(json.dumps({"gold_profit": "sim"}), encoding="utf-8")
+    again.load()
+    assert not again.flags.gold_profit

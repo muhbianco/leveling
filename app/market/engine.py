@@ -56,6 +56,8 @@ WHALE = 100
 RENEW_BEFORE_S = 30 * 60
 # Motivo da renovação antes de vencer: a trava deixa ela passar do teto de cancelamentos por hora.
 RENEW_REASON = "vence em menos de 30 min"
+# Lucro em ouro (30/11): a compra de ouro novo abriria lote (a sobra viraria cristal); a aberta sai.
+GOLD_PROFIT_REASON = "lucro em ouro: compra de cristal novo sai"
 DAY_S = 86_400.0
 # Cada reposição é cancelar + postar e a trava deixa 6 ações por ciclo: até 3 por olhada, senão a
 # trava aceitaria só os cancelamentos e o lado ficaria vazio até a olhada seguinte.
@@ -171,6 +173,9 @@ class Snapshot:
     moves_last_hour: Mapping[tuple[Side, int], int] = field(default_factory=dict)
     actions_last_hour: int = 0
     cancels_last_hour: int = 0
+    # Lucro em ouro (chave do painel, 30/11): a sobra de cada volta fica em ouro. Sem compra nova
+    # com o ouro de giro e a compra nova aberta sai; recompra, venda e pivô seguem iguais.
+    gold_profit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +457,14 @@ def plan(snap: Snapshot) -> Plan:
     repositions = 0
     moved: set[int] = set()
     warring: set[tuple[Side, int]] = set()
+    if snap.gold_profit:
+        for order in snap.robot_orders:
+            if order.side is Side.BID and _fresh(order, lots):
+                actions.append(Action(Kind.CANCEL, Side.BID, order.diamonds, order.unit,
+                                      GOLD_PROFIT_REASON, lot_id=order.lot_id,
+                                      listing_id=order.listing_id))  # fmt: skip
+                prices.release(Side.BID, order.diamonds, order.unit)
+                moved.add(order.listing_id)
     ladder_cap = _ladder_cap(market)
     robot_asks = sorted((o for o in snap.robot_orders if o.side is Side.ASK), key=lambda o: o.unit)
     # O degrau é contado dentro do mesmo tamanho (30/11): quem compra 10💎 não leva o lote de 50, e
@@ -461,6 +474,8 @@ def plan(snap: Snapshot) -> Plan:
         same = [o for o in robot_asks if o.diamonds == size]
         rank_of.update({o.listing_id: i for i, o in enumerate(same)})
     for order in sorted(snap.robot_orders, key=lambda o: -o.diamonds):
+        if order.listing_id in moved:
+            continue
         lot = lots.get(order.lot_id) if order.lot_id is not None else None
         target, pivot = _target(snap, market, order.side, order.diamonds, lot, sell_pivots,
                                 buy_pivots, flags)  # fmt: skip
@@ -686,7 +701,9 @@ def plan(snap: Snapshot) -> Plan:
         if lot.id not in posted and lot.sale_unit is not None
     )
     kept = False
-    for size in SIZE_PRIORITY:
+    if snap.gold_profit:
+        notes.append("lucro em ouro: a sobra fica em ouro, sem compra nova de cristal")
+    for size in () if snap.gold_profit else SIZE_PRIORITY:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
         target, _pivot = _target(snap, market, Side.BID, size, None, sell_pivots, buy_pivots,

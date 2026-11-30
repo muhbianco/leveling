@@ -556,6 +556,7 @@ class MarketRunner:
             moves_last_hour={(Side(side), size): n for (side, size), n in hour.moves.items()},
             actions_last_hour=hour.actions,
             cancels_last_hour=hour.cancels,
+            gold_profit=self._flags.flags.gold_profit,
         )
         proposed = engine.plan(snap)
         allowed, refused = guard.check(proposed, snap)
@@ -888,7 +889,14 @@ class MarketRunner:
         market = [o for o in view.book if o.active and not o.mine]
         top_bid = engine.best(market, Side.BID)
         smallest = min(engine.SIZES) * int(top_bid or 0)
-        exchange_short = bool(top_bid) and bids_open < engine.MAX_PER_SIDE and budget < smallest
+        # Com lucro em ouro o câmbio não abre compra nova: vaga de compra não pede o ouro das chaves
+        # (senão o pedido saía, o ouro ficava parado e o pedido voltava na olhada seguinte).
+        exchange_short = (
+            not self._flags.flags.gold_profit
+            and bool(top_bid)
+            and bids_open < engine.MAX_PER_SIDE
+            and budget < smallest
+        )
         key_names = {def_id: name for name, def_id in self._key_ids.items()}
         keys = {d: view.materials.get(d, 0) for d in key_names} if view.materials_at else None
         limit = (view.config.order_limit if view.config and view.config.order_limit

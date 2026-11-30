@@ -118,6 +118,7 @@ class RoutinesIn(BaseModel):
 
     market: bool | None = None
     dungeons: bool | None = None
+    gold_profit: bool | None = None
 
 
 class RetakeIn(BaseModel):
@@ -419,11 +420,11 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.post("/api/routines")
     async def routines(body: RoutinesIn, svc: Svc, sess: WriteSession) -> JSONResponse:
-        """Liga/desliga a rotina de mercado e a de masmorras do slot da sessão."""
+        """Liga/desliga a rotina de mercado, a de masmorras e o lucro em ouro do slot da sessão."""
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
-        await runtime.market.set_flags(body.market, body.dungeons)
+        await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit)
         payload = runtime.market.status()
         payload.update(await asyncio.to_thread(runtime.market.ledger_report))
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})

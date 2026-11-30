@@ -413,6 +413,18 @@ Esta seção **vale acima** da tabela da seção 5 e do guard quando os dois dis
   - mais lotes e lotes maiores (5/10/15/50, até 6 por lado);
   - limitado só pelo `listing_limit` (50, menos os anúncios do dono) e pela garantia de 1💎 por
     ordem, que sai do giro.
+- **Lucro em ouro (30/11, dono: "o script do keeper lucra em diamante, vamos lucrar em ouro agora
+  pra equilibrar").** Cada volta vende o lote e recompra a mesma quantidade mais barato; a
+  diferença ficava em ouro de giro e a compra nova ("comprar com ouro de giro") a transformava em
+  cristal. Com a chave "Lucro em ouro" ligada no painel:
+  - não abre compra nova; a compra nova aberta sai (motivo "lucro em ouro: compra de cristal novo
+    sai"), e o ouro dela volta ao giro;
+  - recompra, venda, escada, pivô e chaves seguem iguais: o lote fecha a volta e o lucro fica em
+    ouro acima da base;
+  - vaga de compra do câmbio sem ouro não tira mais o ouro dos pedidos de chave (só a recompra
+    que espera tira), senão o pedido saía e voltava a cada olhada.
+  - Uma mesa manual no mesmo jogo não resolvia: a carteira é uma só e o ouro acima da base virava
+    compra nova do robô.
 - **Custo do cristal sem histórico.** É o caso dos ~138💎 que eram base da trade 1. Esse cristal
   entra no livro pelo preço do meio do book na hora da importação: é o "custo" para medir lucro.
 - **Os 85💎 dos 4 lotes cancelados** entram com o custo que já têm (659.999, 673.996, 673.001 e

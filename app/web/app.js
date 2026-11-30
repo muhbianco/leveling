@@ -593,9 +593,10 @@ async function refreshMarket() {
     if (!res.ok) return;
     const m = await res.json();
     card.hidden = false;
-    current.routines = m.flags || { market: false, dungeons: false };
+    current.routines = m.flags || { market: false, dungeons: false, gold_profit: false };
     setToggle("routine-market", current.routines.market);
     setToggle("routine-dungeons", current.routines.dungeons);
+    setToggle("routine-gold", !!current.routines.gold_profit);
     if (m.dungeons) renderDungeons(m.dungeons);
     const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
     const badge = $("market-state");
@@ -817,6 +818,10 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-dungeons").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.dungeons);
     setRoutine("dungeons", on);
+  });
+  $("routine-gold").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.gold_profit);
+    setRoutine("gold_profit", on);
   });
   $("reload").addEventListener("click", async () => {
     await send("/api/reload", "POST");

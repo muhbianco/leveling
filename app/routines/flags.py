@@ -1,4 +1,4 @@
-"""Chaves liga/desliga das rotinas do slot (mercado e masmorras), gravadas em
+"""Chaves liga/desliga das rotinas do slot (mercado, masmorras e lucro em ouro), gravadas em
 /data/slots/<n>/routines.json (600). Começam desligadas: ligar é sempre do dono, pelo painel."""
 
 from __future__ import annotations
@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 class Flags:
     market: bool = False
     dungeons: bool = False
+    # Lucro em ouro (30/11, dono: "o script do keeper lucra em diamante, vamos lucrar em ouro agora
+    # pra equilibrar"): a sobra de cada volta fica em ouro, sem compra nova de cristal.
+    gold_profit: bool = False
     changed_at: str = ""
 
 
@@ -39,16 +42,23 @@ class FlagStore:
             self.flags = Flags(
                 market=raw.get("market") is True,
                 dungeons=raw.get("dungeons") is True,
+                gold_profit=raw.get("gold_profit") is True,
                 changed_at=str(raw.get("changed_at", "")),
             )
 
-    async def set(self, market: bool | None = None, dungeons: bool | None = None) -> Flags:
+    async def set(
+        self,
+        market: bool | None = None,
+        dungeons: bool | None = None,
+        gold_profit: bool | None = None,
+    ) -> Flags:
         async with self._lock:
             current = self.flags
             updated = replace(
                 current,
                 market=current.market if market is None else market,
                 dungeons=current.dungeons if dungeons is None else dungeons,
+                gold_profit=current.gold_profit if gold_profit is None else gold_profit,
             )
             if updated != current:
                 updated = replace(updated, changed_at=utcnow_iso())

@@ -41,7 +41,11 @@ class Routines:
     def status(self) -> dict[str, Any]:
         payload = self.market.status()
         flags = self.flags.flags
-        payload["flags"] = {"market": flags.market, "dungeons": flags.dungeons}
+        payload["flags"] = {
+            "market": flags.market,
+            "dungeons": flags.dungeons,
+            "gold_profit": flags.gold_profit,
+        }
         payload["dungeons"] = self.dungeons.status()
         return payload
 
@@ -50,9 +54,11 @@ class Routines:
         report["runs"] = self.market.ledger.runs(15)
         return report
 
-    async def set_flags(self, market: bool | None, dungeons: bool | None) -> None:
+    async def set_flags(
+        self, market: bool | None, dungeons: bool | None, gold_profit: bool | None = None
+    ) -> None:
         before = self.flags.flags
-        after = await self.flags.set(market=market, dungeons=dungeons)
+        after = await self.flags.set(market=market, dungeons=dungeons, gold_profit=gold_profit)
         if after.market != before.market:
             await self._store.add_event(
                 "mercado", "Rotina de mercado " + ("ligada" if after.market else "desligada")
@@ -63,6 +69,15 @@ class Routines:
             await self._store.add_event(
                 "masmorras", "Rotina de masmorras " + ("ligada" if after.dungeons else "desligada")
             )
+        if after.gold_profit != before.gold_profit:
+            await self._store.add_event(
+                "mercado",
+                "Lucro em ouro ligado: a sobra de cada volta fica em ouro"
+                if after.gold_profit
+                else "Lucro em ouro desligado: a sobra volta a comprar cristal",
+            )
+            if after.market:
+                self.market.wake()
 
     def close(self) -> None:
         self.market.close()

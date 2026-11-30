@@ -875,7 +875,9 @@ def test_screenshot_without_browser(client: TestClient, google: FakeGoogle) -> N
 class FakeMarket:
     closed: bool = False
     stopped: bool = False
-    flags: dict[str, bool] = field(default_factory=lambda: {"market": False, "dungeons": False})
+    flags: dict[str, bool] = field(
+        default_factory=lambda: {"market": False, "dungeons": False, "gold_profit": False}
+    )
 
     def status(self) -> dict[str, Any]:
         return {"mode": "live", "state": "ativo", "plan": [{"kind": "postar"}],
@@ -884,11 +886,15 @@ class FakeMarket:
     def ledger_report(self) -> dict[str, Any]:
         return {"lots": [{"id": 1, "diamonds": 50}], "decisions": []}
 
-    async def set_flags(self, market: bool | None, dungeons: bool | None) -> None:
+    async def set_flags(
+        self, market: bool | None, dungeons: bool | None, gold_profit: bool | None = None
+    ) -> None:
         if market is not None:
             self.flags["market"] = market
         if dungeons is not None:
             self.flags["dungeons"] = dungeons
+        if gold_profit is not None:
+            self.flags["gold_profit"] = gold_profit
 
     async def stop(self) -> None:
         self.stopped = True
@@ -930,9 +936,11 @@ def test_routine_flags_are_set_by_the_owner_only(
     assert client.post("/api/routines", json=payload).status_code in (401, 403)
     res = client.post("/api/routines", json=payload, headers=write(csrf))
     assert res.status_code == 200
-    assert res.json()["flags"] == {"market": False, "dungeons": True}
+    assert res.json()["flags"] == {"market": False, "dungeons": True, "gold_profit": False}
     res = client.post("/api/routines", json={"market": True}, headers=write(csrf))
-    assert res.json()["flags"] == {"market": True, "dungeons": True}
+    assert res.json()["flags"] == {"market": True, "dungeons": True, "gold_profit": False}
+    res = client.post("/api/routines", json={"gold_profit": True}, headers=write(csrf))
+    assert res.json()["flags"] == {"market": True, "dungeons": True, "gold_profit": True}
     bad = client.post("/api/routines", json={"market": "talvez"}, headers=write(csrf))
     assert bad.status_code == 422
     # Outro jogador não liga as rotinas do dono.
