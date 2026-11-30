@@ -56,8 +56,9 @@ class FakeBrowser:
     cancel_replies: list[dict[str, Any]] = field(default_factory=list)
     cancel_emits: list[int] = field(default_factory=list)
     extra_mine: list[dict[str, Any]] = field(default_factory=list)
-    # Materiais (30/11): o que a vitrine e os pedidos devolvem pelo protocolo.
-    page: list[dict[str, Any]] | None = None
+    # Materiais (30/11): o que a vitrine (por nome buscado) e os pedidos devolvem pelo protocolo.
+    vitrine: dict[str, list[dict[str, Any]]] | None = None
+    sorted_vitrine: bool = True
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     my_orders: list[dict[str, Any]] = field(default_factory=list)
 
@@ -114,10 +115,23 @@ class FakeBrowser:
             return reply
         if script == ui.SEARCH_VITRINE_JS:
             self.calls.append(f"vitrine:{arg['name']}")
-            if self.page is None:
+            if self.vitrine is None:
                 self.feed.on_frame(frame("market_page"))
             else:
-                self.feed.on_frame(encode({"market_response": {"page": {"listings": self.page}}}))
+                rows = self.vitrine.get(arg["name"], [])
+                page = {"listings": rows, "total": len(rows) + (0 if self.sorted_vitrine else 30)}
+                self.feed.on_frame(encode({"market_response": {"page": page}}))
+            return {"ok": True, "why": "ordenado" if self.sorted_vitrine else "sem_ordem"}
+        if script == ui.BUY_LISTING_JS:
+            self.calls.append(f"comprar:{arg['name']}:{arg['seller']}:{arg['quote']}:"
+                              f"{arg['quantity']}")  # fmt: skip
+            rows = (self.vitrine or {}).get(arg["name"], [])
+            hit = next(r for r in rows if r["seller_name"] == arg["seller"])
+            left = int(hit["quantity"]) - arg["quantity"]
+            bought = {"id": hit["id"], "quantity": str(arg["quantity"]),
+                      "total": str(int(hit["unit_price"]) * arg["quantity"]),
+                      "remaining": str(left)}  # fmt: skip
+            self.feed.on_frame(encode({"market_response": {"bought": bought}}))
             return {"ok": True}
         if script == ui.SEARCH_ORDERS_JS:
             self.calls.append(f"pedidos:{arg['name']}")
@@ -632,9 +646,10 @@ def key_order(name: str, unit: int, remaining: int, buyer: str) -> dict[str, Any
 
 async def test_materials_sell_stones_and_fish_keys_with_spare_gold(world: World) -> None:
     w = world
-    w.browser.page = [stone(255_000, 212, "leozinho"), stone(270_000, 30, "x"),
-                      stone(1, 5, "oferta-em-diamante")]  # fmt: skip
-    w.browser.page[2]["currency"] = "MARKET_CURRENCY_DIAMOND"  # outra moeda: não é cotação
+    stones = [stone(255_000, 212, "leozinho"), stone(270_000, 30, "x"),
+              stone(1, 5, "oferta-em-diamante")]  # fmt: skip
+    stones[2]["currency"] = "MARKET_CURRENCY_DIAMOND"  # outra moeda: não é cotação
+    w.browser.vitrine = {"Pedra de Encantamento": stones}
     w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
                                                                200, "maraad")]}  # fmt: skip
     await w.runner.tick()  # o câmbio age nesta olhada: materiais esperam
@@ -668,7 +683,7 @@ async def test_materials_sell_stones_and_fish_keys_with_spare_gold(world: World)
 
 async def test_materials_never_buy_keys_without_a_stone_price(world: World) -> None:
     w = world
-    w.browser.page = []  # vitrine sem Pedra em ouro
+    w.browser.vitrine = {}  # vitrine sem Pedra em ouro
     w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
                                                                200, "maraad")]}  # fmt: skip
     await w.runner.tick()
@@ -678,3 +693,44 @@ async def test_materials_never_buy_keys_without_a_stone_price(world: World) -> N
     assert "vitrine:Pedra de Encantamento" in w.browser.calls
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
     assert "chaves esperam a cotação da Pedra" in w.runner.status()["materials_notes"]
+
+
+def key_listing(name: str, unit: int, quantity: int, seller: str) -> dict[str, Any]:
+    row = stone(unit, quantity, seller)
+    row.update({"name": name, "def_id": KEY_IDS[name]})
+    return row
+
+
+async def test_materials_buy_keys_listed_below_the_ceiling(world: World) -> None:
+    # 30/11: a chave anunciada na vitrine também entra (a única compra de anúncio alheio, G6).
+    w = world
+    ogro = "Chave do Ogro Tirano"
+    w.browser.vitrine = {
+        "Pedra de Encantamento": [stone(255_000, 212, "leozinho")],
+        ogro: [key_listing(ogro, 150_000, 20, "lanres"), key_listing(ogro, 260_000, 50, "caro")],
+    }
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    calls = w.browser.calls
+    # Os 20 da lanres a 150.000 (abaixo do teto de 208.589); os de 260.000 ficam.
+    assert "comprar:Chave do Ogro Tirano:lanres:150.000:20" in calls
+    assert not [c for c in calls if ":caro:" in c]
+    # O resto da falta vira pedido, com o ouro que sobrou depois da compra (~5,5M).
+    assert [c for c in calls if c.startswith("pedir:")] == ["pedir:Chave do Ogro Tirano:146.012:37"]
+    assert any("comprar 20 Chave do Ogro Tirano a 150.000 de lanres" in m for m in events(w))
+
+
+async def test_materials_wait_when_the_vitrine_cannot_be_sorted(world: World) -> None:
+    # Sem "Menor preço" e com mais anúncios do que a página traz, a cotação não é confiável.
+    w = world
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    w.browser.sorted_vitrine = False
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert "vitrine:Pedra de Encantamento" in w.browser.calls
+    assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:", "comprar:"))]
+    assert "25 pedras na bolsa esperam a cotação da vitrine" in w.runner.status()["materials_notes"]

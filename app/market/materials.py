@@ -6,6 +6,11 @@
   0,818 * Pedra. Sem pedido alheio, pesca a 70% do teto. A falta é dividida entre as chaves, da mais
   barata para a mais cara. Só com o ouro que sobra: o ciclo só olha materiais quando o câmbio não
   agiu, e as recompras que esperam ficam de fora (`gold_budget`).
+- **Chave anunciada na vitrine** (a única compra de anúncio alheio que o robô faz, G6): até o teto,
+  do mais barato para o mais caro, dentro da falta para 200 e do ouro que sobra. Anúncio mais
+  barato que o nosso pedido da mesma chave tira o pedido (a falta volta para a compra).
+- **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio sem ouro para as compras
+  dele, o pedido de chave que mais segura ouro sai (um por olhada) e nada de chave é comprado.
 - **Pedras:** tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em
   ouro de outro jogador, com piso de 150k. Anúncio do robô parado mais de 5% acima disso por 6 h
   sai da vitrine (as pedras voltam pelo correio e são anunciadas de novo no preço do momento).
@@ -44,12 +49,23 @@ class Kind(StrEnum):
     DELIST = "retirar anúncio"
     REQUEST = "pedir"
     UNREQUEST = "cancelar pedido"
+    BUY = "comprar"
 
 
 @dataclass(frozen=True, slots=True)
 class Offer:
     """Anúncio de Pedra de outro jogador na vitrine (em ouro, não "só oferta")."""
 
+    unit: int
+    quantity: int
+    seller: str
+
+
+@dataclass(frozen=True, slots=True)
+class KeyOffer:
+    """Chave de Pedra anunciada na vitrine por outro jogador (em ouro)."""
+
+    ref: int
     unit: int
     quantity: int
     seller: str
@@ -86,6 +102,16 @@ class Snapshot:
     requests: tuple[Mine, ...] = ()
     listing_headroom: int = 0
     order_headroom: int = 0
+    # def_id -> anúncios de outros jogadores na vitrine (lidos com a busca em "Menor preço").
+    key_offers: Mapping[str, tuple[KeyOffer, ...]] = field(default_factory=dict)
+    # O câmbio vem primeiro: ouro que as recompras esperando ainda não têm, e se o câmbio tem vaga
+    # de compra sem ouro para ela.
+    rebuy_shortfall: int = 0
+    exchange_short: bool = False
+
+    @property
+    def hungry(self) -> bool:
+        return self.rebuy_shortfall > 0 or self.exchange_short
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +125,7 @@ class Action:
     ref: int | None = None
     # Postagem que só vale se o cancelamento deste `ref` acontecer.
     after: int | None = None
+    seller: str = ""
 
     @property
     def gold(self) -> int:
@@ -171,6 +198,17 @@ def plan(s: Snapshot) -> Plan:
             actions.append(Action(Kind.UNREQUEST, mine.def_id, mine.name, mine.quantity, mine.unit,
                                   f"acima do teto ({_br(ceiling)})", ref=mine.ref))  # fmt: skip
             leaving.add(mine.ref)
+    if s.hungry:
+        # O câmbio vem primeiro: o pedido que mais segura ouro sai e nada de chave entra agora.
+        why = ("ouro para a recompra que espera" if s.rebuy_shortfall > 0
+               else "ouro para as compras do câmbio")  # fmt: skip
+        holding = [m for m in s.requests if m.ref not in leaving]
+        if holding:
+            big = max(holding, key=lambda m: m.unit * m.quantity)
+            actions.append(Action(Kind.UNREQUEST, big.def_id, big.name, big.quantity, big.unit,
+                                  why, ref=big.ref))  # fmt: skip
+        notes.append(f"chaves esperam: {why}")
+        return _done(actions, notes, price, ceiling)
     moved = False
     for mine in s.requests:
         if moved or mine.ref in leaving:
@@ -192,16 +230,48 @@ def plan(s: Snapshot) -> Plan:
     owned = sum(s.keys.get(d, 0) for d in s.key_names)
     coming = sum(m.quantity for m in s.requests)
     deficit = KEY_TARGET - owned - coming
+    budget = s.gold_budget + sum(m.unit * m.quantity for m in s.requests if m.ref in leaving)
+    deficit += sum(m.quantity for m in s.requests if m.ref in leaving)
+    # Chave anunciada na vitrine até o teto, da mais barata para a mais cara.
+    offers = sorted(
+        ((o, d) for d in s.key_names for o in s.key_offers.get(d, ()) if o.unit <= ceiling),
+        key=lambda pair: pair[0].unit,
+    )
+    for offer, def_id in offers:
+        if deficit < 1:
+            # Anúncio mais barato que o nosso pedido da mesma chave: o pedido sai e a falta volta.
+            dearer = [
+                m for m in s.requests
+                if m.def_id == def_id and m.ref not in leaving and m.unit > offer.unit
+            ]  # fmt: skip
+            if not dearer:
+                continue
+            mine = max(dearer, key=lambda m: m.unit)
+            why = f"anúncio a {_br(offer.unit)} na vitrine"
+            actions.append(Action(Kind.UNREQUEST, def_id, mine.name, mine.quantity, mine.unit,
+                                  why, ref=mine.ref))  # fmt: skip
+            leaving.add(mine.ref)
+            deficit += mine.quantity
+            budget += mine.unit * mine.quantity
+        quantity = min(offer.quantity, deficit, budget // offer.unit)
+        if quantity < 1:
+            continue
+        # Se a falta veio de um pedido nosso saindo, a compra só vale com ele cancelado.
+        after = _leaving_for(s.requests, leaving, def_id)
+        actions.append(Action(Kind.BUY, def_id, s.key_names[def_id], quantity, offer.unit,
+                              f"anúncio de {offer.seller} abaixo do teto ({_br(ceiling)})",
+                              ref=offer.ref, after=after, seller=offer.seller))  # fmt: skip
+        deficit -= quantity
+        budget -= quantity * offer.unit
     if deficit < MIN_REQUEST:
         return _done(actions, notes, price, ceiling)
-    asked = {m.def_id for m in s.requests}
+    asked = {m.def_id for m in s.requests if m.ref not in leaving}
     candidates = sorted(
         ((key_unit(s.key_bids.get(d), ceiling), d) for d in s.key_names if d not in asked),
     )
     if not candidates:
         return _done(actions, notes, price, ceiling)
-    budget = s.gold_budget
-    headroom = s.order_headroom
+    headroom = s.order_headroom + sum(1 for m in s.requests if m.ref in leaving)
     share = math.ceil(deficit / len(candidates))
     poor = False
     for unit, def_id in candidates:
@@ -212,13 +282,19 @@ def plan(s: Snapshot) -> Plan:
             poor = True
             continue
         actions.append(Action(Kind.REQUEST, def_id, s.key_names[def_id], quantity, unit,
-                              f"faltam {deficit} chaves para {KEY_TARGET}"))  # fmt: skip
+                              f"faltam {deficit} chaves para {KEY_TARGET}",
+                              after=_leaving_for(s.requests, leaving, def_id)))  # fmt: skip
         budget -= quantity * unit
         deficit -= quantity
         headroom -= 1
     if poor:
         notes.append("chaves: sem ouro sobrando para mais pedidos")
     return _done(actions, notes, price, ceiling)
+
+
+def _leaving_for(requests: Sequence[Mine], leaving: set[int], def_id: str) -> int | None:
+    """O pedido nosso desta chave que sai nesta olhada (a ação nova da chave depende dele)."""
+    return next((m.ref for m in requests if m.def_id == def_id and m.ref in leaving), None)
 
 
 def _done(actions: list[Action], notes: list[str], price: int | None, ceiling: int | None) -> Plan:
@@ -234,8 +310,10 @@ class Refusal:
 
 def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     """Trava dos materiais, de novo e por conta própria (o plano pode vir de outro lugar):
-    G4 chave só até o teto, total até 200 e dentro do ouro que sobra; Pedra nunca abaixo de 150k nem
-    além do que há na bolsa; G5 cancela só o que o robô criou; até 3 ações por olhada."""
+    G4 chave só até o teto, total até 200 e dentro do ouro que sobra; G3 nada de chave com o câmbio
+    precisando de ouro; G6 compra só anúncio de chave de Pedra que está na vitrine com esse preço e
+    quantidade; Pedra nunca abaixo de 150k nem além do que há na bolsa; G5 cancela só o que o robô
+    criou; até 3 ações por olhada."""
     allowed: list[Action] = []
     refused: list[Refusal] = []
     price = stone_price(s.offers)
@@ -257,9 +335,9 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
         room -= 1
         if action.kind is Kind.SELL:
             listings -= 1
-        elif action.kind is Kind.REQUEST:
+        elif action.kind in (Kind.REQUEST, Kind.BUY):
             budget -= action.gold
-            orders -= 1
+            orders -= int(action.kind is Kind.REQUEST)
             if keys_total is not None:
                 keys_total += action.quantity
         elif action.kind is Kind.UNREQUEST and action.ref is not None:
@@ -283,6 +361,8 @@ def _problem(
         return None
     if action.quantity <= 0 or action.unit <= 0:
         return "G9", "quantidade ou preço inválido"
+    if action.kind in (Kind.BUY, Kind.REQUEST) and s.hungry:
+        return "G3", "o câmbio vem primeiro (recompra ou compra sem ouro)"
     if action.kind is Kind.SELL:
         if action.def_id != STONE:
             return "G6", "o robô só anuncia Pedra de Encantamento"
@@ -293,18 +373,22 @@ def _problem(
         if listings < 1:
             return "G8", "sem vaga de anúncio"
         return None
-    # pedido de chave
+    # pedido de chave ou compra de anúncio de chave
     if action.def_id not in s.key_names:
         return "G4", "chave fora das 4 de Pedra (ou com o id não confirmado)"
     if ceiling is None or action.unit > ceiling:
         return "G4", "chave acima do teto pela Pedra"
+    if action.kind is Kind.BUY:
+        offer = next((o for o in s.key_offers.get(action.def_id, ()) if o.ref == action.ref), None)
+        if offer is None or offer.unit != action.unit or action.quantity > offer.quantity:
+            return "G6", "anúncio que não está na vitrine com esse preço e quantidade"
     if action.after is not None and action.after not in canceled:
         return "G5", "repostagem sem o cancelamento do pedido"
     if keys_total is None or keys_total + action.quantity > KEY_TARGET:
         return "G4", f"passaria de {KEY_TARGET} chaves"
     if action.gold > budget:
         return "G3", "sem ouro sobrando para o pedido"
-    if orders < 1:
+    if action.kind is Kind.REQUEST and orders < 1:
         return "G8", "sem vaga de pedido de compra"
     return None
 

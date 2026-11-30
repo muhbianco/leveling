@@ -423,8 +423,12 @@ PROBE_FORMS_JS = """async ({until, orderItem, sellItems}) => {
 # A tela só dispara a busca: o que ela devolve (MarketPage, MarketOrderPage, MarketMyOrders) vem
 # pelo protocolo. Nas ações, o RESUMO tem de mostrar o preço antes do clique final; senão, cancela.
 
-# Vitrine: limpa os filtros que o dono tenha deixado (a trava da trade 1 em 22/11: a busca de Pedra
-# vinha vazia com o filtro de categoria) e busca pelo nome.
+# Vitrine (lida ao vivo em 30/11): limpa os filtros que o dono tenha deixado (em 30/11 havia "LEVEL
+# mín 4", que esconde chave e Pedra; a trava da trade 1 em 22/11 foi o filtro de categoria), põe a
+# moeda em Ouro (`button.mkSegMoeda` com a imagem "Ouro"; "Limpar filtros" volta para "Todas") e
+# ORDENAR em "Menor preço", e busca (`input.mkBuscaInput` + `button.mkBuscaBt`). `why` = "ordenado"
+# quando conseguiu ordenar: a 1ª página traz os mais baratos. Os cartões são `button.mkCard`
+# (.mkCardNome, .mkCardPreco, .mkCardPe com o vendedor).
 SEARCH_VITRINE_JS = """async ({name, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
@@ -446,15 +450,92 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
     const b = bs().find((x) => txt(x) === label);
     if (b) { b.click(); await sl(400); }
   }
-  const todos = bs().find((x) => txt(x) === 'Todos');
+  const todos = bs().find((x) => x.classList.contains('mkCat') && txt(x) === 'Todos');
   if (todos && !todos.classList.contains('on')) { todos.click(); await sl(400); }
-  const inp = [...w.querySelectorAll('input[type="search"]')].find(vis);
+  const gold = [...w.querySelectorAll('button.mkSegMoeda')].find((b) => b.querySelector('img[alt="Ouro"]'));
+  if (gold && !gold.classList.contains('on')) { gold.click(); await sl(400); }
+  let sorted = false;
+  for (const sel of [...w.querySelectorAll('select')].filter(vis)) {
+    const opt = [...sel.options].find((o) => /^Menor pre[çc]o$/i.test(o.text.trim()));
+    if (!opt) continue;
+    if (sel.value !== opt.value) {
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event('input', {bubbles: true}));
+      sel.dispatchEvent(new Event('change', {bubbles: true}));
+      await sl(400);
+    }
+    sorted = sel.value === opt.value;
+  }
+  const inp = w.querySelector('input.mkBuscaInput') || [...w.querySelectorAll('input[type="search"]')].find(vis);
   if (!inp) return {ok: false, why: 'sem_busca'};
   setV(inp, name);
   await sl(300);
-  const go = bs().find((x) => txt(x) === 'Buscar');
+  const go = w.querySelector('button.mkBuscaBt') || bs().find((x) => txt(x) === 'Buscar');
   if (go) go.click();
   await sl(800);
+  return {ok: true, why: sorted ? 'ordenado' : 'sem_ordem', detail: [gold && gold.classList.contains('on') ? 'ouro' : 'moeda?']};
+}"""
+
+# Comprar um anúncio da vitrine (só chave de Pedra abaixo do teto; G6). O cartão tem de ter o nome,
+# o preço e o vendedor esperados; no detalhe (.slModal.mkModalCard, lido ao vivo em 30/11:
+# "vendido por <vendedor>", `input.mkQtdCompra`, "TOTAL <total> <preço> x <qtd>", "Fechar" e
+# `button.mkComprar`) confere quantidade e total antes de COMPRAR. Sem bater, fecha sem comprar.
+BUY_LISTING_JS = """async ({name, seller, quote, quantity, total, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+    inp.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  // Nome exato (a quantidade, "\u00d74", pode vir junto), preço e vendedor exatos.
+  const nameOk = (t) => t === name || t.startsWith(name + ' \u00d7');
+  const card = [...w.querySelectorAll('button.mkCard')].filter(vis).find((c) =>
+    nameOk(txt(c.querySelector('.mkCardNome'))) && txt(c.querySelector('.mkCardPreco')).split(' ')[0] === quote
+    && txt(c.querySelector('.mkCardPe')).split(' ')[0] === seller);
+  if (!card) return {ok: false, why: 'nao_achei'};
+  const before = new Set([...document.querySelectorAll('.slModal')].filter(vis));
+  card.click();
+  let md = null;
+  for (let i = 0; i < 30 && !md && Date.now() < until; i += 1) {
+    await sl(300);
+    md = [...document.querySelectorAll('.slModal.mkModalCard')].filter(vis).filter((m) => !before.has(m))
+      .find((m) => txt(m).toLowerCase().startsWith(name.toLowerCase()));
+  }
+  if (!md) return {ok: false, why: 'sem_detalhe'};
+  const close = async () => {
+    const f = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Fechar');
+    if (f) { f.click(); await sl(400); }
+  };
+  if (!txt(md).includes('vendido por ' + seller)) { await close(); return {ok: false, why: 'outro_vendedor'}; }
+  const qty = md.querySelector('input.mkQtdCompra');
+  if (!qty) { await close(); return {ok: false, why: 'sem_quantidade'}; }
+  if (Number(qty.max || quantity) < quantity) { await close(); return {ok: false, why: 'menos_disponivel', detail: [String(qty.max)]}; }
+  setV(qty, quantity);
+  await sl(400);
+  const t = txt(md);
+  const i = t.indexOf('TOTAL');
+  const seen = i < 0 ? '' : t.slice(i, i + 60);
+  if (String(qty.value) !== String(quantity) || !seen.includes(total) || !seen.includes(quote)) {
+    await close();
+    return {ok: false, why: 'total', detail: [seen, String(qty.value)]};
+  }
+  const buy = md.querySelector('button.mkComprar') || [...md.querySelectorAll('button')].find((x) => txt(x) === 'COMPRAR');
+  if (!buy || buy.disabled) { await close(); return {ok: false, why: 'sem_comprar'}; }
+  if (Date.now() > until) { await close(); return {ok: false, why: 'prazo'}; }
+  buy.click();
+  await sl(1200);
+  // Confirmação, se o jogo pedir uma (não vista em 30/11): só a que cita o item.
+  const md2 = [...document.querySelectorAll('.slModal')].filter(vis).filter((m) => m !== md && !before.has(m)).pop();
+  if (md2 && txt(md2).toLowerCase().includes(name.toLowerCase())) {
+    const ok2 = [...md2.querySelectorAll('button')].find((x) => /^(CONFIRMAR|COMPRAR)/i.test(txt(x)));
+    if (ok2) { ok2.click(); await sl(1200); }
+  }
+  if (vis(md)) await close();
   return {ok: true};
 }"""
 
@@ -781,6 +862,13 @@ class MarketUI:
 
     async def search_vitrine(self, name: str) -> StepResult:
         return await self._run(SEARCH_VITRINE_JS, {"name": name}, READ_BUDGET_S)
+
+    async def buy_listing(self, name: str, seller: str, unit: int, quantity: int) -> StepResult:
+        """Compra `quantity` do anúncio de `seller` a `unit` cada (a busca da vitrine pelo nome
+        já tem de estar na tela)."""
+        arg = {"name": name, "seller": seller, "quote": br_number(unit), "quantity": quantity,
+               "total": br_number(unit * quantity)}  # fmt: skip
+        return await self._run(BUY_LISTING_JS, arg, ACT_BUDGET_S)
 
     async def search_orders(self, name: str) -> StepResult:
         return await self._run(SEARCH_ORDERS_JS, {"name": name}, READ_BUDGET_S)

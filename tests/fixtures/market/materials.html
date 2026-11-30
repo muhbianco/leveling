@@ -5,13 +5,26 @@
      .mkPrecoInput escondido até escolher o item, "Máx", "2 DIAS", RESUMO, "CONFIRMAR ANÚNCIO",
      "PUBLICAR PEDIDO" com confirmação, "Meus pedidos" com "Retido", .mkLinha.st-ativo). Tem um item
      de nome parecido ("Bruta", "Ancestral") e uma ordem e um anúncio do dono no mesmo item, que nunca
-     podem ser clicados (DANGER_* em window.__log). Rodada em 30/11 no Chrome: todos os fluxos ok;
-     no forms.html (sem RESUMO) cada ação cancela antes do clique final. -->
+     podem ser clicados (DANGER_* em window.__log). A vitrine segue o que foi lido ao vivo em 30/11:
+     cartões `button.mkCard` (.mkCardNome com "×N", .mkCardPreco, .mkCardPe), ORDENAR "Menor preço",
+     moeda pelo `img[alt=Ouro]`, "Limpar filtros" (que volta a moeda para "Todas") e o detalhe com
+     `input.mkQtdCompra`, TOTAL, "Fechar" e `button.mkComprar`; há cartões de outro vendedor e de
+     nome parecido no mesmo preço. Rodada em 30/11 no Chrome: todos os fluxos ok; no forms.html (sem
+     RESUMO) cada ação cancela antes do clique final. -->
 <html><head><meta charset="utf-8"><style>.slWin,.slModal{position:fixed;left:10px;top:10px;width:800px;min-height:200px;background:#eee}.slModal{top:300px}.hide{display:none}.pane{display:none}.pane.on{display:block}</style></head><body>
 <div class="slWin slPanel-market">MERCADO <button class="slWinClose">✕</button> SEU SALDO 61.030.284
  <button class="mkCriarBt" onclick="openSell()">+ ANUNCIAR</button>
  <button class="slTab" onclick="show('vitrine')">Vitrine</button><button class="slTab" onclick="show('pedidos')">Pedidos de compra</button><button class="slTab" onclick="show('mine')">Minhas vendas</button>
- <div class="pane on" id="vitrine"><button onclick="__log.push('limpar')">Limpar filtros</button><button class="slChip">Todos</button><input type="search"><button onclick="__log.push('BUSCAR:'+document.querySelector('#vitrine input').value)">Buscar</button></div>
+ <div class="pane on" id="vitrine">
+   <button class="mkCat on">Todos</button><button class="mkCat">Materiais</button>
+   <input type="search" class="mkBuscaInput" value="topa"><button class="mkBuscaBt" onclick="buscar()">Buscar</button>
+   <button class="mkFiltroBt">Filtros 1</button><label>LEVEL <input class="slInput lvl" placeholder="mín" value="4"></label>
+   <button class="slBtn slBtn-ghost" onclick="__log.push('limpar');document.querySelector('.lvl').value='';document.querySelectorAll('.mkSegMoeda').forEach(b=>b.classList.remove('on'))">Limpar filtros</button>
+   <button class="mkSegBt mkSegMoeda" onclick="this.classList.add('on');__log.push('OURO')"><img alt="Ouro" src="/assets/ui/moedas/gold.png" width="20"></button>
+   <button class="mkSegBt mkSegMoeda"><img alt="Diamante" src="/assets/ui/moedas/diamante.png" width="20"></button>
+   <label>ORDENAR <select class="slSelect slDropGatilho" onchange="__log.push('ORDEM:'+this.value)"><option value="0">Mais recentes</option><option value="1">Mais antigos</option><option value="2">Menor preço</option><option value="3">Maior preço</option></select></label>
+   <div class="cards"></div>
+ </div>
  <div class="pane" id="pedidos"><button onclick="__log.push('ABERTOS')">Pedidos abertos</button><button onclick="__log.push('MEUS');document.getElementById('meus').classList.remove('hide')">Meus pedidos</button><input type="search" oninput="__log.push('BUSCA_PEDIDO:'+this.value)">
    <button onclick="openOrder()">+ NOVO PEDIDO</button>
    <div id="meus" class="hide">
@@ -25,6 +38,14 @@
 </div>
 <script>
 window.__log=[];
+const ANUNCIOS={'Chave do Ogro Tirano':[['Chave do Ogro Tirano',4,'150.000','lanres'],['Chave do Ogro Tirano Ancestral',9,'100.000','isca'],['Chave do Ogro Tirano',30,'150.000','lanresx'],['Chave do Ogro Tirano',10,'150.001','lanres']],'Pedra de Encantamento':[['Pedra de Encantamento',212,'255.000','leozinho']]};
+function buscar(){const q=document.querySelector('#vitrine .mkBuscaInput').value;__log.push('BUSCAR:'+q);const box=document.querySelector('#vitrine .cards');box.innerHTML='';
+  for(const [nome,qtd,preco,vend] of (ANUNCIOS[q]||[])){const b=document.createElement('button');b.className='mkCard mkCardRar';
+    b.innerHTML='<div class="mkCardArte"></div><div class="mkCardNome">'+nome+' ×'+qtd+'</div><div class="mkCardPreco">'+preco+' cada</div><div class="mkCardPe">'+vend+' 17h</div>';
+    b.onclick=()=>openDetail(nome,qtd,preco,vend);box.appendChild(b);}}
+function openDetail(nome,qtd,preco,vend){const unit=Number(preco.replace(/\./g,''));
+  const m=modal('mkModalCard',nome.toUpperCase()+' Épico · Tesouro · '+qtd+' unidades vendido por '+vend+' 17h <button class="mkQtdBt">−</button><input class="slInput mkQtdCompra" type="number" min="1" max="'+qtd+'" value="'+qtd+'"><button class="mkMaxBt">Máx</button> <span class="tot"></span> <button class="slBtn slBtn-ghost" onclick="__log.push(\'FECHAR\');this.closest(\'.slModal\').remove()">Fechar</button><button class="slBtn slBtn-primary mkComprar" onclick="__log.push(\'COMPROU:'+vend+':'+preco+':\'+this.parentElement.querySelector(\'.mkQtdCompra\').value);this.closest(\'.slModal\').remove()">COMPRAR</button>');
+  const q=m.querySelector('.mkQtdCompra');const upd=()=>{m.querySelector('.tot').textContent='TOTAL '+(unit*Number(q.value)).toLocaleString('pt-BR')+' '+preco+' × '+q.value};q.addEventListener('input',upd);upd();}
 function show(id){document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id===id));}
 function modal(cls, html){const m=document.createElement('div');m.className='slModal '+cls;m.innerHTML=html;document.body.appendChild(m);return m;}
 function openSell(){

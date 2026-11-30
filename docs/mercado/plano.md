@@ -912,7 +912,20 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
   chave ligada para sempre).
 - **Bancada:** `tests/fixtures/market/materials.html` (todos os fluxos ok no Chrome em 30/11; no
   `forms.html`, sem RESUMO, cada ação cancela antes do clique final).
-- **Fora:** comprar chave anunciada na vitrine (G6 do plano) e as escadas de 70/80/90% da seção 6.
+- **Ajustes do dono (30/11, "isso não pode ficar de fora"):**
+  - **Vitrine ordenada:** lida ao vivo em 30/11 (filtro "LEVEL mín 4" do dono escondia chave e
+    Pedra; ORDENAR é um `select` com "Menor preço"; a moeda é o `button.mkSegMoeda` com a imagem
+    "Ouro", que o "Limpar filtros" volta para "Todas"). A busca limpa, põe Ouro e "Menor preço".
+    Sem ordenar e com mais anúncios do que a página (24), a cotação espera.
+  - **Chave anunciada na vitrine:** comprada até o teto, da mais barata para a mais cara, dentro
+    da falta para 200 e do ouro que sobra. Anúncio mais barato que o nosso pedido da mesma chave
+    tira o pedido antes da compra. Detalhe lido ao vivo: "vendido por …", `input.mkQtdCompra`,
+    TOTAL, "Fechar" e `button.mkComprar`; o script confere tudo e fecha sem comprar se não bater.
+    A compra chega como `MarketBought`.
+  - **Ouro dos pedidos:** o câmbio vem primeiro. Com recompra esperando ouro, ou com vaga de compra
+    do câmbio sem ouro nem para um lote de 5 no topo, o pedido de chave que mais segura ouro sai
+    (um por olhada) e nada de chave entra.
+- **Fora:** as escadas de 70/80/90% da seção 6 (o pedido pesca a 70% do teto só sem rival).
 
 ### F3 — Correio e materiais
 

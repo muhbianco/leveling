@@ -39,6 +39,7 @@ from app.market import engine, guard, materials, model
 from app.market.feed import MarketFeed
 from app.market.ledger import GOOD_LISTING, GOOD_REQUEST, Good, Ledger, LotState, Order, OrderStatus
 from app.market.model import (
+    Bought,
     BuyOrder,
     BuyOrderCanceled,
     BuyOrderCreated,
@@ -178,6 +179,7 @@ class MarketRunner:
         self._acted = False
         self._orders_created: list[BuyOrder] = []
         self._orders_canceled: set[int] = set()
+        self._bought: list[Bought] = []
         self._key_ids: dict[str, str] = {}
 
     @property
@@ -719,6 +721,8 @@ class MarketRunner:
                 self._created.append(event.order)
             elif isinstance(event, ListingCanceled):
                 self._canceled.add(event.listing_id)
+            elif isinstance(event, Bought):
+                self._bought.append(event)
             elif isinstance(event, BuyOrderCreated):
                 self._orders_created.append(event.order)
             elif isinstance(event, BuyOrderCanceled):
@@ -801,17 +805,22 @@ class MarketRunner:
 
     async def _materials_read(self, now: float, stones: int | None) -> materials.Snapshot | None:
         view = self.feed.view
-        started = self._clock()
-        step = await self._do("vitrine: Pedra", lambda: self._ui.search_vitrine(model.STONE_NAME))
+        stone_page = await self._vitrine(model.STONE_NAME)
         offers: tuple[materials.Offer, ...] | None = None
-        if step.ok and await self._wait(lambda: view.page_at >= started):
-            offers = tuple(
-                materials.Offer(x.unit_price, x.quantity, x.seller)
-                for x in view.page
-                if x.active and x.kind == model.ITEM and x.currency == model.GOLD
-                and not x.mine and not x.offer_only
-                and (x.def_id == model.STONE or x.name == model.STONE_NAME)
-            )  # fmt: skip
+        if stone_page is not None:
+            offers = tuple(materials.Offer(x.unit_price, x.quantity, x.seller)
+                           for x in stone_page if x.def_id == model.STONE)  # fmt: skip
+        key_offers: dict[str, tuple[materials.KeyOffer, ...]] = {}
+        for name in model.STONE_KEYS.values():
+            page = await self._vitrine(name)
+            if page is None:
+                continue
+            for x in page:
+                self._key_ids[name] = x.def_id
+            if page:
+                key_offers[page[0].def_id] = tuple(
+                    materials.KeyOffer(x.id, x.unit_price, x.quantity, x.seller) for x in page
+                )
         bids: dict[str, int] = {}
         for name in model.STONE_KEYS.values():
             asked = self._clock()
@@ -838,7 +847,16 @@ class MarketRunner:
         reserved = sum((lot.sale_unit or 0) * lot.diamonds for lot in lots
                        if lot.state is LotState.BUYING and lot.listing_id is None)  # fmt: skip
         assert view.wallet is not None
-        budget = view.wallet.gold - self._settings.market_base_gold - reserved
+        working = view.wallet.gold - self._settings.market_base_gold
+        budget = working - reserved
+        # O câmbio vem primeiro: ouro que falta às recompras esperando, e vaga de compra do câmbio
+        # sem ouro nem para um lote de 5 no topo acessível.
+        robot = await asyncio.to_thread(self.ledger.open_orders)
+        bids_open = sum(1 for o in robot if o.side == Side.BID.value)
+        market = [o for o in view.book if o.active and not o.mine]
+        top_bid = engine.best(market, Side.BID)
+        smallest = min(engine.SIZES) * int(top_bid or 0)
+        exchange_short = bool(top_bid) and bids_open < engine.MAX_PER_SIDE and budget < smallest
         key_names = {def_id: name for name, def_id in self._key_ids.items()}
         keys = {d: view.materials.get(d, 0) for d in key_names} if view.materials_at else None
         limit = (view.config.order_limit if view.config and view.config.order_limit
@@ -856,7 +874,29 @@ class MarketRunner:
             requests=requests,
             listing_headroom=max(0, view.listing_limit - view.listing_active),
             order_headroom=max(0, limit - open_orders) if mine_ok else 0,
+            key_offers=key_offers,
+            rebuy_shortfall=max(0, reserved - max(0, working)),
+            exchange_short=exchange_short,
         )
+
+    async def _vitrine(self, name: str) -> tuple[model.Listing, ...] | None:
+        """Busca `name` na vitrine em "Menor preço" e devolve os anúncios em ouro de outros
+        jogadores com esse nome. None se a busca não voltou ou se a lista não dá o menor preço com
+        certeza (sem ordenar e com mais anúncios do que a página traz)."""
+        view = self.feed.view
+        asked = self._clock()
+        step = await self._do(f"vitrine: {name}", functools.partial(self._ui.search_vitrine, name))
+        if not step.ok or not await self._wait(functools.partial(_page_after, view, asked)):
+            return None
+        if step.why != "ordenado" and view.page_total > len(view.page):
+            logger.info("vitrine sem ordem para %s: %s de %s", name, len(view.page),
+                        view.page_total)  # fmt: skip
+            return None
+        return tuple(
+            x for x in view.page
+            if x.active and x.kind == model.ITEM and x.currency == model.GOLD
+            and not x.mine and not x.offer_only and x.name == name and x.def_id
+        )  # fmt: skip
 
     async def _robot_requests(self, now: float, fresh: bool) -> tuple[materials.Mine, ...]:
         """Pedidos de chave do robô ainda abertos, com o que falta de cada um ("Meus pedidos").
@@ -900,6 +940,8 @@ class MarketRunner:
             label = _describe_material(action)
             if action.kind is materials.Kind.SELL:
                 ok = await self._sell_stones(action, label)
+            elif action.kind is materials.Kind.BUY:
+                ok = await self._buy_keys(action, label)
             elif action.kind is materials.Kind.REQUEST:
                 ok = await self._request_keys(action, label)
             else:
@@ -934,6 +976,28 @@ class MarketRunner:
             self.ledger.record_good, GOOD_LISTING, created.id, model.STONE, created.quantity,
             action.unit, created.created_ms, created.expires_ms,
         )  # fmt: skip
+        return True
+
+    async def _buy_keys(self, action: materials.Action, label: str) -> bool | None:
+        """Compra chave anunciada na vitrine (G6): busca o nome de novo para o cartão estar na
+        tela, confere vendedor, preço, quantidade e total no detalhe e compra."""
+        ref = action.ref
+        if ref is None:
+            return False
+        page = await self._vitrine(action.name)
+        if page is None or not any(x.id == ref and x.quantity >= action.quantity for x in page):
+            await self._event(f"Mercado: o anúncio sumiu ou mudou antes da compra: {label}")
+            return False
+        self._bought.clear()
+        step = await self._do(label, lambda: self._ui.buy_listing(
+            action.name, action.seller, action.unit, action.quantity))  # fmt: skip
+        if not step.ok:
+            await self._event(f"Mercado: não comprei ({step.why} {step.detail}): {label}")
+            return False
+        if not await self._wait(lambda: any(b.listing_id == ref for b in self._bought),
+                                self.confirm_wait_s):  # fmt: skip
+            await self._event(f"Mercado: comprei e o jogo não confirmou: {label}")
+            return None
         return True
 
     async def _request_keys(self, action: materials.Action, label: str) -> bool | None:
@@ -1146,6 +1210,11 @@ def _summary(allowed: list[engine.Action], refused: list[guard.Refusal]) -> str:
     return "Sombra: faria " + ", ".join(parts) + tail
 
 
+def _page_after(view: Any, at: float) -> bool:
+    """A busca da vitrine voltou depois de `at`?"""
+    return bool(view.page_at >= at)
+
+
 def _after(view: Any, at: float) -> bool:
     """A busca de pedidos voltou depois de `at`?"""
     return bool(view.order_page_at >= at)
@@ -1166,6 +1235,8 @@ def _describe_material(a: materials.Action) -> str:
         return f"tirar da vitrine {a.quantity} pedras a {_br(a.unit)} ({a.reason})"
     if a.kind is materials.Kind.REQUEST:
         return f"pedir {a.quantity} {a.name} a {_br(a.unit)}"
+    if a.kind is materials.Kind.BUY:
+        return f"comprar {a.quantity} {a.name} a {_br(a.unit)} de {a.seller}"
     return f"cancelar o pedido de {a.name} a {_br(a.unit)} ({a.reason})"
 
 

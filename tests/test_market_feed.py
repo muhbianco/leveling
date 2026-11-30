@@ -220,3 +220,15 @@ def test_inventory_delta_tracks_any_key_id() -> None:
     feed.on_frame(encode({"inventory_delta": {"added": [
         {"uid": "21", "def_id": "chave-colosso-de-gelo", "qty": 3}]}}))  # fmt: skip
     assert feed.view.materials == {"chave-colosso-de-gelo": 3}
+
+
+def test_a_vitrine_purchase_becomes_an_event_and_the_page_keeps_its_total() -> None:
+    feed = feed_with_schema()
+    feed.on_frame(frame("market_page"))
+    assert feed.view.page_total == 5794  # a busca achou 5.794; a página traz 24
+    feed.on_frame(encode({"market_response": {"bought": {
+        "id": "901", "quantity": "20", "total": "3000000", "remaining": "10"}}}))  # fmt: skip
+    events = [e for _, e in feed.drain_events() if isinstance(e, model.Bought)]
+    assert [(e.listing_id, e.quantity, e.total, e.remaining) for e in events] == [
+        (901, 20, 3_000_000, 10)
+    ]

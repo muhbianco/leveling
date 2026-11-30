@@ -88,6 +88,7 @@ class MarketView:
     # dispara a busca; o que vem é lido aqui (materiais, 30/11).
     page: tuple[Listing, ...] = ()
     page_at: float = 0.0
+    page_total: int = 0  # anúncios que a busca achou (a página traz até `page_size`)
     order_page: tuple[BuyOrder, ...] = ()
     order_page_at: float = 0.0
 
@@ -243,7 +244,20 @@ class MarketFeed:
             v.history_at = now
         if "page" in raw:
             v.page = tuple(model.listing(x) for x in raw["page"].get("listings", []))
+            v.page_total = model.as_int(raw["page"].get("total")) or len(v.page)
             v.page_at = now
+        if "bought" in raw:
+            b = raw["bought"]
+            self._push(
+                now,
+                model.Bought(
+                    listing_id=model.as_int(b.get("id")),
+                    quantity=model.as_int(b.get("quantity")),
+                    total=model.as_int(b.get("total")),
+                    remaining=model.as_int(b.get("remaining")),
+                    to_mail=bool(b.get("to_mail")),
+                ),
+            )
         if "order_page" in raw:
             v.order_page = tuple(model.buy_order(x) for x in raw["order_page"].get("orders", []))
             v.order_page_at = now

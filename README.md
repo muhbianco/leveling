@@ -216,6 +216,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Materiais (30/11, `materials.py`):** nas olhadas em que o câmbio não agiu, a cada 30 min
     (5 min com pedra na bolsa), o robô busca a Pedra na vitrine, os pedidos de compra das 4 chaves
     e os próprios pedidos.
+    - **Vitrine:** a busca limpa os filtros, põe a moeda em Ouro e ORDENAR em "Menor preço". Sem
+      conseguir ordenar e com mais anúncios do que a página traz, a cotação fica para a próxima
+      olhada.
     - **Pedra:** tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em
       ouro de outro jogador (piso 150k). Anúncio do robô mais de 5% acima disso por 6 h sai da
       vitrine e volta mais barato.
@@ -225,6 +228,13 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       entre as chaves, da mais barata para a mais cara, e só com o ouro que sobra (acima da base e
       fora das recompras que esperam). Chave cujo id na bolsa ainda não apareceu no protocolo não
       é comprada.
+    - **Chave anunciada na vitrine** até o teto também é comprada, da mais barata para a mais cara,
+      dentro da falta para 200 e do ouro que sobra (a única compra de anúncio alheio, G6). Anúncio
+      mais barato que o nosso pedido da mesma chave tira o pedido. No detalhe, vendedor, preço,
+      quantidade e total são conferidos antes de COMPRAR.
+    - **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio com vaga de compra e
+      sem ouro nem para um lote de 5, o pedido de chave que mais segura ouro sai (um por olhada) e
+      nada de chave é pedido ou comprado.
     - Só cancela anúncio ou pedido que ele criou (tabela `goods` do livro).
   - `MARKET_MODE=shadow` calcula e registra sem agir; `off` desliga as duas rotinas.
 - **Masmorras:**

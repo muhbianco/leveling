@@ -250,6 +250,18 @@ class Sold:
 
 
 @dataclass(frozen=True, slots=True)
+class Bought:
+    """A conta comprou um anúncio da vitrine (`MarketBought`): `listing_id` é o anúncio do vendedor,
+    `remaining` o que ficou nele."""
+
+    listing_id: int
+    quantity: int
+    total: int
+    remaining: int
+    to_mail: bool
+
+
+@dataclass(frozen=True, slots=True)
 class BuyOrderFilled:
     """Um pedido de compra da conta recebeu itens (`MarketOrderUpdate`)."""
 
@@ -292,6 +304,7 @@ class MailArrived:
 
 MarketEvent = (
     Sold
+    | Bought
     | BuyOrderFilled
     | ListingCreated
     | ListingCanceled
