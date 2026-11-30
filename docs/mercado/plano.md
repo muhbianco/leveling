@@ -840,6 +840,8 @@ Cada fase só começa com a anterior aceita.
     chave.
   - Conserto: liga o Auto-masmorra antes de entrar. Quem começou na cidade e gastou chave vai para
     a caçada do grupo pelo botão do HUD.
+  - **Dono (29/11 à noite): "é sempre sozinho, nunca em grupo".** A entrada em masmorra de grupo é
+    por "Entrar sozinho" (`.slDgSoloBtn`), nunca por "Entrar com o grupo".
 
 ### F3 — Correio e materiais
 

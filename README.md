@@ -230,8 +230,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Começou na cidade e gastou chave:** sem caçada guardada, vai para a caçada do grupo pelo
     botão "Ir para a caçada do grupo" do HUD. Sem grupo, fica na cidade.
   - **Masmorra em grupo:** liga a chave "Auto-masmorra" da entrada antes de entrar. Ela é guardada
-    no navegador e no perfil do keeper vinha desligada: em 29/11 a Colmeia fez uma corrida só. Com
-    o dono líder do grupo, a entrada é "com o grupo" e leva os outros membros junto.
+    no navegador e no perfil do keeper vinha desligada: em 29/11 a Colmeia fez uma corrida só.
+  - **Sempre sozinho** (dono, 29/11: "nunca em grupo"). Com o dono líder do grupo, o botão
+    principal é "Entrar com o grupo" e leva os outros membros junto. A rotina clica em "Entrar
+    sozinho" (`.slDgSoloBtn`).
 - **Efeitos do jogo no "baixo"** em todos os slots (`GAME_FX_QUALITY`, padrão `baixo`; vazio não
   mexe). É a mesma opção das Configurações do jogo e só vale no navegador do keeper. No "alto" (o
   padrão no PC), com duas vagas e as masmorras, o ping foi a 11–25 s em 29/11.

@@ -177,7 +177,12 @@ ENTER_JS = """async ({name, benign}) => {
   if (max) { max.click(); await sl(400); }
   const input = side.querySelector('.slNumInput');
   const n = input ? input.value : '';
-  const enter = side.querySelector('.slAtlasEnter');
+  // Sempre sozinho (dono, 29/11: "é sempre sozinho, nunca em grupo"). Com o dono líder do grupo,
+  // a masmorra em grupo mostra "Entrar com o grupo" em `.slAtlasEnter` e "Entrar sozinho" em
+  // `.slDgSoloBtn`; sem liderar, `.slAtlasEnter` já é o sozinho (bundle público, panel-*.js).
+  const enter = group
+    ? (side.querySelector('.slDgSoloBtn') || side.querySelector('.slAtlasEnter'))
+    : side.querySelector('.slAtlasEnter');
   if (!enter) return {ok: false, why: 'sem_entrar'};
   if (enter.disabled) return {ok: false, why: 'entrar_desligado', detail: [enter.innerText.trim()]};
   const label = enter.innerText.trim();
