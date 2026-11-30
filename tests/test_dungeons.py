@@ -300,13 +300,14 @@ async def test_a_hunt_is_not_a_dungeon_keys_are_spent_and_the_character_goes_bac
     make: Any,
 ) -> None:
     # 29/11 21:19: o personagem caçava em grupo; o botão "Sair da caçada" foi lido como masmorra e
-    # a rotina tirou ele da caçada sem volta. Agora: guarda a caçada, sai, gasta e volta.
+    # a rotina tirou ele da caçada sem volta. Agora: guarda a caçada, sai, gasta e volta (sem
+    # grupo caçando, pelo atlas).
     w = make({"Ogro Tirano": 5}, hunting="op-arauto")
     await run_until_idle(w)
     assert w.game.calls[:3] == ["open", "spot", "close"]
     assert w.game.calls[3] == "leave-hunt"
     assert w.game.entered == ["Ogro Tirano"] * 5
-    assert w.game.calls[-2:] == ["return:op-arauto:d3", "close"]
+    assert w.game.calls[-3:] == ["group-hunt", "return:op-arauto:d3", "close"]
     assert w.game.hunting == "op-arauto"
     assert w.runner.state.state == "caçando" and not w.runner.active
     assert not (w.dir / "hunt-return.json").exists()
@@ -324,11 +325,37 @@ async def test_few_keys_keep_the_character_hunting(make: Any) -> None:
     assert w.runner.pause_reason() is None  # o mercado segue
 
 
-async def test_unknown_hunt_is_never_left(make: Any) -> None:
-    w = make({"Ogro Tirano": 9}, hunting="op-arauto", spot_ok=False)
-    await w.runner.tick()
-    assert "leave-hunt" not in w.game.calls and w.game.hunting == "op-arauto"
-    assert "não achei a caçada atual" in w.runner.state.reason and not w.runner.active
+async def test_with_the_party_the_way_back_is_the_party_button(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-arauto", party_hunt="op-arauto")
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano"] * 5
+    assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-arauto"
+    assert not [c for c in w.game.calls if c.startswith("return:")]
+    assert any("voltei para a caçada do grupo" in m for m in events(w))
+
+
+async def test_a_hunt_outside_the_atlas_is_left_too_and_the_party_brings_him_back(
+    make: Any,
+) -> None:
+    # 30/11 06:50: o personagem estava na Fenda com o grupo; a rotina não achou a caçada no atlas e
+    # não saiu. Dono: "o robô precisa ser onipotente"; no fim, volta pelo botão do grupo.
+    w = make({"Ogro Tirano": 9}, hunting="op-fenda", spot_ok=False, party_hunt="op-fenda")
+    await run_until_idle(w)
+    assert "leave-hunt" in w.game.calls and w.game.entered == ["Ogro Tirano"] * 9
+    assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-fenda"
+    assert w.runner.state.state == "caçando" and not w.runner.active
+    assert not (w.dir / "hunt-return.json").exists()
+    said = events(w)
+    assert any("saí da caçada do grupo com 9 chaves" in m for m in said)
+    assert any("voltei para a caçada do grupo" in m for m in said)
+
+
+async def test_outside_the_atlas_without_a_party_gives_up_after_three_tries(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-fenda", spot_ok=False)
+    await run_until_idle(w, ticks=80)
+    assert w.game.calls.count("group-hunt") == 3
+    assert not [c for c in w.game.calls if c.startswith("return:")]
+    assert w.runner.state.state == "parado" and "volte pela tela remota" in w.runner.state.reason
 
 
 async def test_the_way_back_survives_a_restart(make: Any) -> None:
@@ -337,7 +364,7 @@ async def test_the_way_back_survives_a_restart(make: Any) -> None:
         await w.runner.tick()
     spot = w.dir / "hunt-return.json"
     assert '"op-arauto"' in spot.read_text(encoding="utf-8")
-    assert w.runner.status()["return_to"] == "Arauto · op-arauto"
+    assert w.runner.status()["return_to"] == "caçada Arauto · op-arauto"
     # O keeper reinicia no meio: o runner novo lê o destino do arquivo e volta no fim.
     reborn = DungeonRunner(w.runner._settings, w.game, FakeSlot(), w.store, w.runner._feed,
                            w.ledger, w.flags, asyncio.Lock(), clock=w.clock,
@@ -363,7 +390,7 @@ async def test_keys_spent_from_town_end_in_the_party_hunt(make: Any) -> None:
     assert w.game.entered == ["Ogro Tirano"] * 2
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-grupo"
     assert w.runner.state.state == "caçando"
-    assert any("fui para a caçada do grupo" in m for m in events(w))
+    assert any("voltei para a caçada do grupo" in m for m in events(w))
 
 
 async def test_no_party_means_staying_in_town_after_the_keys(make: Any) -> None:

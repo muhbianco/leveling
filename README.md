@@ -221,14 +221,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Em masmorra** é só com o contador do HUD ("luta X de Y", "corrida N"). O botão "Sair da
     caçada" aparece também na caçada comum: em 29/11 a rotina leu a caçada do dono em grupo como
     masmorra e tirou o personagem dela.
-  - **Personagem numa caçada comum:**
-    - com 5 chaves ou mais: guarda a caçada (`/data/slots/<n>/hunt-return.json`, sobrevive a
-      reinício), sai, gasta as chaves e volta para ela;
-    - com menos de 5: segue caçando e confere de novo em 5 min;
-    - sem achar a caçada atual no atlas: não sai;
-    - 3 tentativas de volta sem entrar: para e pede a volta pela tela remota.
-  - **Começou na cidade e gastou chave:** sem caçada guardada, vai para a caçada do grupo pelo
-    botão "Ir para a caçada do grupo" do HUD. Sem grupo, fica na cidade.
+  - **Personagem numa caçada qualquer** (comum, Fenda, qualquer uma; dono, 30/11: "o robô precisa
+    ser onipotente"):
+    - com 5 chaves ou mais: guarda de onde saiu (`/data/slots/<n>/hunt-return.json`, sobrevive a
+      reinício), sai e gasta as chaves. A caçada comum fica guardada pelo atlas; a que não está
+      no atlas (a Fenda) fica só como "caçada do grupo";
+    - com menos de 5: segue caçando e confere de novo em 5 min.
+  - **Volta, quando as chaves acabam:** primeiro o botão "Ir para a caçada do grupo" do HUD (o
+    herói volta para o grupo, onde ele estiver). Sem grupo caçando: a caçada guardada no atlas. 3
+    tentativas sem entrar: para e pede a volta pela tela remota.
+  - **Começou na cidade e gastou chave:** o mesmo botão do grupo. Sem grupo, fica na cidade.
   - **Masmorra em grupo:** liga a chave "Auto-masmorra" da entrada antes de entrar. Ela é guardada
     no navegador e no perfil do keeper vinha desligada: em 29/11 a Colmeia fez uma corrida só.
   - **Sempre sozinho** (dono, 29/11: "nunca em grupo"). Com o dono líder do grupo, o botão

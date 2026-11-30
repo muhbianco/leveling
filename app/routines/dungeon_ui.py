@@ -59,8 +59,12 @@ _OPEN_HUNTS = """
     if (!w) return {ok: false, why: 'sem_painel'};
     await sl(600);
   }
-  const label = [...w.querySelectorAll('.slHuntTabLabel')]
-    .find((l) => ((l.querySelector('img') || {}).src || '').endsWith('/portal.png'));
+  let label = null;
+  for (let i = 0; i < 20 && !label; i += 1) {
+    label = [...w.querySelectorAll('.slHuntTabLabel')]
+      .find((l) => ((l.querySelector('img') || {}).src || '').endsWith('/portal.png'));
+    if (!label) await sl(300);
+  }
   if (!label) return {ok: false, why: 'sem_aba_cacadas'};
   (label.closest('button,[role=tab],.slTab') || label).click();
   let rail = null;
@@ -134,8 +138,13 @@ OPEN_DUNGEONS_JS = """async () => {
     if (!w) return {ok: false, why: 'sem_painel'};
     await sl(600);
   }
-  const tab = [...w.querySelectorAll('.slTab,button,[role=tab]')]
-    .find((b) => (b.innerText || '').trim() === 'MASMORRAS');
+  // A janela nasce antes das abas: com a CPU no teto (30/11 06:49) os 600 ms não bastaram.
+  let tab = null;
+  for (let i = 0; i < 20 && !tab; i += 1) {
+    tab = [...w.querySelectorAll('.slTab,button,[role=tab]')]
+      .find((b) => /^masmorras$/i.test((b.innerText || '').trim()));
+    if (!tab) await sl(300);
+  }
   if (!tab) return {ok: false, why: 'sem_aba'};
   tab.click();
   let nodes = [];
@@ -219,14 +228,20 @@ LEAVE_JS = """async () => {
   const btn = [...document.querySelectorAll('.slHudQbLeave')].find(vis);
   if (!btn) return {ok: false, why: 'sem_sair'};
   btn.click();
+  // Caçada comum: "Sair da caçada". A Fenda e outras fora do atlas podem ter outro texto (ou
+  // nenhuma confirmação): quem confere a saída é o HUD, depois.
+  const okBtn = /^(Sair da caçada|Sair da fenda|Sair|Abandonar)$/i;
   let confirm = null;
   for (let k = 0; k < 12 && !confirm; k += 1) {
     await sl(300);
-    const md = [...document.querySelectorAll('.slModal')].filter((m) => vis(m) && /Sair da caçada/i.test(m.innerText));
+    const md = [...document.querySelectorAll('.slModal')].filter((m) => vis(m) && /Sair|Abandonar/i.test(m.innerText));
     confirm = md.length && [...md[md.length - 1].querySelectorAll('button')]
-      .find((x) => /Sair da caçada/i.test(x.innerText.trim()));
+      .find((x) => okBtn.test(x.innerText.trim()));
   }
-  if (!confirm) return {ok: false, why: 'sem_confirmacao'};
+  if (!confirm) {
+    const still = [...document.querySelectorAll('.slHudQbLeave')].find(vis);
+    return still ? {ok: false, why: 'sem_confirmacao'} : {ok: true, why: 'sem_confirmacao'};
+  }
   confirm.click();
   await sl(1500);
   return {ok: true};
@@ -272,11 +287,16 @@ class HudState:
 
 @dataclass(frozen=True, slots=True)
 class HuntSpot:
-    """A caçada em que o personagem estava, para voltar depois das masmorras."""
+    """A caçada de onde o personagem saiu para as masmorras. `op` vazio: fora do atlas das caçadas
+    (Fenda e afins); a volta é só pelo botão do grupo."""
 
     op: str
     dif: str
     name: str
+
+    @property
+    def where(self) -> str:
+        return f"caçada {self.name}" if self.op else "caçada do grupo"
 
 
 @dataclass(frozen=True, slots=True)

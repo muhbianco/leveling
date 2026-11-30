@@ -35,7 +35,7 @@ from app.market import model
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.policy import Phase
-from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Node, Result
+from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Node
 from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso, write_json_atomic
 
@@ -119,10 +119,10 @@ def _read_spot(path: Path) -> HuntSpot | None:
         return None
     if not isinstance(raw, dict):
         return None
-    op, dif = raw.get("op"), raw.get("dif")
-    if not isinstance(op, str) or not op or not isinstance(dif, str) or not dif:
+    op, dif, name = raw.get("op"), raw.get("dif"), raw.get("name")
+    if not isinstance(op, str) or not isinstance(dif, str) or bool(op) != bool(dif):
         return None
-    return HuntSpot(op, dif, str(raw.get("name") or op))
+    return HuntSpot(op, dif, name if isinstance(name, str) and name else op)
 
 
 class DungeonRunner:
@@ -226,25 +226,11 @@ class DungeonRunner:
             queue = order_dungeons(nodes)
             if not queue:
                 await self._ui.close_panel()
-                spot = self._spot
-                if spot is None and self._spent_from_town:
-                    # Começou na cidade (sem caçada guardada) e gastou chave: vai para a caçada do
-                    # grupo pelo botão do HUD, se houver grupo (dono, 29/11: "quando as chaves
-                    # acabar, volta caçar sozinho?").
-                    self._spent_from_town = False
-                    self.active = True
-                    await self._set("rodando", "chaves gastas; indo para a caçada do grupo")
-                    joined = await self._ui.group_hunt()
-                    return await self._joined_group(joined)
-                if spot is None:
+                if self._spot is None and not self._spent_from_town:
                     self.active = False
                     await self._set("sem chaves", "nenhuma chave na bolsa")
                     return NO_KEYS_CHECK_S
-                self.active = True
-                await self._set("rodando", f"voltando para a caçada {spot.name}")
-                back = await self._ui.return_to_hunt(spot)
-                await self._ui.close_panel()
-                return await self._returned(spot, back)
+                return await self._go_back(self._spot)
             target = queue[0]
             self.active = True
             await self._set("rodando", f"entrando em {target.name} ({target.keys} chaves)")
@@ -283,8 +269,8 @@ class DungeonRunner:
         return False
 
     async def _from_hunt(self) -> float:
-        """Caçada comum, não masmorra. Com chave bastante: guarda a caçada, sai e gasta (volta no
-        fim, em `_step`); com pouca, segue caçando. Sem achar a caçada atual, não sai."""
+        """Caçada que não é masmorra (comum, Fenda, qualquer uma). Com chave bastante: guarda de
+        onde saiu, sai e gasta (a volta é em `_go_back`); com pouca, segue caçando."""
         async with self._ui_lock:
             opened, nodes = await self._ui.open_dungeons()
             if not opened.ok:
@@ -301,15 +287,15 @@ class DungeonRunner:
                                 f"masmorras a partir de {MIN_KEYS_TO_LEAVE_HUNT}")  # fmt: skip
                 return NO_KEYS_CHECK_S
             found, spot = await self._ui.hunt_spot()
-            if spot is None:
-                await self._ui.close_panel()
-                self.active = False
-                await self._set("parado", f"não achei a caçada atual ({found.why}); não saio dela")
-                return NO_KEYS_CHECK_S
             await self._ui.close_panel()
+            if spot is None:
+                # Fora do atlas das caçadas (30/11: a Fenda com o grupo). O dono: "o robô precisa
+                # ser onipotente" e, no fim, volta pelo botão do grupo. Sai do mesmo jeito.
+                logger.info("dungeons: current hunt not in the atlas (%s)", found.why)
+                spot = HuntSpot("", "", "")
             self.active = True
             await self._save_spot(spot)
-            await self._set("rodando", f"saindo da caçada {spot.name} para gastar {total} chaves")
+            await self._set("rodando", f"saindo da {spot.where} para gastar {total} chaves")
             left = await self._ui.leave()
         if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt, LEAVE_CONFIRM_S):
             await self._save_spot(None)
@@ -317,42 +303,53 @@ class DungeonRunner:
             await self._set("erro", f"não consegui sair da caçada ({left.why or 'continua nela'})")
             return NO_KEYS_CHECK_S
         await self._event(
-            f"Masmorras: saí da caçada {spot.name} com {total} chaves; volto quando acabarem"
+            f"Masmorras: saí da {spot.where} com {total} chaves; volto quando acabarem"
         )
         return 1.0
 
-    async def _returned(self, spot: HuntSpot, back: Result) -> float:
-        """Depois do clique de voltar: confere que entrou na caçada guardada."""
-        if back.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
-            self._return_fails = 0
-            await self._save_spot(None)
+    async def _go_back(self, spot: HuntSpot | None) -> float:
+        """Chaves gastas. Primeiro o botão "Ir para a caçada do grupo" do HUD (dono, 30/11: "o robô
+        clica em voltar para caçada pra meu herói voltar pro grupo"); sem grupo caçando, a caçada
+        guardada no atlas, quando a saída foi de uma comum. Quem começou na cidade e não tem grupo
+        caçando fica na cidade e avisa uma vez."""
+        self.active = True
+        await self._set("rodando", "chaves gastas; voltando para a caçada do grupo")
+        joined = await self._ui.group_hunt()
+        if joined.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
+            return await self._back("caçada do grupo")
+        why = joined.why or "não entrou"
+        if spot is not None and spot.op:
+            await self._set("rodando", f"voltando para a {spot.where}")
+            back = await self._ui.return_to_hunt(spot)
+            await self._ui.close_panel()
+            if back.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
+                return await self._back(spot.where)
+            why = back.why or "não entrou"
+        if spot is None:
+            self._spent_from_town = False
             self.active = False
-            await self._event(f"Masmorras: chaves gastas; voltei para a caçada {spot.name}")
-            await self._set("caçando", f"de volta à caçada {spot.name}")
+            await self._set("sem chaves", f"chaves gastas; não fui para a caçada do grupo ({why})")
             return NO_KEYS_CHECK_S
         self._return_fails += 1
-        why = back.why or "não entrou"
         if self._return_fails >= MAX_RETURN_FAILS:
             self._return_fails = 0
             await self._save_spot(None)
             self.active = False
-            await self._set("parado", f"não consegui voltar para a caçada {spot.name} ({why}); "
+            await self._set("parado", f"não consegui voltar para a {spot.where} ({why}); "
                             "volte pela tela remota")  # fmt: skip
             return GATE_CHECK_S
-        await self._event(f"Masmorras: não consegui voltar para {spot.name} ({why}); tento de novo")
+        await self._event(
+            f"Masmorras: não consegui voltar para a {spot.where} ({why}); tento de novo"
+        )
         return 10.0
 
-    async def _joined_group(self, joined: Result) -> float:
-        """Depois do botão "Ir para a caçada do grupo": confere que entrou numa caçada. Sem grupo
-        (ou sem o botão), fica na cidade e avisa uma vez."""
-        if joined.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
-            self.active = False
-            await self._event("Masmorras: chaves gastas; fui para a caçada do grupo")
-            await self._set("caçando", "na caçada do grupo")
-            return NO_KEYS_CHECK_S
+    async def _back(self, where: str) -> float:
+        self._return_fails = 0
+        self._spent_from_town = False
+        await self._save_spot(None)
         self.active = False
-        why = joined.why or "não entrou"
-        await self._set("sem chaves", f"chaves gastas; não fui para a caçada do grupo ({why})")
+        await self._event(f"Masmorras: chaves gastas; voltei para a {where}")
+        await self._set("caçando", f"de volta à {where}")
         return NO_KEYS_CHECK_S
 
     async def _load_spot(self) -> None:
@@ -361,11 +358,11 @@ class DungeonRunner:
         self._spot_loaded = True
         if self._spot_path is not None:
             self._spot = await asyncio.to_thread(_read_spot, self._spot_path)
-            self.state.return_to = self._spot.name if self._spot else ""
+            self.state.return_to = self._spot.where if self._spot else ""
 
     async def _save_spot(self, spot: HuntSpot | None) -> None:
         self._spot = spot
-        self.state.return_to = spot.name if spot else ""
+        self.state.return_to = spot.where if spot else ""
         if self._spot_path is None:
             return
         if spot is None:

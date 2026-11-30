@@ -842,6 +842,15 @@ Cada fase só começa com a anterior aceita.
     a caçada do grupo pelo botão do HUD.
   - **Dono (29/11 à noite): "é sempre sozinho, nunca em grupo".** A entrada em masmorra de grupo é
     por "Entrar sozinho" (`.slDgSoloBtn`), nunca por "Entrar com o grupo".
+- **3ª vez ligada (30/11 06:48, o personagem na Fenda Dimensional com o grupo):**
+  - "sem_aba" de novo (a janela nasce antes das abas, CPU no teto); a tentativa seguinte abriu.
+  - A caçada não estava no atlas das caçadas (`.slAtlasLive` só existe na aba da caçada atual), e
+    a rotina não saiu: "não achei a caçada atual".
+  - **Dono: "nunca vou ficar parado na cidade… o robô precisa ser onipotente. Após as chaves
+    acabarem, o robô clica em voltar para caçada pra meu herói voltar pro grupo".**
+  - Conserto: sai de qualquer caçada; a volta é primeiro pelo botão "Ir para a caçada do grupo" e,
+    sem grupo caçando, pelo atlas (só a caçada comum). As abas são esperadas até 6 s, e a saída
+    aceita outro texto de confirmação (ou nenhuma), conferida pelo HUD.
 
 ### F3 — Correio e materiais
 
