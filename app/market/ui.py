@@ -611,15 +611,27 @@ SELL_ITEM_JS = """async ({name, price, quote, until}) => {
     const c = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
     if (c) { c.click(); await sl(400); }
   };
+  // A Pedra está na aba "Mochila" do formulário (a outra é "Sombras"; o jogo pode lembrar a última).
+  const bag = [...md.querySelectorAll('button')].filter(vis).find((x) => txt(x) === 'Mochila');
+  if (bag && !bag.classList.contains('on')) { bag.click(); await sl(600); }
   setV(md.querySelector('input.mkBuscaInput'), name);
-  await sl(1000);
-  // O ladrilho vem com a quantidade na frente: "\u00d726 Pedra de Encantamento" (sonda de 29/11; em
-  // 30/11 10:00 a busca pelo nome que começa o texto deu "sem_item"). Tira o "\u00d7N" antes de comparar.
-  const tiles = [...md.querySelectorAll('.mkTile, button')].filter(vis);
+  // O ladrilho vem com a quantidade na frente: "\u00d726 Pedra de Encantamento" (sonda de 29/11).
+  // Tira o "\u00d7N" antes de comparar e espera a lista aparecer (com a CPU no teto, 1 s não bastou:
+  // 30/11 10:00 e 10:09, "sem_item"; a sonda esperava 1,5 s).
   const bare = (b) => txt(b).replace(/^\u00d7\\s*[\\d.]+\\s*/, '');
-  let hits = tiles.filter((b) => first(b) === name || bare(b) === name);
-  if (!hits.length) hits = tiles.filter((b) => bare(b).startsWith(name));
-  if (hits.length !== 1) { await cancel(); return {ok: false, why: hits.length ? 'item_ambiguo' : 'sem_item'}; }
+  let hits = [];
+  for (let i = 0; i < 25 && !hits.length && Date.now() < until; i += 1) {
+    await sl(300);
+    const tiles = [...md.querySelectorAll('.mkTile, button')].filter(vis);
+    hits = tiles.filter((b) => first(b) === name || bare(b) === name);
+    if (!hits.length) hits = tiles.filter((b) => bare(b).startsWith(name));
+  }
+  if (hits.length !== 1) {
+    // O que havia na tela vai para o evento (para achar a diferença na próxima vez).
+    const seen = [...md.querySelectorAll('.mkTile')].filter(vis).slice(0, 6).map((t) => txt(t).slice(0, 60));
+    await cancel();
+    return {ok: false, why: hits.length ? 'item_ambiguo' : 'sem_item', detail: seen.length ? seen : ['nenhum ladrilho']};
+  }
   hits[0].click();
   await sl(1200);
   const gold = [...md.querySelectorAll('button.mkSegBt')].find((x) => txt(x) === 'Ouro');
