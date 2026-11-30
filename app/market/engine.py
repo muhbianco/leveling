@@ -54,6 +54,8 @@ PAGE_ROWS = 10
 WALL = 30
 WHALE = 100
 RENEW_BEFORE_S = 30 * 60
+# Motivo da renovação antes de vencer: a trava deixa ela passar do teto de cancelamentos por hora.
+RENEW_REASON = "vence em menos de 30 min"
 DAY_S = 86_400.0
 # Cada reposição é cancelar + postar e a trava deixa 6 ações por ciclo: até 3 por olhada, senão a
 # trava aceitaria só os cancelamentos e o lado ficaria vazio até a olhada seguinte.
@@ -491,7 +493,7 @@ def plan(snap: Snapshot) -> Plan:
         if repositions >= MAX_REPOSITIONS:
             notes.append("reposições além de 3 ficam para a próxima olhada")
             break
-        reason = ("vence em menos de 30 min" if expiring
+        reason = (RENEW_REASON if expiring
                   else "perdeu o topo da compra" if outbid
                   else "compra acima do necessário" if overpaid
                   else "venda abaixo do necessário" if cheap
@@ -592,9 +594,46 @@ def plan(snap: Snapshot) -> Plan:
         per_side[Side.BID] += 1
         buy_pivots += int(pivot)
         posted.add(lot.id)
-    # Vagas cheias com lote maior esperando: a menor compra dá lugar a ele (uma troca por olhada).
+    # Recompra esperando (sem ouro ou sem vaga) tira a compra de ouro novo: o ciclo do lote vendido
+    # vem antes de abrir lote novo (30/11: a compra de 5💎 com sobra de ouro segurava o ouro de que
+    # o lote 2 precisava). Sai a menor compra de ouro novo que, somada ao ouro livre, paga a
+    # recompra; uma troca por olhada.
     waiting = [lot for lot in buying if lot.id not in posted and lot.sale_unit is not None]
-    if waiting and per_side[Side.BID] >= MAX_PER_SIDE and repositions < MAX_REPOSITIONS:
+    swapped = False
+    fresh_bids = sorted(
+        (o for o in snap.robot_orders
+         if o.side is Side.BID and o.listing_id not in moved and _fresh(o, lots)),
+        key=lambda o: o.gold,
+    )  # fmt: skip
+    if waiting and fresh_bids and repositions < MAX_REPOSITIONS:
+        lot = waiting[0]
+        target, pivot = _target(snap, market, Side.BID, lot.diamonds, lot, sell_pivots,
+                                buy_pivots, flags)  # fmt: skip
+        for victim in fresh_bids if target is not None else []:
+            if target is None:  # para o mypy: a lista é vazia sem alvo
+                break
+            prices.release(Side.BID, victim.diamonds, victim.unit)
+            unit = prices.free(Side.BID, lot.diamonds, target, _limit(snap, Side.BID, lot, target))
+            if unit * lot.diamonds > free_gold + victim.gold:
+                prices.take(Side.BID, victim.diamonds, victim.unit)  # não serve: fica como estava
+                continue
+            prices.take(Side.BID, lot.diamonds, unit)
+            actions.append(Action(Kind.CANCEL, Side.BID, victim.diamonds, victim.unit,
+                                  f"ouro para a recompra do lote {lot.id}",
+                                  lot_id=victim.lot_id, listing_id=victim.listing_id))  # fmt: skip
+            actions.append(Action(Kind.POST, Side.BID, lot.diamonds, unit,
+                                  f"recomprar lote {lot.id} (vendido a {lot.sale_unit})",
+                                  lot_id=lot.id, pivot=pivot,
+                                  after=victim.listing_id))  # fmt: skip
+            free_gold -= unit * lot.diamonds - victim.gold
+            moved.add(victim.listing_id)
+            posted.add(lot.id)
+            swapped = True
+            break
+        waiting = [w for w in waiting if w.id not in posted]
+    # Vagas cheias com lote maior esperando: a menor compra dá lugar a ele (uma troca por olhada).
+    if (not swapped and waiting and per_side[Side.BID] >= MAX_PER_SIDE
+            and repositions < MAX_REPOSITIONS):  # fmt: skip
         bids = [o for o in snap.robot_orders if o.side is Side.BID and o.listing_id not in moved]
         smallest = min(bids, key=lambda o: o.diamonds, default=None)
         big = waiting[0]
@@ -616,6 +655,15 @@ def plan(snap: Snapshot) -> Plan:
                                       lot_id=big.id, pivot=pivot,
                                       after=smallest.listing_id))  # fmt: skip
                 free_gold -= target * big.diamonds - smallest.gold
+                posted.add(big.id)
+    # Ouro novo só com o que sobra depois das recompras que ainda esperam (pelo teto delas): senão a
+    # compra pequena de agora leva o ouro do lote vendido e ele nunca fecha o ciclo.
+    reserved = sum(
+        (lot.sale_unit or 0) * lot.diamonds
+        for lot in buying
+        if lot.id not in posted and lot.sale_unit is not None
+    )
+    kept = False
     for size in SIZE_PRIORITY:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
@@ -624,7 +672,8 @@ def plan(snap: Snapshot) -> Plan:
         if target is None:
             continue
         target = prices.free(Side.BID, size, target, _limit(snap, Side.BID, None, target))
-        if target * size > free_gold or free_diamonds < snap.deposit:
+        if target * size > free_gold - reserved or free_diamonds < snap.deposit:
+            kept = kept or target * size <= free_gold
             continue
         prices.take(Side.BID, size, target)
         actions.append(Action(Kind.POST, Side.BID, size, target, "comprar com ouro de giro"))
@@ -632,11 +681,20 @@ def plan(snap: Snapshot) -> Plan:
         free_diamonds -= snap.deposit
         per_side[Side.BID] += 1
 
+    if kept:
+        notes.append(f"ouro guardado para as recompras que esperam ({reserved:,})"
+                     .replace(",", "."))  # fmt: skip
     if not actions:
         notes.append("nada a fazer: ordens no lugar ou sem capital de giro livre")
     if free_gold < 0 or free_diamonds < 0:  # o laço acima não deixa, mas fica o registro
         notes.append("saldo de giro negativo no plano")
     return Plan(tuple(actions), tuple(notes), flags)
+
+
+def _fresh(order: RobotOrder, lots: Mapping[int, Lot]) -> bool:
+    """Compra com ouro novo (abre lote, não fecha ciclo de lote vendido)."""
+    lot = lots.get(order.lot_id) if order.lot_id is not None else None
+    return lot is None or lot.sale_unit is None
 
 
 def _exposure(lots: Sequence[Lot]) -> tuple[int, int]:

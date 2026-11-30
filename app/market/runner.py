@@ -26,7 +26,6 @@ import enum
 import logging
 import statistics
 import time
-from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,17 +83,6 @@ class Attempt:
     lot_id: int | None
     pivot: bool
     at: float
-
-
-@dataclass(frozen=True, slots=True)
-class Done:
-    """Uma ação que chegou ao jogo (feita ou incerta), para o teto por hora e a guerra de +1."""
-
-    at: float
-    kind: engine.Kind
-    side: Side
-    diamonds: int
-    reposition: bool  # postagem que repõe uma ordem cancelada na mesma olhada
 
 
 @dataclass
@@ -168,9 +156,6 @@ class MarketRunner:
         self._last_popups = ""
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
-        # Ações que chegaram ao jogo (feitas ou incertas) na última hora: teto por hora da trava e
-        # guerra de +1 do motor.
-        self._done: deque[Done] = deque()
 
     @property
     def live(self) -> bool:
@@ -480,12 +465,6 @@ class MarketRunner:
 
     # --- decisão e execução ----------------------------------------------------------------------
 
-    def _last_hour(self, now: float) -> list[Done]:
-        """O que o robô fez na última hora (o mais velho sai da fila)."""
-        while self._done and now - self._done[0].at >= HOUR_S:
-            self._done.popleft()
-        return list(self._done)
-
     async def _decide(self, now: float) -> None:
         view = self.feed.view
         wallet = view.wallet
@@ -513,7 +492,8 @@ class MarketRunner:
         sells = await asyncio.to_thread(self.ledger.sell_units, now - SELL_WINDOW_S)
         pivots = await asyncio.to_thread(self.ledger.pivots_since, now - DAY_S)
         config = view.config
-        hour = self._last_hour(now)
+        # O que o robô fez na última hora, pelo livro (sobrevive a deploy e reinício).
+        hour = await asyncio.to_thread(self.ledger.recent_activity, now - HOUR_S)
         snap = engine.Snapshot(
             now=now,
             wallet=wallet,
@@ -527,11 +507,9 @@ class MarketRunner:
             trend=engine.trend(points, now),
             pivots_today=pivots,
             friends=self._settings.market_friend_set,
-            moves_last_hour=Counter(
-                (d.side, d.diamonds) for d in hour if d.kind is engine.Kind.POST and d.reposition
-            ),
-            actions_last_hour=len(hour),
-            cancels_last_hour=sum(1 for d in hour if d.kind is engine.Kind.CANCEL),
+            moves_last_hour={(Side(side), size): n for (side, size), n in hour.moves.items()},
+            actions_last_hour=hour.actions,
+            cancels_last_hour=hour.cancels,
         )
         proposed = engine.plan(snap)
         allowed, refused = guard.check(proposed, snap)
@@ -592,9 +570,6 @@ class MarketRunner:
                     continue  # o cancelamento de que dependia não aconteceu: fica como estava
                 result = await (self._cancel(action, orders) if action.kind is engine.Kind.CANCEL
                                 else self._post(action))  # fmt: skip
-                if result is not SKIP:  # chegou ao jogo (feita ou incerta): conta na hora
-                    self._done.append(Done(self._clock(), action.kind, action.side,
-                                           action.diamonds, action.after is not None))  # fmt: skip
                 if result is STOP:
                     break  # resultado incerto: o próximo ciclo lê e reconcilia antes de agir
                 if result is SKIP:

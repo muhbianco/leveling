@@ -527,10 +527,18 @@ pivô dentro desses tetos, nunca além.
     atrás do topo e da página 1 até a hora esfriar. Renovar antes de vencer e descer a compra que
     ficou cara (isca) continuam valendo.
   - **Teto por hora na trava (G7):** 40 ações e 12 cancelamentos (o plano já previa as 40; o código
-    só tinha as 6 por ciclo).
+    só tinha as 6 por ciclo). A renovação antes de vencer passa do teto de cancelamentos. A
+    contagem sai do livro (postadas e fechadas na última hora), então sobrevive a deploy e
+    reinício.
   - **Cadência:** ordem nova (repor, recomprar, vender lote) e carta no correio voltam a olhada para
     2 min; reposicionar não. Corrigido junto: a venda que chegava pelo push entre uma olhada e
     outra não segurava os 2 min (o ciclo zerava o sinal antes de olhar).
+- **Ouro da recompra primeiro (30/11).** A compra de 5💎 com sobra de ouro segurava o ouro de que
+  um lote vendido precisava para a recompra, e o ciclo dele não fechava.
+  - Recompra esperando (sem ouro ou sem vaga) tira a menor compra de ouro novo que, somada ao ouro
+    livre, paga a recompra (cancela e posta a recompra no lugar; uma troca por olhada). Recompra de
+    lote vendido nunca sai para isso.
+  - Compra nova com ouro de giro só usa o que sobra depois do teto das recompras que ainda esperam.
 - **Câmbio:** saiu da página 1 do book (10 linhas por lado, entre os lotes do mesmo lado), pode
   reposicionar no ciclo seguinte (com a idade mínima acima). Os limites são o piso e o teto acima e a cadência da regra 15.
 - **Pedidos de compra de chave:** o preço segue a pedra.
@@ -588,8 +596,8 @@ Testada com casos de borda, nunca desligável pelo brain:
   `MarketCreated`). Tudo o mais em "Minhas vendas" é do dono.
 - **G6** A única compra de ordem alheia que o código tem é anúncio de vitrine das 4 chaves de
   pedra, com G4. Não existe código para tomar ordem de câmbio, item ou pedido de outro jogador.
-- **G7** Até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11). Mais que isso
-  espera a hora seguinte.
+- **G7** Até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11; a renovação antes
+  de vencer passa do teto de cancelamentos). Mais que isso espera a hora seguinte.
 - **G8** Tamanho no conjunto permitido. Câmbio ≤ 6 ordens por lado. Anúncios ≤ `listing_limit`
   menos os do dono. Pedidos de compra ≤ `order_limit`.
 - **G9** Preço dentro de ±15% do meio do book. Total = quantidade × unitário. A cotação da tela

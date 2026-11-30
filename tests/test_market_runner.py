@@ -548,10 +548,9 @@ async def test_twin_cancel_books_the_order_the_game_closed(world: World) -> None
 
 async def test_actions_count_for_the_hourly_caps_and_leave_after_an_hour(world: World) -> None:
     # 30/11: a trava limita ações e cancelamentos por hora e o motor para a guerra de +1 pelo que
-    # o robô fez na última hora; o runner é quem conta.
+    # o robô fez na última hora, lido do livro (sobrevive a deploy e reinício).
     await world.runner.tick()
     posted = len([c for c in world.browser.calls if c.startswith("post:")])
-    hour = world.runner._last_hour(world.clock.now)
-    assert posted and len(hour) == posted
-    assert all(d.kind is Kind.POST and not d.reposition for d in hour)
-    assert world.runner._last_hour(world.clock.now + 3_600) == []
+    hour = world.ledger.recent_activity(world.clock.now - 3_600)
+    assert posted and (hour.actions, hour.cancels, hour.moves) == (posted, 0, {})
+    assert world.ledger.recent_activity(world.clock.now + 1).actions == 0

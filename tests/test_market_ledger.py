@@ -163,6 +163,23 @@ def test_pivots_are_counted_per_side(book: Ledger) -> None:
     assert book.pivots_since(200.0) == {}
 
 
+def test_recent_activity_counts_posts_cancels_and_moves(book: Ledger) -> None:
+    # 30/11: o teto por hora e a guerra de +1 contam pelo livro (sobrevive a deploy e reinício).
+    ten = next(lot for lot in _stock(book) if lot.diamonds == 10)
+    five = next(lot for lot in _stock(book) if lot.diamonds == 5)
+    book.record_post(40, "venda", 5, 3_500_000, five.id, 10_000, 1, False, at=10.0)  # antiga
+    book.record_post(41, "venda", 10, 7_200_000, ten.id, 1_000_000, 1, False, at=1_000.0)
+    assert book.record_closed(41, at=1_100.0)  # reposição: cancela e posta de novo
+    book.record_post(42, "venda", 10, 7_150_000, ten.id, 1_100_000, 1, False, at=1_100.0)
+    fresh = book.record_post(43, "compra", 5, 3_000_000, None, 1_200_000, 1, False, at=1_200.0)
+    assert book.record_sold(43, at=1_300.0) == "compra"  # fill não é cancelamento
+    assert fresh
+    hour = book.recent_activity(500.0)
+    assert (hour.actions, hour.cancels) == (4, 1)
+    assert hour.moves == {("venda", 10): 1}
+    assert book.recent_activity(2_000.0).actions == 0
+
+
 def test_dungeon_runs_are_kept_and_summarized(book: Ledger) -> None:
     book.record_run(10.0, "Ogro Tirano", "ok", 41.0, 3, 2, 1, "Pedra x1")
     book.record_run(20.0, "Ogro Tirano", "portal", 45.0, 2, 1, 0, "")

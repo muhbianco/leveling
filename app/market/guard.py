@@ -6,7 +6,8 @@ clique. Função pura; nenhuma regra daqui é desligável por quem propõe.
 - G3 o saldo livre nunca fica abaixo da base (100💎 + 30M de ouro), garantias incluídas;
 - G5 cancelar só ordem que o robô criou;
 - G7 até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11: na madrugada de
-  29-30/11 foram 72 cancelamentos para 24 fills);
+  29-30/11 foram 72 cancelamentos para 24 fills); renovar a ordem que vai vencer passa do teto de
+  cancelamentos (senão ela vence e volta pelo correio);
 - G8 tamanhos 5/10/15/50, até 6 ordens por lado, dentro do limite de anúncios;
 - G9 preço dentro de ±15% do meio do book e sem cruzar o outro lado.
 (G4/G6 são das chaves e da vitrine, fora do câmbio; G10 é do runner: estado desconhecido não age.)
@@ -24,6 +25,7 @@ from app.market.engine import (
     PIVOT_BUY_PER_DAY,
     PIVOT_SELL_LOSS,
     PIVOT_SELL_PER_DAY,
+    RENEW_REASON,
     SIZES,
     Action,
     Kind,
@@ -158,7 +160,8 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
                 refused.append(Refusal(repost, "G5", "repostagem de ordem que o robô não criou"))
             continue
         problem = (
-            f"limite de {MAX_CANCELS_HOUR} cancelamentos por hora" if cancels_left <= 0
+            f"limite de {MAX_CANCELS_HOUR} cancelamentos por hora"
+            if cancels_left <= 0 and action.reason != RENEW_REASON  # renovar não pode esperar
             else over if room.actions < (2 if repost is not None else 1)
             else None
         )  # fmt: skip

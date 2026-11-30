@@ -151,6 +151,16 @@ class Lot:
 
 
 @dataclass(frozen=True, slots=True)
+class Activity:
+    """Ações do robô no câmbio numa janela: postagens + fechamentos, fechamentos sem fill e
+    reposições por (lado, tamanho)."""
+
+    actions: int
+    cancels: int
+    moves: dict[tuple[str, int], int]
+
+
+@dataclass(frozen=True, slots=True)
 class PricePoint:
     at: float
     best_ask: int | None
@@ -447,6 +457,34 @@ class Ledger:
                 c.execute("UPDATE lots SET listing_id = NULL, updated_at = ? WHERE id = ?",
                           (at, lot["id"]))  # fmt: skip
             return True
+
+    def recent_activity(self, since: float) -> Activity:
+        """O que o robô fez no câmbio desde `since` (teto por hora da trava e guerra de +1 do
+        motor). Lido do livro, não da memória: sobrevive a deploy e reinício (30/11). Ordem
+        fechada sem fill conta como cancelamento (a vencida também; é rara e o erro é para o lado
+        seguro). Reposição = fechada + postada de novo no mesmo lado e tamanho."""
+        posts = {
+            (str(r["side"]), int(r["diamonds"])): int(r["n"])
+            for r in self._query(
+                "SELECT side, diamonds, COUNT(*) AS n FROM orders WHERE kind = 'cambio' "
+                "AND created_ms >= ? GROUP BY side, diamonds",
+                (int(since * 1000),),
+            )
+        }
+        closes = {
+            (str(r["side"]), int(r["diamonds"])): int(r["n"])
+            for r in self._query(
+                "SELECT side, diamonds, COUNT(*) AS n FROM orders WHERE kind = 'cambio' "
+                "AND status = ? AND closed_at >= ? GROUP BY side, diamonds",
+                (OrderStatus.CLOSED.value, since),
+            )
+        }
+        moves = {key: min(n, closes[key]) for key, n in posts.items() if key in closes}
+        return Activity(
+            actions=sum(posts.values()) + sum(closes.values()),
+            cancels=sum(closes.values()),
+            moves=moves,
+        )
 
     def pivots_since(self, since: float) -> dict[str, int]:
         rows = self._query(

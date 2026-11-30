@@ -737,3 +737,52 @@ def test_guard_caps_actions_and_cancels_per_hour() -> None:
     allowed, refused = guard.check(Plan(tuple(fresh), (), {}), replace(s, actions_last_hour=38))
     assert len(allowed) == 2
     assert [(r.code, r.detail) for r in refused] == [("G7", "limite de 40 ações por hora")]
+
+
+# --- ouro da recompra antes do ouro novo (30/11) ------------------------------------------------
+# A compra de 5💎 com sobra de ouro segurava o ouro de que o lote 2 precisava para a recompra.
+
+
+def test_a_fresh_gold_bid_gives_way_to_a_rebuy_without_gold() -> None:
+    waiting = lot(6, 10, 659_999, LotState.BUYING, sale=799_999)
+    fresh_lot = Lot(90, 5, LotState.BUYING, None, None, 80, "compra", None, 0.0, 0.0)
+    robot = [bid_order(80, 5, 666_002, lot_id=90)]
+    tight = Wallet(gold=34_000_000, diamonds=323)  # 4M de giro: não paga a recompra de 6,66M
+    s = snap(rebuy_book(666_000), [waiting, fresh_lot], wallet=tight, robot=robot, trend=FLAT)
+    proposed = engine.plan(s)
+    cancel, post = proposed.actions[:2]
+    assert (cancel.kind, cancel.listing_id, cancel.reason) == (
+        Kind.CANCEL, 80, "ouro para a recompra do lote 6")  # fmt: skip
+    assert (post.kind, post.lot_id, post.diamonds, post.unit, post.after) == (
+        Kind.POST, 6, 10, 666_001, 80)  # fmt: skip
+    allowed, refused = guard.check(proposed, s)
+    assert allowed[:2] == [cancel, post] and not refused
+    # Uma recompra de lote vendido nunca sai para dar lugar a outra coisa que não seja lote maior.
+    rebuy_lot = lot(91, 5, 659_999, LotState.BUYING, sale=799_999)
+    rebuy_lot = replace(rebuy_lot, listing_id=81)
+    s2 = snap(rebuy_book(666_000), [waiting, rebuy_lot], wallet=tight,
+              robot=[bid_order(81, 5, 666_002, lot_id=91)], trend=FLAT)  # fmt: skip
+    assert not [a for a in engine.plan(s2).actions if a.listing_id == 81]
+
+
+def test_fresh_gold_waits_for_the_rebuys_that_cannot_post_yet() -> None:
+    big = lot(7, 50, 659_999, LotState.BUYING, sale=700_000)  # recompra de ~33M
+    wallet = Wallet(gold=40_000_000, diamonds=323)  # 10M de giro
+    proposed = engine.plan(snap(rebuy_book(666_000), [big], wallet=wallet, trend=FLAT))
+    assert not [a for a in proposed.actions if a.side is Side.BID]
+    assert any(n.startswith("ouro guardado para as recompras") for n in proposed.notes)
+    # Sem recompra esperando, o mesmo ouro abre compras novas.
+    free = engine.plan(snap(rebuy_book(666_000), [], wallet=wallet, trend=FLAT))
+    assert [a for a in free.actions if a.side is Side.BID]
+
+
+def test_guard_lets_a_renewal_through_the_cancel_cap() -> None:
+    robot = [bid_order(61, 10, 666_001, lot_id=41)]
+    lots = [lot(41, 10, 659_999, LotState.BUYING, sale=799_999)]
+    renew = [
+        Action(Kind.CANCEL, Side.BID, 10, 666_001, engine.RENEW_REASON, lot_id=41, listing_id=61),
+        Action(Kind.POST, Side.BID, 10, 666_002, engine.RENEW_REASON, lot_id=41, after=61),
+    ]
+    s = snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT)
+    allowed, refused = guard.check(Plan(tuple(renew), (), {}), replace(s, cancels_last_hour=12))
+    assert len(allowed) == 2 and not refused
