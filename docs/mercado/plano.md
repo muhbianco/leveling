@@ -537,7 +537,11 @@ pivô dentro desses tetos, nunca além.
   hora a gente vai ter que aceitar o loss pra máquina continuar girando").** Às 15h o robô tinha
   15💎 à venda de 293: com a escada de 2,5% só cabiam 1 ou 2 vendas até a 7ª linha, e o lote mais
   barato ia primeiro, então os de 745-750k (118💎) nunca ganhavam vaga, mesmo com o topo a 784k.
-  - Escada de 1%: cabem 3 ou 4 vendas até a 7ª linha.
+  - Escada de 1%: cabem 3 ou 4 vendas até a 7ª linha. No ar às 15:46, não bastou: com as 7
+    primeiras linhas a menos de 1% do topo, seguiu "escada cheia" com 15💎 à venda.
+  - Uma escada por tamanho (15:59, dono: "sim, faz e sobe"): o 1º de cada tamanho no topo da
+    classe dele, o 2º do mesmo tamanho +1%. Até 4 vendas no topo em vez de 1 ou 2. Risco aceito:
+    uma varredura de sardinhas leva as nossas de 5, 10 e 15 juntas no preço do topo.
   - Vende primeiro o lote mais caro com lucro no preço do degrau; sem nenhum com lucro, o que pode
     pivotar (até 5% de prejuízo, 72 h travado com o mercado caindo); sem ele, o mais barato.
   - Todo lote parado acima do mercado marca o relógio do pivô (antes só o escolhido marcava, e o

@@ -456,7 +456,8 @@ def test_ladder_climbs_inside_page_one_and_the_guard_band() -> None:
     s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
     proposed = engine.plan(s)
     units = [a.unit for a in proposed.actions if a.side is Side.ASK]
-    assert units[0] == 717_999 and units[1] == 725_179  # +1% (30/11; era 2,5%)
+    # Uma escada por tamanho (30/11): o 1º de cada tamanho no topo, o 2º do mesmo tamanho +1%.
+    assert units == [717_999] * 4 + [725_179] * 2
     assert units == sorted(units)
     assert max(units) <= int(684_000 * 1.149)  # meio do book 684.000, faixa da trava
     _allowed, refused = guard.check(proposed, s)
@@ -634,9 +635,21 @@ def ladder_book() -> list[ExchangeOrder]:
 def test_ladder_stops_at_the_seventh_row_and_never_stacks() -> None:
     proposed = engine.plan(snap(ladder_book(), [lot(1, 100, 600_000)], wallet=RICH, trend=FLAT))
     units = [a.unit for a in proposed.actions if a.side is Side.ASK]
-    # 7ª linha = 732.000: o teto é 731.999. O 2º degrau (+1% = 727.199) cabe; o 3º (+2% = 734.399)
-    # não e fica achatado nele; do 4º em diante não há degrau livre e o teto já está ocupado.
-    assert units == [719_999, 727_199, 731_999]
+    # 7ª linha = 732.000: o teto é 731.999. Uma escada por tamanho (30/11): o 1º de cada tamanho
+    # no topo; o 2º de 10 no degrau +1% (727.199); o 2º de 50 já não cabe no lote de 100.
+    assert units == [719_999] * 4 + [727_199]
+
+
+def test_each_size_keeps_one_sell_at_the_ceiling_and_waits_after_it() -> None:
+    # Duas vendas de 10 já no topo e achatada no teto: a 3ª de 10 espera ("escada cheia"); os
+    # outros tamanhos têm a sua própria escada e entram no topo da classe.
+    lots = [lot(1, 20, 600_000, LotState.SELLING), lot(2, 100, 600_000)]
+    robot = [ask_order(801, 10, 719_999, lot_id=1), ask_order(802, 10, 731_999, lot_id=1)]
+    proposed = engine.plan(snap(ladder_book(), lots, wallet=RICH, robot=robot, trend=FLAT))
+    new = [(a.diamonds, a.unit) for a in proposed.actions
+           if a.kind is Kind.POST and a.side is Side.ASK and not a.after]  # fmt: skip
+    assert (10, 734_399) not in new and not [d for d, _ in new if d == 10]
+    assert sorted(d for d, _ in new if d != 10) == [5, 15, 50]
     assert any(n.startswith("escada cheia") for n in proposed.notes)
 
 

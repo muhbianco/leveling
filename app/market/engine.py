@@ -454,7 +454,12 @@ def plan(snap: Snapshot) -> Plan:
     warring: set[tuple[Side, int]] = set()
     ladder_cap = _ladder_cap(market)
     robot_asks = sorted((o for o in snap.robot_orders if o.side is Side.ASK), key=lambda o: o.unit)
-    rank_of = {o.listing_id: i for i, o in enumerate(robot_asks)}
+    # O degrau é contado dentro do mesmo tamanho (30/11): quem compra 10💎 não leva o lote de 50, e
+    # com a escada única só cabiam 2 vendas abaixo da 7ª linha (15💎 à venda de 293).
+    rank_of: dict[int, int] = {}
+    for size in {o.diamonds for o in robot_asks}:
+        same = [o for o in robot_asks if o.diamonds == size]
+        rank_of.update({o.listing_id: i for i, o in enumerate(same)})
     for order in sorted(snap.robot_orders, key=lambda o: -o.diamonds):
         lot = lots.get(order.lot_id) if order.lot_id is not None else None
         target, pivot = _target(snap, market, order.side, order.diamonds, lot, sell_pivots,
@@ -528,11 +533,15 @@ def plan(snap: Snapshot) -> Plan:
     hold = snap.trend.per_day is None or snap.trend.per_day > HOLD_TREND_PER_DAY
     hold_cap = HOLD_SHARE * working if hold else None
     held = crowded = False
-    ask_rank = per_side[Side.ASK]
-    # Só uma venda do robô fica achatada no teto da escada: com o teto ocupado, venda nova sem
-    # degrau próprio espera (antes os degraus de cima iam todos para o mesmo preço colado nele).
-    capped = ladder_cap is not None and any(
-        o.side is Side.ASK and o.unit >= ladder_cap * (1 - LADDER_STEP) for o in snap.robot_orders
+    # Uma escada por tamanho (30/11): cada tamanho tem a sua 1ª venda no topo da classe dele e as
+    # seguintes do mesmo tamanho sobem 1% cada. Só uma venda de cada tamanho fica achatada no teto:
+    # com ele ocupado, venda nova sem degrau próprio espera (antes os degraus de cima iam todos para
+    # o mesmo preço colado nele).
+    ask_rank: Counter[int] = Counter(o.diamonds for o in robot_asks)
+    capped: set[int] = (
+        set()
+        if ladder_cap is None
+        else {o.diamonds for o in robot_asks if o.unit >= ladder_cap * (1 - LADDER_STEP)}
     )
     # Todo lote parado acima do mercado fica marcado (o relógio do pivô de venda), não só o que
     # ganhou vaga: antes o lote caro nunca era escolhido, nunca travava e o pivô nunca o alcançava.
@@ -547,7 +556,8 @@ def plan(snap: Snapshot) -> Plan:
         fit = [s for s in stock if left[s.id] >= size]
         if not fit or free_diamonds < size + snap.deposit:
             continue
-        lot = _sell_lot(snap, market, size, fit, ask_rank, ladder_cap, sell_pivots)
+        rank = ask_rank[size]
+        lot = _sell_lot(snap, market, size, fit, rank, ladder_cap, sell_pivots)
         if hold_cap is not None and committed + size > hold_cap:
             held = True
             continue
@@ -555,14 +565,14 @@ def plan(snap: Snapshot) -> Plan:
         if target is None:
             continue
         if not pivot:
-            if not _rung_fits(target, ask_rank, ladder_cap):
-                if capped:
+            if not _rung_fits(target, rank, ladder_cap):
+                if size in capped:
                     # Sem degrau livre até a 7ª linha e o teto já ocupado: não empilha no mesmo
                     # preço colado na borda (era o que ia para a linha 11 com qualquer venda nova).
                     crowded = True
                     continue
-                capped = True
-            target = _ladder(target, ask_rank, ladder_cap)
+                capped.add(size)
+            target = _ladder(target, rank, ladder_cap)
         target = prices.free(Side.ASK, size, target, _limit(snap, Side.ASK, lot, target))
         prices.take(Side.ASK, size, target)
         actions.append(Action(Kind.POST, Side.ASK, size, target,
@@ -571,7 +581,7 @@ def plan(snap: Snapshot) -> Plan:
         left[lot.id] -= size
         free_diamonds -= size + snap.deposit
         per_side[Side.ASK] += 1
-        ask_rank += 1
+        ask_rank[size] += 1
         committed += size
         sell_pivots += int(pivot)
     if held:
@@ -579,7 +589,7 @@ def plan(snap: Snapshot) -> Plan:
                      f"(teto {HOLD_SHARE:.0%})")  # fmt: skip
     if crowded:
         notes.append(f"escada cheia: venda nova só com degrau livre até a {LADDER_ROW}ª linha "
-                     "(uma só fica no teto)")  # fmt: skip
+                     "(uma de cada tamanho fica no teto)")  # fmt: skip
 
     # 3. Recompra dos lotes vendidos (teto = venda - 1), os maiores primeiro, e depois ouro novo.
     buying = sorted(

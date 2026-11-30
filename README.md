@@ -207,7 +207,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     Câmbio e Minhas vendas, reconcilia o livro e roda o motor. A trava (`guard.py`) confere, e
     depois cancela/posta até 6 ações.
   - **Preço (29/11):** a 1ª venda no topo - 1 e as seguintes em escada (+1% cada desde 30/11,
-    era 2,5%; até a 7ª linha da página 1 e dentro da faixa da trava). Vende primeiro o lote mais
+    era 2,5%; até a 7ª linha da página 1 e dentro da faixa da trava). Uma escada por tamanho de
+    lote (30/11): o 1º de cada tamanho (5, 10, 15, 50) fica no topo da classe dele. Vende primeiro o lote mais
     caro que ainda dá lucro no preço do degrau (30/11); sem nenhum com lucro, o que pode pivotar; a recompra sobe quando perde o topo (até 3 por olhada, teto na
     venda - 1); as 6 vagas de compra vão primeiro para os lotes maiores. Na alta, ou sem 3 dias de
     série, no máximo metade do cristal de giro fica vendido ou à venda.
