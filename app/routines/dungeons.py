@@ -64,6 +64,10 @@ LAST = "Rei da Ruína"
 
 GATE_CHECK_S = 30.0
 FLAG_OFF = "rotina de masmorras desligada no painel"
+# Por que a viagem acabou, nos avisos da volta: o fim normal, ou o dono desligou a chave no meio
+# (30/11: a volta depois de desligar avisava "chaves gastas" com 39 chaves na bolsa).
+KEYS_SPENT = "chaves gastas"
+TURNED_OFF = "chave desligada no painel"
 NO_KEYS_CHECK_S = 300.0
 POLL_S = 1.0
 ENTER_CONFIRM_S = 10.0
@@ -324,47 +328,47 @@ class DungeonRunner:
         )
         return 1.0
 
-    async def _go_back(self, spot: HuntSpot | None) -> float:
-        """Chaves gastas. Primeiro o botão "Ir para a caçada do grupo" do HUD (dono, 30/11: "o robô
-        clica em voltar para caçada pra meu herói voltar pro grupo"); sem grupo caçando, a caçada
-        guardada no atlas, quando a saída foi de uma comum. Quem começou na cidade e não tem grupo
-        caçando fica na cidade e avisa uma vez."""
+    async def _go_back(self, spot: HuntSpot | None, cause: str = KEYS_SPENT) -> float:
+        """Fim da viagem (`cause`). Primeiro o botão "Ir para a caçada do grupo" do HUD (dono,
+        30/11: "o robô clica em voltar para caçada pra meu herói voltar pro grupo"); sem grupo, a
+        caçada guardada no atlas, quando a saída foi de uma comum. Quem começou na cidade e não tem
+        grupo caçando fica na cidade e avisa uma vez."""
         self.active = True
-        await self._set("rodando", "chaves gastas; voltando para a caçada do grupo")
+        await self._set("rodando", f"{cause}; voltando para a caçada do grupo")
         joined = await self._ui.group_hunt()
         if joined.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
-            return await self._back("caçada do grupo")
+            return await self._back("caçada do grupo", cause)
         why = joined.why or "não entrou"
         if spot is not None and spot.op:
             await self._set("rodando", f"voltando para a {spot.where}")
             back = await self._ui.return_to_hunt(spot)
             await self._ui.close_panel()
             if back.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
-                return await self._back(spot.where)
+                return await self._back(spot.where, cause)
             why = back.why or "não entrou"
         if spot is None:
             self._spent_from_town = False
-            reason = f"chaves gastas; não fui para a caçada do grupo ({why})"
-            await self._finish("sem chaves", reason)
+            reason = f"{cause}; não fui para a caçada do grupo ({why})"
+            await self._finish("sem chaves", reason, cause)
             return GATE_CHECK_S
         self._return_fails += 1
         if self._return_fails >= MAX_RETURN_FAILS:
             self._return_fails = 0
             await self._save_spot(None)
             await self._finish("parado", f"não consegui voltar para a {spot.where} ({why}); "
-                               "volte pela tela remota")  # fmt: skip
+                               "volte pela tela remota", cause)  # fmt: skip
             return GATE_CHECK_S
         await self._event(
             f"Masmorras: não consegui voltar para a {spot.where} ({why}); tento de novo"
         )
         return 10.0
 
-    async def _back(self, where: str) -> float:
+    async def _back(self, where: str, cause: str = KEYS_SPENT) -> float:
         self._return_fails = 0
         self._spent_from_town = False
         await self._save_spot(None)
-        await self._event(f"Masmorras: chaves gastas; voltei para a {where}")
-        await self._finish("caçando", f"de volta à {where}")
+        await self._event(f"Masmorras: {cause}; voltei para a {where}")
+        await self._finish("caçando", f"de volta à {where}", cause)
         return GATE_CHECK_S
 
     async def _wind_down(self) -> float | None:
@@ -402,15 +406,17 @@ class DungeonRunner:
                                     f"({left.why or 'continua nela'})")  # fmt: skip
                     return GATE_CHECK_S
             await self._event("Masmorras: chave desligada no painel; saí da masmorra")
-        return await self._go_back(self._spot)
+        return await self._go_back(self._spot, TURNED_OFF)
 
-    async def _finish(self, state: str, reason: str) -> None:
-        """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave."""
+    async def _finish(self, state: str, reason: str, cause: str = KEYS_SPENT) -> None:
+        """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave. Se quem
+        desligou foi o dono, não avisa de novo."""
         self.active = False
         await self._flags.set(dungeons=False)
         await self._set(state, f"{reason}; rotina desligada")
-        if state not in ("parado", "erro", "sem chaves"):  # esses o `_set` já leva ao painel
-            await self._event("Masmorras: rotina desligada (chaves gastas)")
+        if cause == KEYS_SPENT and state not in ("parado", "erro", "sem chaves"):
+            # Os outros estados o `_set` já leva ao painel.
+            await self._event(f"Masmorras: rotina desligada ({KEYS_SPENT})")
 
     async def _load_spot(self) -> None:
         if self._spot_loaded:

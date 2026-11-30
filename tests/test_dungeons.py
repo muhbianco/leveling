@@ -454,7 +454,9 @@ async def test_turning_off_mid_boss_ends_the_fight_and_goes_back_to_the_party(ma
     assert not (w.dir / "hunt-return.json").exists()
     said = events(w)
     assert any("chave desligada no painel; saí da masmorra" in m for m in said)
-    assert any("voltei para a caçada do grupo" in m for m in said)
+    assert any("chave desligada no painel; voltei para a caçada do grupo" in m for m in said)
+    # 30/11 12:23: o aviso dizia "chaves gastas" com 39 chaves na bolsa.
+    assert not any("chaves gastas" in m for m in said)
 
 
 async def test_turning_off_in_town_after_leaving_a_hunt_goes_back_to_the_party(make: Any) -> None:
