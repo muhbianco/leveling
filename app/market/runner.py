@@ -746,8 +746,11 @@ class MarketRunner:
 
     async def _sold(self, listing_id: int, at: float, event: Sold | None = None) -> None:
         if event is not None and event.kind == model.ITEM and event.def_id == model.STONE:
-            await self._event(f"Mercado: vendeu {event.quantity} pedras por {_br(event.net)} "
-                              "(líquido)")  # fmt: skip
+            goods = await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING)
+            whose = ("do robô" if any(g.game_id == event.listing_id for g in goods)
+                     else "da conta (não do robô)")  # fmt: skip
+            await self._event(f"Mercado: anúncio {whose} vendeu {event.quantity} pedras por "
+                              f"{_br(event.net)} (líquido)")  # fmt: skip
         if event is not None:
             await asyncio.to_thread(
                 self.ledger.record_fill, event.listing_id, event.kind, event.def_id,

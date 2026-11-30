@@ -1,8 +1,9 @@
 """Livro do mercado: lotes (cristal com custo), ordens do robô, fills, decisões e a série de preços.
 
 SQLite em /data/slots/<n>/market.db (arquivo 600, WAL). Métodos síncronos: o runner chama com
-`asyncio.to_thread`, um de cada vez (um processo, um runner por slot). Fills só por append e únicos
-por anúncio: reprocessar o mesmo evento não conta lucro duas vezes.
+`asyncio.to_thread`, um de cada vez (um processo, um runner por slot). Fills só por append: no
+câmbio, um por ordem (reprocessar o mesmo evento não conta lucro duas vezes); na vitrine, um por
+venda, porque o anúncio de item vende aos pedaços (30/11).
 
 O livro não se recupera de um login novo (é o custo de cada lote): o plano prevê backup (F6).
 """
@@ -20,7 +21,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+# A tabela de fills sem o UNIQUE (30/11) não sobe a versão: o keeper anterior lê e grava nela do
+# mesmo jeito, e o rollback de imagem continua possível (com a versão 3 ele recusaria o arquivo).
 SCHEMA_VERSION = 2
+EXCHANGE_KIND = "MARKET_KIND_EXCHANGE"
+# O mesmo `MarketSold` de item lido duas vezes chega no mesmo instante; duas vendas iguais do mesmo
+# anúncio, de compradores diferentes, nunca tão juntas.
+DUP_FILL_S = 5.0
 DECISIONS_KEEP = 5000
 PRICES_KEEP_S = 45 * 86_400
 KNOWN_MAX = 500  # uma página de "Minhas vendas" cabe com folga
@@ -60,7 +67,7 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE TABLE IF NOT EXISTS fills (
     id INTEGER PRIMARY KEY,
-    listing_id INTEGER NOT NULL UNIQUE,
+    listing_id INTEGER NOT NULL,
     kind TEXT NOT NULL,
     def_id TEXT NOT NULL,
     quantity INTEGER NOT NULL,
@@ -249,6 +256,8 @@ class Ledger:
             columns = {r["name"] for r in c.execute("PRAGMA table_info(orders)").fetchall()}
             if "pivot" not in columns:  # v1 -> v2: ordens do robô marcam se foram pivô
                 c.execute("ALTER TABLE orders ADD COLUMN pivot INTEGER NOT NULL DEFAULT 0")
+            _fills_in_parts(c)
+            c.execute("CREATE INDEX IF NOT EXISTS fills_listing ON fills (listing_id)")
             c.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -330,16 +339,51 @@ class Ledger:
         net: int,
         at: float,
     ) -> bool:
-        """Grava um anúncio da conta que foi comprado. False se já estava no livro."""
+        """Grava uma venda de anúncio da conta. False se já estava no livro.
+
+        Câmbio: a ordem sai inteira, um fill por ordem. Item da vitrine: o anúncio vende aos pedaços
+        e cada `MarketSold` é uma parte (30/11: a 2ª venda de um anúncio de Pedra se perdia); o
+        mesmo push lido duas vezes no mesmo instante não conta. É do robô a ordem de câmbio dele e o
+        anúncio de Pedra dele (`goods`); o anúncio do robô vendido até o fim fecha ali."""
         with self._tx() as c:
-            robot = c.execute("SELECT 1 FROM orders WHERE listing_id = ?", (listing_id,)).fetchone()
-            cur = c.execute(
-                "INSERT OR IGNORE INTO fills (listing_id, kind, def_id, quantity, currency, total, "
-                "fee, net, robot, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            robot = c.execute(
+                "SELECT 1 FROM orders WHERE listing_id = ? "
+                "UNION ALL SELECT 1 FROM goods WHERE kind = ? AND game_id = ? LIMIT 1",
+                (listing_id, GOOD_LISTING, listing_id),
+            ).fetchone()
+            if kind == EXCHANGE_KIND:
+                seen = c.execute("SELECT 1 FROM fills WHERE listing_id = ?", (listing_id,))
+            else:
+                seen = c.execute(
+                    "SELECT 1 FROM fills WHERE listing_id = ? AND quantity = ? AND total = ? "
+                    "AND ABS(at - ?) < ?",
+                    (listing_id, quantity, total, at, DUP_FILL_S),
+                )
+            if seen.fetchone():
+                return False
+            c.execute(
+                "INSERT INTO fills (listing_id, kind, def_id, quantity, currency, total, fee, net, "
+                "robot, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (listing_id, kind, def_id, quantity, currency, total, fee, net, int(bool(robot)),
                  at),
             )  # fmt: skip
-            return cur.rowcount == 1
+            good = c.execute(
+                "SELECT quantity FROM goods WHERE kind = ? AND game_id = ? AND status = ?",
+                (GOOD_LISTING, listing_id, OrderStatus.OPEN.value),
+            ).fetchone()
+            if good is not None:
+                sold = c.execute(
+                    "SELECT COALESCE(SUM(quantity), 0) AS n FROM fills WHERE listing_id = ?",
+                    (listing_id,),
+                ).fetchone()
+                if int(sold["n"]) >= int(good["quantity"]):
+                    c.execute(
+                        "UPDATE goods SET status = ?, closed_at = ? WHERE kind = ? AND game_id = ? "
+                        "AND status = ?",
+                        (OrderStatus.SOLD.value, at, GOOD_LISTING, listing_id,
+                         OrderStatus.OPEN.value),
+                    )  # fmt: skip
+            return True
 
     def fills(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = self._query(
@@ -703,3 +747,32 @@ def _order(r: sqlite3.Row) -> Order:
 
 def _dumps(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _fills_in_parts(c: sqlite3.Connection) -> None:
+    """30/11: `fills.listing_id` deixa de ser UNIQUE (o anúncio de item vende aos pedaços). O
+    SQLite não tira restrição de coluna: com ela ainda lá, refaz a tabela na mesma transação e copia
+    as linhas. Corrige junto a venda de anúncio de Pedra do robô gravada como da conta. Idempotente:
+    roda a cada abertura e só mexe no que falta."""
+    unique = any(
+        r["unique"] and r["origin"] == "u" for r in c.execute("PRAGMA index_list(fills)").fetchall()
+    )
+    if unique:
+        c.execute(
+            "CREATE TABLE fills_v3 (id INTEGER PRIMARY KEY, listing_id INTEGER NOT NULL, "
+            "kind TEXT NOT NULL, def_id TEXT NOT NULL, quantity INTEGER NOT NULL, "
+            "currency TEXT NOT NULL, total INTEGER NOT NULL, fee INTEGER NOT NULL, "
+            "net INTEGER NOT NULL, robot INTEGER NOT NULL, at REAL NOT NULL)"
+        )
+        c.execute(
+            "INSERT INTO fills_v3 (id, listing_id, kind, def_id, quantity, currency, total, fee, "
+            "net, robot, at) SELECT id, listing_id, kind, def_id, quantity, currency, total, fee, "
+            "net, robot, at FROM fills"
+        )
+        c.execute("DROP TABLE fills")
+        c.execute("ALTER TABLE fills_v3 RENAME TO fills")
+    c.execute(
+        "UPDATE fills SET robot = 1 WHERE robot = 0 AND listing_id IN "
+        "(SELECT game_id FROM goods WHERE kind = ?)",
+        (GOOD_LISTING,),
+    )

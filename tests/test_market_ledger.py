@@ -204,3 +204,68 @@ def test_goods_are_the_robot_listings_and_requests(book: Ledger) -> None:
     assert [g.def_id for g in book.open_goods("anuncio")] == ["pedra-encantamento"]
     # Fora do câmbio: não entram na contagem por hora nem nas ordens do motor.
     assert book.recent_activity(0.0).actions == 0 and book.open_orders() == []
+
+
+STONE_ARGS = ("MARKET_KIND_ITEM", "pedra-encantamento")
+
+
+def test_an_item_listing_sells_in_parts_and_each_part_counts(book: Ledger) -> None:
+    # 30/11 10:46: o anúncio de 12 pedras da conta vendeu mais 10 e a 2ª venda se perdia (fills era
+    # UNIQUE por anúncio). Cada parte conta; o mesmo push lido duas vezes, não.
+    assert book.record_fill(530428, *STONE_ARGS, 12, "MARKET_CURRENCY_GOLD", 3_060_000, 306_000,
+                            2_754_000, at=100.0)  # fmt: skip
+    assert book.record_fill(530428, *STONE_ARGS, 10, "MARKET_CURRENCY_GOLD", 2_550_000, 255_000,
+                            2_295_000, at=2_000.0)  # fmt: skip
+    assert not book.record_fill(530428, *STONE_ARGS, 10, "MARKET_CURRENCY_GOLD", 2_550_000,
+                                255_000, 2_295_000, at=2_001.0)  # fmt: skip
+    rows = [r for r in book.fills() if r["listing_id"] == 530428]
+    assert sorted(r["quantity"] for r in rows) == [10, 12]
+    assert all(r["robot"] == 0 for r in rows)
+
+
+def test_the_robot_stone_listing_is_the_robots_and_closes_when_sold_out(book: Ledger) -> None:
+    # 30/11 10:46: as 7 pedras do robô venderam e o livro gravou como da conta (só olhava o câmbio).
+    assert book.record_good(ledger_mod.GOOD_LISTING, 531_058, "pedra-encantamento", 7, 259_999,
+                            1_000, 2_000)  # fmt: skip
+    assert book.record_fill(531_058, *STONE_ARGS, 4, "MARKET_CURRENCY_GOLD", 1_039_996, 103_999,
+                            935_997, at=10.0)  # fmt: skip
+    assert [g.game_id for g in book.open_goods(ledger_mod.GOOD_LISTING)] == [531_058]
+    assert book.record_fill(531_058, *STONE_ARGS, 3, "MARKET_CURRENCY_GOLD", 779_997, 78_000,
+                            701_997, at=20.0)  # fmt: skip
+    assert book.open_goods(ledger_mod.GOOD_LISTING) == []
+    assert all(r["robot"] == 1 for r in book.fills() if r["listing_id"] == 531_058)
+
+
+def test_an_old_book_is_migrated_without_losing_fills(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "slot" / "market.db"
+    Ledger.open(path).close()
+    # Volta o arquivo para a v2: fills UNIQUE por anúncio e uma venda do robô gravada como da conta.
+    c = sqlite3.connect(path, isolation_level=None)
+    c.execute("DROP TABLE fills")
+    c.execute(
+        "CREATE TABLE fills (id INTEGER PRIMARY KEY, listing_id INTEGER NOT NULL UNIQUE, "
+        "kind TEXT NOT NULL, def_id TEXT NOT NULL, quantity INTEGER NOT NULL, "
+        "currency TEXT NOT NULL, total INTEGER NOT NULL, fee INTEGER NOT NULL, "
+        "net INTEGER NOT NULL, robot INTEGER NOT NULL, at REAL NOT NULL)"
+    )
+    c.execute(
+        "INSERT INTO fills VALUES (7, 531058, 'MARKET_KIND_ITEM', 'pedra-encantamento', 7, "
+        "'MARKET_CURRENCY_GOLD', 1819993, 182000, 1637993, 0, 50.0)"
+    )
+    c.execute(
+        "INSERT INTO goods (kind, game_id, def_id, quantity, unit_price, status, created_ms, "
+        "expires_ms) VALUES ('anuncio', 531058, 'pedra-encantamento', 7, 259999, 'aberta', 1, 2)"
+    )
+    c.close()
+    book = Ledger.open(path)
+    try:
+        assert book.meta("schema_version") == "2"  # sem subir: o keeper anterior ainda abre
+        rows = book.fills()
+        assert [(r["id"], r["listing_id"], r["robot"]) for r in rows] == [(7, 531_058, 1)]
+        # Sem o UNIQUE: outra parte do mesmo anúncio entra.
+        assert book.record_fill(531_058, *STONE_ARGS, 1, "MARKET_CURRENCY_GOLD", 259_999, 26_000,
+                                233_999, at=500.0)  # fmt: skip
+    finally:
+        book.close()
