@@ -63,6 +63,7 @@ PRIORITY = (
 LAST = "Rei da Ruína"
 
 GATE_CHECK_S = 30.0
+FLAG_OFF = "rotina de masmorras desligada no painel"
 NO_KEYS_CHECK_S = 300.0
 POLL_S = 1.0
 ENTER_CONFIRM_S = 10.0
@@ -174,6 +175,17 @@ class DungeonRunner:
 
     async def tick(self) -> float:
         reason = self._gate()
+        if reason == FLAG_OFF and self._base_gate() is None:
+            # Desligada no painel com a viagem pela metade (dono, 30/11: "vou parar a masmorra,
+            # acompanha se ele volta pra caçada"): termina a viagem antes de parar.
+            try:
+                wound = await self._wind_down()
+            except (PlaywrightError, TimeoutError) as exc:
+                self.active = False
+                await self._set("erro", f"tela interrompida ({type(exc).__name__})")
+                return GATE_CHECK_S
+            if wound is not None:
+                return wound
         if reason is not None:
             self.active = False
             await self._set("parado", reason)
@@ -186,10 +198,15 @@ class DungeonRunner:
             return GATE_CHECK_S
 
     def _gate(self) -> str | None:
+        base = self._base_gate()
+        if base is not None:
+            return base
+        return FLAG_OFF if not self._flags.flags.dungeons else None
+
+    def _base_gate(self) -> str | None:
+        """O que impede qualquer clique, com a chave do painel ligada ou não."""
         if self._settings.market_mode == "off":
             return "rotinas desligadas no servidor (MARKET_MODE=off)"
-        if not self._flags.flags.dungeons:
-            return "rotina de masmorras desligada no painel"
         if self._slot.phase is not Phase.JOGANDO:
             return f"keeper não está jogando ({self._slot.phase.value})"
         hunter = self._feed.view.hunter
@@ -350,6 +367,43 @@ class DungeonRunner:
         await self._finish("caçando", f"de volta à {where}")
         return GATE_CHECK_S
 
+    async def _wind_down(self) -> float | None:
+        """A chave foi desligada no painel no meio da viagem (herói tirado da caçada, ou que
+        começou na cidade e gastou chave). Numa masmorra de chefe espera a luta em andamento acabar
+        (a chave dela já foi gasta) e sai; na de grupo sai na hora (o auto-masmorra seguiria
+        gastando chave). Fora, volta para o grupo pelo `_go_back`. None = nada pendente: só para."""
+        await self._load_spot()
+        if self._spot is None and not self._spent_from_town:
+            return None
+        hud = await self._ui.state()
+        if hud.afk or hud.modals:
+            return None
+        if hud.in_hunt and not hud.in_dungeon:
+            # Já numa caçada (o dono levou o herói): a volta não é mais nossa.
+            self._spent_from_town = False
+            await self._save_spot(None)
+            return None
+        self.active = True
+        if hud.in_hunt and hud.in_dungeon:
+            await self._set("rodando", "chave desligada no painel: saindo da masmorra para voltar")
+            if "Auto-masmorra" not in hud.hud:
+                deadline = self._clock() + BOSS_TIMEOUT_S
+                while self._clock() < deadline:
+                    hud = await self._ui.state()
+                    if not hud.in_hunt or "Voltando" in hud.hud or "Portal Vermelho" in hud.hud:
+                        break
+                    await self._sleep(POLL_S)
+            if hud.in_hunt:
+                left = await self._ui.leave()
+                if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt,
+                                                            LEAVE_CONFIRM_S):  # fmt: skip
+                    self.active = False
+                    await self._set("erro", "chave desligada: não consegui sair da masmorra "
+                                    f"({left.why or 'continua nela'})")  # fmt: skip
+                    return GATE_CHECK_S
+            await self._event("Masmorras: chave desligada no painel; saí da masmorra")
+        return await self._go_back(self._spot)
+
     async def _finish(self, state: str, reason: str) -> None:
         """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave."""
         self.active = False
@@ -388,7 +442,7 @@ class DungeonRunner:
         timeout = GROUP_RUN_TIMEOUT_S if kind == "grupo" else BOSS_TIMEOUT_S
         while True:
             if not self._flags.flags.dungeons:
-                await self._stop("rotina de masmorras desligada no painel")
+                await self._stop(FLAG_OFF)  # a volta é no `_wind_down` do próximo tick
                 return
             hud = await self._ui.state()
             s.hud = hud.hud

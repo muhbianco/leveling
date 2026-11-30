@@ -427,3 +427,54 @@ async def test_turning_on_without_keys_does_not_move_the_character(make: Any) ->
     await run_until_idle(w)
     assert "group-hunt" not in w.game.calls and w.game.hunting is None
     assert not w.flags.flags.dungeons  # ligou sem chave: desliga na hora
+
+
+async def test_turning_off_mid_boss_ends_the_fight_and_goes_back_to_the_party(make: Any) -> None:
+    # 30/11 12:18: o dono desligou a chave no meio da Imperatriz ("luta 1 de 46") e perguntou se o
+    # herói volta para a caçada. Termina a luta em andamento, sai e vai para o grupo; as outras
+    # chaves ficam na bolsa.
+    w = make({"Ogro Tirano": 5}, hunting="op-fenda", spot_ok=False, party_hunt="op-fenda")
+    original = w.game.evaluate
+
+    async def owner_turns_off(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if (script == dui.STATE_JS and w.game.current is not None and len(w.game.entered) == 2
+                and w.clock.now - w.game.since > 10):  # fmt: skip
+            await w.flags.set(dungeons=False)
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = owner_turns_off  # type: ignore[method-assign]
+    await run_until_idle(w, ticks=80)
+    assert w.runner.state.state == "parado"  # viu a chave desligada no meio da luta
+    await run_until_idle(w)  # o tick seguinte termina a viagem
+    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.keys["Ogro Tirano"] == 3  # a 2ª luta terminou; as outras ficaram
+    assert w.game.current is None and w.game.hunting == "op-fenda"
+    assert w.game.calls[-1] == "group-hunt"
+    assert w.runner.state.state == "caçando" and not w.runner.active
+    assert not (w.dir / "hunt-return.json").exists()
+    said = events(w)
+    assert any("chave desligada no painel; saí da masmorra" in m for m in said)
+    assert any("voltei para a caçada do grupo" in m for m in said)
+
+
+async def test_turning_off_in_town_after_leaving_a_hunt_goes_back_to_the_party(make: Any) -> None:
+    w = make({"Ogro Tirano": 3}, hunting="op-fenda", spot_ok=False, party_hunt="op-fenda")
+    await w.runner.tick()  # sai da caçada
+    assert w.game.hunting is None and (w.dir / "hunt-return.json").exists()
+    await w.flags.set(dungeons=False)
+    await run_until_idle(w)
+    assert w.game.entered == [] and w.game.hunting == "op-fenda"
+    assert w.game.keys["Ogro Tirano"] == 3
+
+
+async def test_turning_off_with_the_hero_already_hunting_only_forgets_the_way_back(
+    make: Any,
+) -> None:
+    w = make({"Ogro Tirano": 3}, hunting="op-fenda", spot_ok=False, party_hunt="op-fenda")
+    await w.runner.tick()
+    w.game.hunting = "op-outra"  # o dono levou o herói para outra caçada
+    await w.flags.set(dungeons=False)
+    await w.runner.tick()
+    assert "group-hunt" not in w.game.calls and w.game.hunting == "op-outra"
+    assert not (w.dir / "hunt-return.json").exists()
+    assert w.runner.state.state == "parado"

@@ -258,6 +258,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     herói volta para o grupo, onde ele estiver). Sem grupo caçando: a caçada guardada no atlas. 3
     tentativas sem entrar: para e pede a volta pela tela remota.
   - **Começou na cidade e gastou chave:** o mesmo botão do grupo. Sem grupo, fica na cidade.
+  - **Chave desligada no painel no meio da viagem** (dono, 30/11: "vou parar a masmorra, acompanha
+    se ele volta pra caçada"): na masmorra de chefe a luta em andamento termina (a chave dela já foi
+    gasta) e o herói sai; na de grupo sai na hora (o auto-masmorra seguiria gastando chave). Depois,
+    a mesma volta para o grupo. Se o herói já estiver numa caçada, a volta só é esquecida.
   - **Fim (30/11):** acabaram as chaves (e o herói voltou, ou não tinha para onde voltar), a
     rotina desliga a própria chave. Ligada sem chave nenhuma, desliga na hora sem mexer no herói.
     Para gastar as chaves que o mercado comprar depois, é ligar de novo.
