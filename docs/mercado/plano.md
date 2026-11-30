@@ -40,12 +40,14 @@ cancelar) ainda não foram testadas pelo robô.
    - nunca mexer no que não foi o robô que criou;
    - nunca aceitar ordem de outro, salvo chave barata na vitrine (seção 4b);
    - nunca tocar na base: **100💎 + 30M de ouro**.
-5. **API sem teto de gasto por enquanto** (decisão do dono, 29/11). Usa a mesma chave da
-   api-agents e do study-bot. Ela é copiada para o keeper do lado da hel1, sem passar pelo Claude.
-   - O custo diário aparece no painel.
-   - Há só uma trava contra disparo (bug em laço): no máximo 60 chamadas por hora.
-   - O crédito é o mesmo da api-agents dos clientes. O custo é revisto quando a rotina
-     estabilizar.
+5. **API com teto de ~US$ 70/mês** (dono, 29/11 à noite: "só precisa do cérebro quando realmente
+   precisar. O script dá conta do grosso"). Usa a mesma chave da api-agents e do study-bot. Ela é
+   copiada para o keeper do lado da hel1, sem passar pelo Claude.
+   - O cérebro só é chamado por gatilho (seção 7), nunca a cada olhada.
+   - O teto é duro, em código: US$ 2,30/dia e US$ 70/mês, contados pelo `usage` de cada resposta.
+     Acabou o dia, o script segue sozinho, como já faz hoje.
+   - O custo do dia aparece no painel. A trava de disparo continua: no máximo 60 chamadas por hora.
+   - O crédito é o mesmo da api-agents dos clientes (~US$ 200/mês): sobram ~US$ 130 para ela.
 6. **Sombra antes de valer.** O modo `shadow` calcula e registra tudo sem clicar. Ele roda 24–48 h
    comparando com o que a trade 1 faria, antes do modo `live`.
 7. **O que muda na linha do keeper.** Hoje ele "só fica conectado: nenhum script injetado e nenhum
@@ -617,35 +619,55 @@ Pedido de 29/11.
 
 - **Modelo e chamada:**
   - `claude-opus-5-5` pelo SDK oficial `anthropic`;
-  - `thinking` adaptativo;
-  - `output_config.effort`: `high` nas decisões, `low` no texto do relatório;
+  - `thinking` adaptativo (no Opus 5.5 não desliga; o esforço é o único controle);
+  - `output_config.effort`: `xhigh` (o "extra effort" do dono; a escada da doc é low, medium,
+    high, xhigh, max), com `max_tokens` folgado (32k) para o pensamento caber;
   - saída por `output_config.format` com esquema JSON → pydantic → guard;
   - `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`);
   - sem `temperature` (dá 400 no 5.x).
-- **Cache:**
-  - prompt de sistema estável (regras, mecânica, formato) com `cache_control` de 1 h;
-  - estado do momento depois do ponto de cache;
-  - confirmar `cache_read_input_tokens` > 0 no laboratório.
+- **Cache:** quase não pesa aqui. As chamadas ficam horas uma da outra, então o cache de 5 min
+  raramente é lido, e o de 1 h custa 2× para gravar. A entrada é pequena (~6k tokens, ~US$ 0,02),
+  e o que pesa é a saída com o pensamento. Fica só o `cache_control` de 5 min no prompt de sistema,
+  que paga quando as chamadas vêm em sequência (pergunta do dono seguida de outra).
 - **Falha:**
   - timeout de 120 s, 2 tentativas do SDK;
   - a chamada roda fora do laço do mercado e nunca o segura;
   - sem resposta, vale o último plano;
   - recusa ou `max_tokens` = nada muda.
 - **Custo** (preços de 29/11: US$ 4 entrada, US$ 20 saída, US$ 0,20 cache lido, por milhão de
-  tokens):
-  - Por chamada: ~8k em cache + ~4k novos + 2–3,5k de saída ≈ **US$ 0,06–0,09**.
-  - **Híbrido** (este plano): 20–30 chamadas/dia ≈ US$ 1,2–2,7/dia, **US$ 35–80/mês**.
-  - **Sem teto de gasto por enquanto** (dono, 29/11). O custo do dia fica no painel, e a única
-    trava é a de disparo: 60 chamadas/h.
-  - **Claude em todo ciclo** (o jeito da trade 1): ~150 ciclos/dia ≈ US$ 10+/dia, **> US$
-    300/mês**. Passa o crédito inteiro de US$ 200 e derrubaria a api-agents dos clientes.
-    Descartado.
-  - **Sonnet 5.5 corta pela metade.** A escolha de modelo é do dono.
-  - **Dono, 29/11 à noite:** "pode usar opus 5.5 extra effort. Depois medimos custo". Vale
-    para o F5, que ainda não existe: até ele, o robô não usa LLM. O nível de esforço acima de
-    `high` tem que ser conferido na documentação da API quando o F5 for escrito. A decisão de
-    "vale cobrir esta ordem?" a cada olhada fica no motor (classes de tamanho, seção 4b), e não no
-    Claude: precisa ser instantânea, sem custo e testável.
+  tokens; o pensamento é cobrado como saída):
+  - **Por chamada em `xhigh`:** ~6k de entrada (US$ 0,02) e 4,5–9,5k de saída com o pensamento
+    (US$ 0,09–0,19), ou seja, **~US$ 0,11–0,21**. É estimativa: as primeiras chamadas medem, e o
+    teto vale pelo custo real.
+  - **Por que a extensão "não gastava":** o plano do claude.ai é preço fixo com limite de uso; a
+    API cobra cada token. O mesmo laço de 2 em 2 min pela API seria ~720 chamadas/dia, ou seja,
+    US$ 80–150/dia. Por isso o Claude em todo ciclo foi descartado.
+  - **Este plano: só por gatilho, ~US$ 70/mês.**
+    - Revisão diária: ~US$ 0,25.
+    - Até 12 chamadas de gatilho por dia: ≤ US$ 1,80.
+    - Perguntas do dono: o resto do teto do dia.
+    - Total: ≤ US$ 2,30/dia, ≤ US$ 70/mês.
+  - **Se a média passar de US$ 0,20 por chamada:** os gatilhos descem para `high`, e o `xhigh`
+    fica para a revisão diária e o pivô. O Sonnet 5.5 corta o custo pela metade; a escolha de
+    modelo é do dono.
+  - **A decisão de cada olhada fica no motor:** "vale cobrir esta ordem?", classes de tamanho,
+    isca e escada (seção 4b). Precisa ser instantânea, sem custo e testável.
+
+- **Gatilhos** (cada um com espera própria). Os que caem a menos de 20 min um do outro viram uma
+  chamada só, e o máximo é de 12 por dia. Números de 29/11, nas 8 h ao vivo (12:55–20:56), com 139
+  olhadas e 79 com ação, todas resolvidas pelo script:
+
+  | Gatilho | Espera | 29/11 |
+  |---|---|---|
+  | Topo acessível (venda ou compra) andou mais de 5% em 1 h | 2 h | 5 |
+  | 3 ou mais fills nossos em 10 min (despejo ou varredura) | 1 h | 4 |
+  | Isca no book (lance a menos de 1% da venda) | 2 h | 1 |
+  | Lote travado: compra há 12 h, venda há 72 h (pivô) | 12 h por lote | 1 |
+  | Revisão diária às 09:00 BRT (e, no F3/F4, pedras e chaves) | 24 h | — |
+  | Pergunta do dono no painel | — | — |
+
+  Juntando os que caíram perto, foram ~8 chamadas em 8 h. Era o 1º dia, com o robô ainda se
+  ajeitando no book. Num dia assim, o teto de 12 corta o resto.
 - **Registro:** cada chamada vai ao livro com:
   - modelo;
   - tokens (entrada, saída, cache lido, cache gravado);
@@ -658,14 +680,22 @@ Pedido de 29/11.
 
 ### O que o Claude decide
 
-1. **Alocação** (a cada 60 min ou mudança de regime): mistura de tamanhos por lado, orçamento por
-   lado e margem alvo dentro da faixa permitida.
-2. **Pivô:** o motor detecta lote travado (sem fill há X h e o mercado além do teto ou do piso há
-   Y h). O Claude decide se declara pivô e a perda aceita, dentro dos tetos da seção 4b.
-3. **Chaves:** revisão do teto e da escada com a média e a mediana de 30 dias.
-4. **Relatório e perguntas** do painel.
+A resposta é um JSON validado por esquema. Cada ajuste vem com validade de 1 a 24 h; venceu, o
+motor volta ao padrão. Tudo é cortado nas faixas abaixo, e a trava confere de novo:
 
-O Claude nunca clica e nunca vê credencial.
+1. **Botões do motor:**
+   - metade segurada na alta (`HOLD_SHARE` de 0,3 a 0,8);
+   - degrau da escada (1% a 5%);
+   - linha da isca (0,5% a 3%);
+   - volta para perto do topo (0,5% a 3%).
+2. **Pausa de um lado:** compra ou venda, por até 12 h (despejo, queda forte).
+3. **Teto de compra nova:** por algumas horas, dentro da faixa de ±15% da trava.
+4. **Pivô:** para o lote travado, aceita ou não e com que perda, dentro dos tetos da seção 4b (venda
+   ≤ 5%, recompra ≤ 3%).
+5. **Chaves (F3/F4):** teto e escada pela média e mediana de 30 dias, na revisão diária.
+6. **Nota no painel:** por que mudou, em até 500 caracteres; responde também as perguntas do dono.
+
+O Claude nunca clica, nunca vê credencial e nunca posta ordem: só mexe nesses botões.
 
 ## 8. Dados
 
@@ -829,14 +859,21 @@ Cada fase só começa com a anterior aceita.
 ### F5 — Cérebro
 
 - **Escopo:**
-  - alocação;
-  - pivô;
-  - revisão das chaves;
+  - gatilhos e revisão diária (seção 7);
+  - botões com validade, pausa, teto de compra nova e pivô;
   - relatório e pergunta no painel;
-  - custo do dia;
-  - trava de disparo.
+  - custo do dia e do mês no painel;
+  - teto duro de US$ 2,30/dia e US$ 70/mês;
+  - trava de disparo de 60/h;
+  - `llm_calls` no livro.
 
   Até aqui o motor roda com a mistura padrão e com as regras de pivô fixas da seção 4b.
+- **Antes de ligar:**
+  - a chave `ANTHROPIC_API_KEY` entra no Env da stack pelo `portainer-stack-update.py`, na hel1,
+    sem passar pelo Claude;
+  - a 1ª semana roda em modo conselho: o Claude responde, o painel mostra, e o motor só aplica
+    depois do ok do dono;
+  - a medição compara o lucro dos ciclos com a sugestão aplicada e sem ela.
 
 ### F6 — Operação
 
@@ -868,7 +905,7 @@ Cada fase só começa com a anterior aceita.
 | Bug vender abaixo do custo, duplicar ou cancelar ordem do dono | perda | guard (G1–G10), id do robô no livro, reconciliação, sombra antes, teto de capital subindo por etapa |
 | Interface do jogo mudar | ação errada | leitura pelo protocolo; checagem de cotação e resumo antes de confirmar; seletor que falha pausa |
 | Bundle novo mudar o protocolo | leitura errada | descritores lidos do bundle da página; falha de decodificação → só leitura |
-| Crédito da API acabar | api-agents dos clientes fora | custo do dia no painel; trava de disparo de 60 chamadas/h; sem teto de gasto por decisão do dono (P7), a rever |
+| Crédito da API acabar | api-agents dos clientes fora | teto duro de US$ 2,30/dia e US$ 70/mês pelo `usage` (dono, 29/11 à noite, no lugar do "sem teto" da P7); custo do dia no painel; trava de disparo de 60 chamadas/h |
 | CPU da hel1 | tela remota e outras stacks mais lentas | decodificação filtrada; o mercado fica aberto só o tempo da ação; medir no F0 (L4) |
 | Livro perdido | venda sem piso | backup no B2; reconstrução parcial pelo histórico do jogo |
 | Guerra de +1 com outro robô | margem some | a cadência limita (no máximo 1 reposição por ordem por ciclo) e o piso/teto param a guerra; o painel mostra quem nos passou |
@@ -888,8 +925,8 @@ As regras que saem daqui estão na seção 4b.
   - na venda, segura;
   - na recompra, volta ao mercado com perda ≤ 3% depois de 12 h, se a alta continuar.
 - **P6 — Capital:** só respeitar a base. Todo o resto é giro, e a mão cresce com o capital.
-- **P7 — API:** a mesma chave da api-agents e do study-bot, sem teto de gasto por agora. O custo é
-  revisto depois que a rotina estabilizar.
+- **P7 — API:** a mesma chave da api-agents e do study-bot. Revista em 29/11 à noite: o cérebro só
+  é chamado por gatilho, com teto de ~US$ 70/mês (seção 7).
 - **P8 — Reposicionar:** saiu da página 1, pode reposicionar. Os pedidos de chave seguem o preço
   da pedra.
 - **P9 — Laboratório (F0):** feito em 29/11, só leitura. L7 e L8 (postar e cancelar de teste)
