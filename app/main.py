@@ -11,10 +11,12 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from playwright.async_api import Playwright, async_playwright
 
+from app import cpuprio
 from app.access import AccessService
 from app.api import Services, build_router
 from app.auth import AuthService
@@ -54,6 +56,15 @@ def _log_supervisor_end(task: asyncio.Task[None]) -> None:
     exc = task.exception()
     if exc is not None:
         logger.error("supervisor %s stopped: %r", task.get_name(), exc, exc_info=exc)
+
+
+def _log_priority_end(task: asyncio.Task[None]) -> None:
+    # A prioridade do desenho parar não derruba o keeper: as vagas seguem, só sem o ajuste.
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("cpu priority stopped: %r", exc, exc_info=exc)
 
 
 def _log_market_end(task: asyncio.Task[None]) -> None:
@@ -160,9 +171,25 @@ def create_app(settings: Settings | None = None, prebuilt: Services | None = Non
         await access.load()
         app.state.services = Services(auth, slots, access, takeover)
         logger.info("started with %s/%s slots", slots.used, cfg.max_slots)
+        priority: asyncio.Task[None] | None = None
+        if cfg.gpu_priority:
+            # A vaga com rotinas (mercado) desenha com prioridade maior que as vagas só de sessão.
+            priority = asyncio.create_task(
+                cpuprio.run(
+                    Path("/proc"),
+                    lambda: {rt.record.id for rt in slots.running() if rt.market is not None},
+                    cfg.gpu_nice_feature,
+                    cfg.gpu_nice_session,
+                ),
+                name="cpu-priority",
+            )
+            priority.add_done_callback(_log_priority_end)
         try:
             yield
         finally:
+            if priority is not None:
+                priority.cancel()
+                await asyncio.gather(priority, return_exceptions=True)
             await access.stop()
             await takeover.stop()
             await slots.stop_all()

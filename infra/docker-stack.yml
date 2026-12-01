@@ -24,6 +24,9 @@
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
 #   BRAIN_MODEL, BRAIN_EFFORT, BRAIN_DAILY_USD (2,30), BRAIN_MONTHLY_USD (70): opcionais do
 #                      cérebro do mercado (F5); a chave dele é segredo (abaixo)
+#   GPU_PRIORITY       opcional (padrão true): o desenho do jogo (processo GPU do Chromium) da vaga
+#                      com rotinas roda em nice GPU_NICE_FEATURE (10) e o das vagas só de sessão em
+#                      GPU_NICE_SESSION (19), para o JS do mercado não ficar sem CPU (app/cpuprio.py)
 # Segredos NÃO ficam no Env (o Env aparece no Portainer e no docker inspect):
 # /root/leveling-secrets/secrets.env (GAME_USERNAME, GAME_PASSWORD, GOOGLE_CLIENT_SECRET, DATA_KEY,
 # WUZAPI_BASE_URL, WUZAPI_SESSION_TOKEN, ANTHROPIC_API_KEY), criado por infra/install-secrets.sh

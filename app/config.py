@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     display_base: int = 99
     screen_width: int = 1280
     screen_height: int = 720
+    # Prioridade do desenho do jogo (app/cpuprio.py, teste de 01/12): nice das threads do processo
+    # GPU do Chromium. A vaga com rotinas desenha em 10, as vagas só de sessão em 19; o JS da página
+    # fica em 0 e ganha a CPU primeiro. GPU_PRIORITY=false desliga.
+    gpu_priority: bool = True
+    gpu_nice_feature: int = Field(default=10, ge=0, le=19)
+    gpu_nice_session: int = Field(default=19, ge=0, le=19)
     vnc_host: str = "127.0.0.1"
     vnc_port_base: int = 5900
     novnc_dir: Path = Path("/usr/share/novnc")
