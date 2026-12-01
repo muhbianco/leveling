@@ -138,16 +138,18 @@ class BrainRunner:
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
 
     async def tick(self) -> float:
+        # Sem lock aqui: a chamada ao Claude leva minutos e o "Aplicar"/"Desfazer" do painel não
+        # podem esperar por ela. O lock só cerca as escritas dos ajustes (aqui, no approve e no
+        # reset); o laço é uma tarefa só, então dois ticks nunca correm juntos.
         now = self._clock()
-        async with self._lock:
-            await asyncio.to_thread(self._ledger.expire_advice, now - ADVICE_TTL_S, now)
-            if not self._flags.flags.brain:
-                await self._set("desligado", "cérebro desligado no painel")
-                return TICK_S
-            if self._advisor is None:
-                await self._set("parado", "sem a chave da API (ANTHROPIC_API_KEY no Env da stack)")
-                return TICK_S
-            await self._step(now)
+        await asyncio.to_thread(self._ledger.expire_advice, now - ADVICE_TTL_S, now)
+        if not self._flags.flags.brain:
+            await self._set("desligado", "cérebro desligado no painel")
+            return TICK_S
+        if self._advisor is None:
+            await self._set("parado", "sem a chave da API (ANTHROPIC_API_KEY no Env da stack)")
+            return TICK_S
+        await self._step(now)
         return TICK_S
 
     async def _step(self, now: float) -> None:
@@ -287,9 +289,10 @@ class BrainRunner:
         rows, cut = adv.to_rows(advice, done, mid, lots, call_id)
         cost = f"US$ {result.cost_usd:.2f}"
         if rows and self._flags.flags.brain_auto:
-            await asyncio.to_thread(self._ledger.add_knobs, rows)
-            await asyncio.to_thread(self._ledger.set_llm_status, call_id, "aplicado", done)
-            await self._reload(done)
+            async with self._lock:
+                await asyncio.to_thread(self._ledger.add_knobs, rows)
+                await asyncio.to_thread(self._ledger.set_llm_status, call_id, "aplicado", done)
+                await self._reload(done)
             self._market.wake()
             await self._event(f"Cérebro aplicou: {'; '.join(adv.describe(advice))} ({cost})")
         elif rows:

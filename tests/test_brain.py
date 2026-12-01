@@ -3,6 +3,7 @@ rede) e o laço com teto de custo, modo conselho e regras de janela."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -512,3 +513,28 @@ async def test_failed_call_is_recorded_with_its_cost(make: Any) -> None:
     assert w.runner.state.state == "erro"
     status = w.runner.status()
     assert status["cost"]["day"] == pytest.approx(0.66) and status["cost"]["day_cap"] == 2.30
+
+
+async def test_owner_actions_do_not_wait_for_a_call_in_flight(make: Any) -> None:
+    # A chamada ao Claude leva minutos: "Desfazer ajustes" no painel não fica esperando por ela.
+    gate = asyncio.Event()
+
+    @dataclass
+    class SlowAdvisor:
+        model: str = "claude-opus-5-5"
+        effort: str = "xhigh"
+
+        async def advise(self, system: str, prompt: str) -> CallResult:
+            await gate.wait()
+            return CallResult(make_advice(), None, self.model, self.effort)
+
+    w = make()
+    w.runner._advisor = SlowAdvisor()
+    await w.runner.ask("Demora?")
+    call = asyncio.create_task(w.runner.tick())
+    await asyncio.sleep(0.05)
+    assert w.runner.state.state == "chamando"
+    assert await asyncio.wait_for(w.runner.reset(), timeout=2) == 0
+    gate.set()
+    await asyncio.wait_for(call, timeout=2)
+    assert w.ledger.llm_calls(1)[0]["category"] == "pergunta"
