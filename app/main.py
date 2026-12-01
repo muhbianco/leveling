@@ -33,6 +33,7 @@ from app.oidc import OidcClient
 from app.routines.dungeons import DungeonRunner
 from app.routines.flags import FlagStore
 from app.routines.manager import Routines
+from app.routines.turn import DungeonTurn
 from app.slots import (
     AccountStore,
     RuntimeFactory,
@@ -81,6 +82,7 @@ def runtime_factory(
     registry: SlotRegistry,
     accounts: AccountStore,
     relay: TakeoverRelay,
+    turn: DungeonTurn,
 ) -> RuntimeFactory:
     async def build(record: SlotRecord) -> SlotRuntime:
         slot_dir = registry.slot_dir(record.id)
@@ -89,8 +91,10 @@ def runtime_factory(
         display = Display(cfg, display_name, vnc_port) if cfg.manage_display else None
         if display is not None:
             await display.start()
-        # Mercado só nos slots de MARKET_EMAILS (o caçador é conferido a cada ciclo do runner).
-        feed = MarketFeed() if cfg.market_enabled_for(record.email) else None
+        # Rotinas (MARKET_MODE diferente de off): masmorras em toda vaga (01/12); mercado e cérebro
+        # só nos slots de MARKET_EMAILS (o caçador é conferido a cada ciclo do runner).
+        has_market = cfg.market_enabled_for(record.email)
+        feed = MarketFeed() if cfg.market_mode != "off" else None
         driver = GameDriver(
             cfg,
             pw,
@@ -120,25 +124,32 @@ def runtime_factory(
             ui_lock = asyncio.Lock()
             # Cérebro (F5): regras de janela e ajustes em vigor, os mesmos para as duas rotinas.
             rules = ModalRules()
-            board = KnobBoard()
+            slot_id = record.id
             dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock,
-                                     spot_path=slot_dir / "hunt-return.json",
-                                     rules=rules)  # fmt: skip
-            market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger, flags,
-                                  ui_lock, paused_by=dungeons.pause_reason,
-                                  probe_path=slot_dir / "probe-forms-2.json", rules=rules,
-                                  knobs=board.knobs)  # fmt: skip
-            # A chave vem do arquivo de segredos, relido a cada uso (nunca do Env da stack).
-            secrets_file = cfg.secrets_file
-            advisor = ClaudeAdvisor(lambda: read_secrets(secrets_file).anthropic_api_key,
-                                    cfg.brain_model, cfg.brain_effort)  # fmt: skip
-            brain = BrainRunner(ledger, feed, market, flags, store, rules, board, advisor,
-                                cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
-            await brain.load()
-            routines = Routines(flags, market, dungeons, store, brain)
-            routines.start(record.id, _log_market_end)
+                                     spot_path=slot_dir / "hunt-return.json", rules=rules,
+                                     blocked_by=lambda: turn.blocked_by(slot_id),
+                                     listed_hunter=has_market)  # fmt: skip
+            market: MarketRunner | None = None
+            brain: BrainRunner | None = None
+            if has_market:
+                board = KnobBoard()
+                market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger,
+                                      flags, ui_lock, paused_by=dungeons.pause_reason,
+                                      probe_path=slot_dir / "probe-forms-2.json", rules=rules,
+                                      knobs=board.knobs)  # fmt: skip
+                # A chave vem do arquivo de segredos, relida a cada uso (nunca do Env da stack).
+                secrets_file = cfg.secrets_file
+                advisor = ClaudeAdvisor(lambda: read_secrets(secrets_file).anthropic_api_key,
+                                        cfg.brain_model, cfg.brain_effort)  # fmt: skip
+                brain = BrainRunner(ledger, feed, market, flags, store, rules, board, advisor,
+                                    cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
+                await brain.load()
+            routines = Routines(flags, market, dungeons, store, brain, slot_id=record.id,
+                                ledger=ledger, turn=turn)  # fmt: skip
+            routines.start(_log_market_end)
             runtime.market = routines
-            logger.info("slot %s routines %s (flags %s)", record.id, cfg.market_mode, flags.flags)
+            logger.info("slot %s routines %s market=%s (flags %s)", record.id, cfg.market_mode,
+                        has_market, flags.flags)  # fmt: skip
         return runtime
 
     return build
@@ -158,7 +169,8 @@ def create_app(settings: Settings | None = None, prebuilt: Services | None = Non
         registry = SlotRegistry(cfg.data_dir, cfg.max_slots)
         accounts = AccountStore(registry)
         relay = TakeoverRelay()
-        factory = runtime_factory(cfg, pw, registry, accounts, relay)
+        turn = DungeonTurn()  # uma vaga por vez nas masmorras (dono, 01/12)
+        factory = runtime_factory(cfg, pw, registry, accounts, relay, turn)
         slots = SlotManager(cfg, registry, accounts, factory)
         messenger = WuzapiMessenger(cfg)
         # Antes dos supervisores começarem: uma saída por "assumido" no boot já ganha a oferta.
@@ -173,11 +185,16 @@ def create_app(settings: Settings | None = None, prebuilt: Services | None = Non
         logger.info("started with %s/%s slots", slots.used, cfg.max_slots)
         priority: asyncio.Task[None] | None = None
         if cfg.gpu_priority:
-            # A vaga com rotinas (mercado) desenha com prioridade maior que as vagas só de sessão.
+            # A vaga com mercado ou masmorra ligada (com a vez) desenha com prioridade maior que
+            # as vagas só de sessão; desligou, volta para a de sessão.
             priority = asyncio.create_task(
                 cpuprio.run(
                     Path("/proc"),
-                    lambda: {rt.record.id for rt in slots.running() if rt.market is not None},
+                    lambda: {
+                        rt.record.id
+                        for rt in slots.running()
+                        if rt.market is not None and rt.market.wants_cpu()
+                    },
                     cfg.gpu_nice_feature,
                     cfg.gpu_nice_session,
                 ),

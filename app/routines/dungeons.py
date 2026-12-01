@@ -17,6 +17,8 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
   sem chave nenhuma, desliga na hora sem mexer no personagem. Para gastar as chaves que chegarem
   depois (a rotina de mercado compra até 200), é só ligar de novo.
 Enquanto gasta chave, a rotina de mercado fica pausada (as duas usam a mesma tela).
+Desde 01/12 toda vaga tem a rotina, mas só uma vaga faz masmorra por vez (`app.routines.turn`): a
+chave ligada primeiro tem a vez, e as outras vagas esperam sem clicar.
 """
 
 from __future__ import annotations
@@ -149,8 +151,15 @@ class DungeonRunner:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         spot_path: Path | None = None,
         rules: ModalRules | None = None,
+        blocked_by: Callable[[], int | None] = lambda: None,
+        listed_hunter: bool = True,
     ) -> None:
         self._settings = settings
+        # Uma vaga por vez nas masmorras (dono, 01/12): a vaga que tem a vez, quando é outra.
+        self._blocked_by = blocked_by
+        # Na vaga do mercado, só o caçador de MARKET_GAME_USERS; nas outras a chave é do jogador da
+        # vaga, que liga as masmorras da própria conta pelo painel dele.
+        self._listed_hunter = listed_hunter
         self._spot_path = spot_path
         self._spot: HuntSpot | None = None
         self._spot_loaded = False
@@ -208,7 +217,12 @@ class DungeonRunner:
         base = self._base_gate()
         if base is not None:
             return base
-        return FLAG_OFF if not self._flags.flags.dungeons else None
+        if not self._flags.flags.dungeons:
+            return FLAG_OFF
+        holder = self._blocked_by()
+        if holder is not None:
+            return f"masmorra ligada na instância {holder}: uma vaga por vez"
+        return None
 
     def _base_gate(self) -> str | None:
         """O que impede qualquer clique, com a chave do painel ligada ou não."""
@@ -216,6 +230,8 @@ class DungeonRunner:
             return "rotinas desligadas no servidor (MARKET_MODE=off)"
         if self._slot.phase is not Phase.JOGANDO:
             return f"keeper não está jogando ({self._slot.phase.value})"
+        if not self._listed_hunter:
+            return None
         hunter = self._feed.view.hunter
         if hunter is None:
             return "esperando o jogo dizer qual é o caçador"

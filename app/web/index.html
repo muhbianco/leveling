@@ -65,26 +65,27 @@
       <section class="card facts" id="market" hidden>
         <h2>Rotinas</h2>
         <div class="actions">
-          <button type="button" id="routine-market" class="toggle" aria-pressed="false">
+          <button type="button" id="routine-market" class="toggle market-only" aria-pressed="false">
             <span class="knob"></span><span class="label">Mercado</span>
           </button>
           <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
             <span class="knob"></span><span class="label">Masmorras</span>
           </button>
-          <button type="button" id="routine-gold" class="toggle" aria-pressed="false"
+          <button type="button" id="routine-gold" class="toggle market-only" aria-pressed="false"
                   title="A sobra de cada volta fica em ouro: sem compra nova de cristal">
             <span class="knob"></span><span class="label">Lucro em ouro</span>
           </button>
-          <button type="button" id="routine-brain" class="toggle" aria-pressed="false"
+          <button type="button" id="routine-brain" class="toggle market-only" aria-pressed="false"
                   title="O Claude pela API, só por gatilho, com teto de custo">
             <span class="knob"></span><span class="label">Cérebro</span>
           </button>
-          <button type="button" id="routine-brain-auto" class="toggle" aria-pressed="false"
+          <button type="button" id="routine-brain-auto" class="toggle market-only" aria-pressed="false"
                   title="Desligado = modo conselho: cada ajuste espera o seu ok">
             <span class="knob"></span><span class="label">Aplicar sozinho</span>
           </button>
         </div>
         <p class="error" id="routines-error" hidden></p>
+        <p class="reason" id="dungeon-turn" hidden></p>
         <h2>Masmorras <span class="badge" id="dungeon-state">…</span></h2>
         <p class="reason" id="dungeon-reason"></p>
         <dl>
@@ -93,6 +94,11 @@
           <div><dt>Feitas nesta sessão</dt><dd id="dungeon-done">—</dd></div>
           <div><dt>Portais vermelhos pulados · pedras</dt><dd id="dungeon-extra">—</dd></div>
         </dl>
+        <p class="hint" id="dungeon-hint" hidden>Só com o keeper jogando. A rotina de masmorras
+          gasta todas as chaves da bolsa (as de pedra primeiro), sai assim que o boss morre e
+          desliga sozinha quando as chaves acabam. Só uma instância faz masmorra por vez: a que
+          ligou primeiro tem a vez até desligar.</p>
+        <div id="market-detail">
         <h2>Mercado <span class="badge" id="market-state">…</span></h2>
         <p class="reason" id="market-reason"></p>
         <dl>
@@ -117,6 +123,7 @@
           mudou = olha em 4, 8, até 15 min. Fecha sozinho as janelas do jogo que não usa (progresso
           offline, eventos). Base intocável (100💎 + 30M) e regras em
           docs/mercado/plano.md.</p>
+        </div>
         <div id="brain" hidden>
           <h2>Cérebro <span class="badge" id="brain-state">…</span></h2>
           <p class="reason" id="brain-reason"></p>

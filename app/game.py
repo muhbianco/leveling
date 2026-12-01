@@ -8,6 +8,9 @@ Seletores e textos do jogo ficam concentrados neste arquivo.
 Exceção (29/11/2026, só nos slots de MARKET_EMAILS): a rotina de mercado (`app/market`) recebe os
 quadros do WebSocket e o bundle do esquema por `market`, e navega no Mercado por `evaluate`
 (funções JS de uma execução, cliques sintéticos `isTrusted=false`; nada fica na página).
+Desde 01/12 toda vaga tem a rotina de masmorras (uma vaga por vez, ligada pelo jogador da vaga):
+o feed vai para todas as vagas com MARKET_MODE diferente de off, e as masmorras clicam do mesmo
+jeito. O mercado continua só nos slots de MARKET_EMAILS.
 """
 
 from __future__ import annotations

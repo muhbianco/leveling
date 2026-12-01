@@ -29,6 +29,8 @@ from app.config import Settings
 from app.main import create_app
 from app.oidc import OidcClient
 from app.policy import BlockKind, Observation, Screen
+from app.routines.manager import RoutineUnavailable
+from app.routines.turn import DungeonBusy
 from app.slots import (
     AccountStore,
     SlotManager,
@@ -903,6 +905,11 @@ class FakeMarket:
     stopped: bool = False
     flags: dict[str, bool] = field(default_factory=lambda: dict(NO_FLAGS))
     brain: FakeBrain | None = None
+    has_market: bool = True
+    busy: int | None = None  # instância com a vez das masmorras
+
+    def wants_cpu(self) -> bool:
+        return self.flags["market"] or self.flags["dungeons"]
 
     def status(self) -> dict[str, Any]:
         return {"mode": "live", "state": "ativo", "plan": [{"kind": "postar"}],
@@ -919,6 +926,12 @@ class FakeMarket:
         brain: bool | None = None,
         brain_auto: bool | None = None,
     ) -> None:
+        if not self.has_market and any(
+            v is not None for v in (market, gold_profit, brain, brain_auto)
+        ):
+            raise RoutineUnavailable
+        if dungeons and self.busy is not None:
+            raise DungeonBusy(self.busy)
         for key, value in (("market", market), ("dungeons", dungeons),
                            ("gold_profit", gold_profit), ("brain", brain),
                            ("brain_auto", brain_auto)):  # fmt: skip
@@ -981,6 +994,28 @@ def test_routine_flags_are_set_by_the_owner_only(
     res = other.post("/api/routines", json={"market": False}, headers=write(other_csrf))
     assert res.status_code == 404
     assert market.flags["market"] is True
+
+
+def test_dungeon_switch_answers_whose_turn_it_is(
+    client: TestClient, other: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # Vaga de outro jogador (sem mercado, 01/12): só a chave de masmorras, uma vaga por vez.
+    login(client, google)
+    other_csrf = login(other, google, PLAYER)
+    create_instance(other, other_csrf, username="outro")
+    runtime = world.slots.for_email(PLAYER)
+    assert runtime is not None
+    market = FakeMarket(has_market=False, busy=1)
+    runtime.market = market
+    res = other.post("/api/routines", json={"dungeons": True}, headers=write(other_csrf))
+    assert res.status_code == 409
+    assert res.json() == {"detail": "masmorra_em_uso", "instance": 1}
+    assert market.flags["dungeons"] is False
+    res = other.post("/api/routines", json={"market": True}, headers=write(other_csrf))
+    assert res.status_code == 404 and res.json()["detail"] == "sem_mercado"
+    market.busy = None
+    res = other.post("/api/routines", json={"dungeons": True}, headers=write(other_csrf))
+    assert res.status_code == 200 and res.json()["flags"]["dungeons"] is True
 
 
 def test_brain_endpoints_need_the_owner_and_report_conflicts(

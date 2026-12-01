@@ -173,8 +173,9 @@ def build(tmp_path: Path, keys: dict[str, int], **game: Any) -> World:
     )  # fmt: skip
     clock = Clock()
     feed = MarketFeed(clock)
-    feed.view.hunter = "mear"
+    feed.view.hunter = game.pop("hunter", "mear")
     feed.view.materials[model.STONE] = 10
+    runner_opts: dict[str, Any] = game.pop("runner_opts", {})
     g = Game(clock, feed, dict(keys), **game)
     store = StateStore(tmp_path / "state.json")
     ledger = Ledger.open(tmp_path / "market.db")
@@ -188,7 +189,7 @@ def build(tmp_path: Path, keys: dict[str, int], **game: Any) -> World:
 
     runner = DungeonRunner(settings, g, FakeSlot(), store, feed, ledger, flags, asyncio.Lock(),
                            clock=clock, sleep=sleep,
-                           spot_path=tmp_path / "hunt-return.json")  # fmt: skip
+                           spot_path=tmp_path / "hunt-return.json", **runner_opts)  # fmt: skip
     return World(runner, g, flags, store, ledger, clock, tmp_path)
 
 
@@ -311,6 +312,30 @@ async def test_flag_off_does_nothing(make: Any) -> None:
     await w.runner.tick()
     assert w.game.calls == []
     assert "desligada no painel" in w.runner.state.reason
+
+
+async def test_another_slot_with_the_turn_keeps_this_one_waiting(make: Any) -> None:
+    # Dono, 01/12: uma vaga por vez nas masmorras; esta tem a chave ligada, mas a vez é da 1.
+    holder: list[int | None] = [1]
+    w = make({"Ogro Tirano": 2}, runner_opts={"blocked_by": lambda: holder[0]})
+    await w.runner.tick()
+    assert w.game.calls == [] and not w.runner.active
+    assert w.runner.state.reason == "masmorra ligada na instância 1: uma vaga por vez"
+    assert w.flags.flags.dungeons  # a chave fica ligada: a vez chega quando a outra desligar
+    holder[0] = None
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+
+
+async def test_other_slots_spend_keys_of_any_hunter(make: Any) -> None:
+    # Vaga sem mercado: a chave é do jogador da vaga, sem a lista MARKET_GAME_USERS.
+    w = make({"Ogro Tirano": 1}, hunter="outro", runner_opts={"listed_hunter": False})
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano"]
+    # Na vaga do mercado a lista continua valendo.
+    listed = make({"Ogro Tirano": 1}, hunter="outro")
+    await listed.runner.tick()
+    assert listed.game.calls == [] and "não está liberado" in listed.runner.state.reason
 
 
 async def test_restart_inside_a_dungeon_follows_it_to_the_end(make: Any) -> None:

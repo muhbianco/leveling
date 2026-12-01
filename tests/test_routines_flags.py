@@ -51,3 +51,20 @@ async def test_gold_profit_starts_off_and_survives_a_restart(tmp_path: Path) -> 
     path.write_text(json.dumps({"gold_profit": "sim"}), encoding="utf-8")
     again.load()
     assert not again.flags.gold_profit
+
+
+async def test_dungeons_at_marks_when_the_switch_went_on(tmp_path: Path) -> None:
+    # A vez das masmorras (01/12): a hora em que a chave foi ligada, e só quando ela liga.
+    path = tmp_path / "routines.json"
+    store = FlagStore(path)
+    store.load()
+    assert store.flags.dungeons_at == ""
+    on = await store.set(dungeons=True)
+    assert on.dungeons_at and on.dungeons_at == on.changed_at
+    later = await store.set(market=True)
+    assert later.dungeons_at == on.dungeons_at  # outra chave não mexe na vez
+    off = await store.set(dungeons=False)
+    assert off.dungeons_at == on.dungeons_at
+    again = FlagStore(path)
+    again.load()
+    assert again.flags.dungeons_at == on.dungeons_at

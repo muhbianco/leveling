@@ -545,6 +545,24 @@ async function setRoutine(key, on) {
   showError("routines-error", "");
   const res = await send("/api/routines", "POST", { [key]: on });
   if (!res) return;
+  if (res.status === 409) {
+    // Só uma instância faz masmorra por vez: a que ligou primeiro tem a vez.
+    let instance = null;
+    try {
+      instance = (await res.json()).instance;
+    } catch {
+      instance = null;
+    }
+    showError(
+      "routines-error",
+      instance
+        ? `A masmorra está ligada na instância ${instance}. Só uma por vez: espere ela desligar.`
+        : "A masmorra está ligada em outra instância. Só uma por vez.",
+    );
+    marketSig = "";
+    await refreshMarket();
+    return;
+  }
   if (!res.ok) {
     showError("routines-error", "Não foi possível mudar a rotina. Tente de novo.");
     return;
@@ -686,6 +704,17 @@ async function refreshMarket() {
     setToggle("routine-gold", !!current.routines.gold_profit);
     setToggle("routine-brain", !!current.routines.brain);
     setToggle("routine-brain-auto", !!current.routines.brain_auto);
+    // Vaga sem mercado (01/12): só a chave de masmorras.
+    const hasMarket = m.has_market !== false;
+    for (const btn of card.querySelectorAll(".market-only")) btn.hidden = !hasMarket;
+    $("market-detail").hidden = !hasMarket;
+    $("dungeon-hint").hidden = hasMarket;
+    const holder = m.dungeon_turn && m.dungeon_turn.blocked_by;
+    const turn = $("dungeon-turn");
+    turn.textContent = holder
+      ? `Masmorra ligada na instância ${holder}: só uma por vez. Esta espera a vez.`
+      : "";
+    turn.hidden = !holder;
     if (m.dungeons) renderDungeons(m.dungeons);
     if (m.brain) renderBrain(m.brain);
     else $("brain").hidden = true;

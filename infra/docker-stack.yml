@@ -25,8 +25,10 @@
 #   BRAIN_MODEL, BRAIN_EFFORT, BRAIN_DAILY_USD (2,30), BRAIN_MONTHLY_USD (70): opcionais do
 #                      cérebro do mercado (F5); a chave dele é segredo (abaixo)
 #   GPU_PRIORITY       opcional (padrão true): o desenho do jogo (processo GPU do Chromium) da vaga
-#                      com rotinas roda em nice GPU_NICE_FEATURE (10) e o das vagas só de sessão em
-#                      GPU_NICE_SESSION (19), para o JS do mercado não ficar sem CPU (app/cpuprio.py)
+#                      com mercado ou masmorra ligada roda em nice GPU_NICE_FEATURE (10) e o das
+#                      vagas só de sessão em GPU_NICE_SESSION (19), para o JS das rotinas não ficar
+#                      sem CPU (app/cpuprio.py). `ulimits: nice: 20` deixa a vaga voltar de 19 para
+#                      10 quando liga a masmorra (desce até 0, nunca abaixo; sem privilégio)
 # Segredos NÃO ficam no Env (o Env aparece no Portainer e no docker inspect):
 # /root/leveling-secrets/secrets.env (GAME_USERNAME, GAME_PASSWORD, GOOGLE_CLIENT_SECRET, DATA_KEY,
 # WUZAPI_BASE_URL, WUZAPI_SESSION_TOKEN, ANTHROPIC_API_KEY), criado por infra/install-secrets.sh
@@ -83,6 +85,10 @@ services:
       - chatbot-net
     # Os Chromium fecham a página (o jogo vê o socket fechar limpo) antes do SIGKILL.
     stop_grace_period: 30s
+    # RLIMIT_NICE 20: o keeper (usuário app, sem privilégio) pode baixar o nice das threads de
+    # desenho até 0 quando uma vaga liga a masmorra (app/cpuprio.py). Nada abaixo de 0.
+    ulimits:
+      nice: 20
     deploy:
       mode: replicated
       replicas: 1

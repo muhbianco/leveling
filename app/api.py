@@ -37,6 +37,8 @@ from app.auth import (
     Session,
 )
 from app.config import Settings
+from app.routines.manager import RoutineUnavailable
+from app.routines.turn import DungeonBusy
 from app.slots import (
     ACCOUNT_ID_PATTERN,
     MAX_ACCOUNTS,
@@ -425,7 +427,8 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.get("/api/market")
     async def market(svc: Svc, sess: ReadSession) -> JSONResponse:
-        """Rotina de mercado do slot da sessão (só nos slots de MARKET_EMAILS). Só leitura."""
+        """Rotinas do slot da sessão: masmorras em toda vaga; mercado e cérebro só nos slots de
+        MARKET_EMAILS (`has_market`). Só leitura."""
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
@@ -435,12 +438,22 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.post("/api/routines")
     async def routines(body: RoutinesIn, svc: Svc, sess: WriteSession) -> JSONResponse:
-        """Liga/desliga a rotina de mercado, a de masmorras e o lucro em ouro do slot da sessão."""
+        """Liga/desliga as rotinas do slot da sessão. Vaga sem mercado: só masmorras. Masmorra
+        com a vez de outra vaga: 409 `masmorra_em_uso` com a instância (uma por vez, 01/12)."""
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
-        await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit, body.brain,
-                                       body.brain_auto)  # fmt: skip
+        try:
+            await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit,
+                                           body.brain, body.brain_auto)  # fmt: skip
+        except RoutineUnavailable:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
+        except DungeonBusy as exc:
+            return JSONResponse(
+                {"detail": "masmorra_em_uso", "instance": exc.holder},
+                status_code=status.HTTP_409_CONFLICT,
+                headers={"Cache-Control": "no-store"},
+            )
         payload = runtime.market.status()
         payload.update(await asyncio.to_thread(runtime.market.ledger_report))
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})

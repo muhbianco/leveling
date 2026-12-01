@@ -26,6 +26,9 @@ class Flags:
     brain: bool = False
     brain_auto: bool = False
     changed_at: str = ""
+    # Quando a chave de masmorras foi ligada por último (01/12, dono: "somente 1 slot faz masmorra
+    # por vez, a chave que ligar primeiro bloqueia o outro slot"): decide quem tem a vez.
+    dungeons_at: str = ""
 
 
 class FlagStore:
@@ -50,6 +53,7 @@ class FlagStore:
                 brain=raw.get("brain") is True,
                 brain_auto=raw.get("brain_auto") is True,
                 changed_at=str(raw.get("changed_at", "")),
+                dungeons_at=str(raw.get("dungeons_at", "")),
             )
 
     async def set(
@@ -71,7 +75,10 @@ class FlagStore:
                 brain_auto=current.brain_auto if brain_auto is None else brain_auto,
             )
             if updated != current:
-                updated = replace(updated, changed_at=utcnow_iso())
+                now = utcnow_iso()
+                updated = replace(updated, changed_at=now)
+                if updated.dungeons and not current.dungeons:
+                    updated = replace(updated, dungeons_at=now)
                 await asyncio.to_thread(write_json_atomic, self._path, asdict(updated))
                 self.flags = updated
             return self.flags

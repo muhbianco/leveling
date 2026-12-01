@@ -142,7 +142,8 @@ keeper também sai e espera o dono.
 
 - **Só fica conectado.** Nenhum script injetado na página, nenhum clique dentro do jogo e nenhum
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
-  Exceção: as rotinas de mercado e masmorras, só na conta do dono (ver "Rotinas do dono").
+  Exceção: as rotinas de mercado e masmorras (mercado só na conta do dono; masmorras em toda vaga
+  desde 01/12, uma vaga por vez; ver "Rotinas do dono").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -196,6 +197,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   chave, o mercado fica pausado e volta quando acabam as chaves.
 - **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela
   remota, com chave sobrando, desliga a chave das masmorras.
+- **Masmorras nas outras vagas (01/12):** toda vaga tem a chave "Masmorras" no próprio painel,
+  ligada pelo jogador da vaga (sem a lista `MARKET_GAME_USERS`); mercado, lucro em ouro e cérebro
+  seguem só nos slots de `MARKET_EMAILS`. Só uma vaga faz masmorra por vez (dono: "a chave que
+  ligar primeiro, bloqueia o outro slot", `app/routines/turn.py`): ligar com a vez de outra vaga dá
+  409 `masmorra_em_uso` com a instância, e a rotina confere a vez antes de clicar. A vez volta quando
+  a chave desliga (no painel ou sozinha, no fim das chaves).
+- **CPU (`app/cpuprio.py`):** o desenho do jogo (processo GPU) da vaga com mercado ou masmorra
+  ligada (com a vez) roda em nice 10; o das outras, em 19. A vaga muda de lado quando liga ou
+  desliga a masmorra: `ulimits: nice: 20` no serviço deixa o nice descer de 19 para 10 sem
+  privilégio (até 0, nunca abaixo).
 - **Mercado (`MARKET_MODE=live`):**
   - **Lê pelo protocolo, age pela tela.** Os quadros do WebSocket que o cliente já recebe são
     decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope

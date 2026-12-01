@@ -638,7 +638,8 @@ async def test_panel_switch_wakes_the_brain(make: Any, monkeypatch: pytest.Monke
     w = make()
     woke: list[int] = []
     monkeypatch.setattr(w.runner, "wake", lambda: woke.append(1))
-    routines = Routines(w.flags, cast(Any, w.market), cast(Any, None), w.store, w.runner)
+    routines = Routines(w.flags, cast(Any, w.market), cast(Any, None), w.store, w.runner,
+                        slot_id=1, ledger=w.ledger)  # fmt: skip
     await routines.set_flags(None, None, brain=False)
     await routines.set_flags(None, None, brain=True)
     await routines.set_flags(None, None, brain_auto=True)
