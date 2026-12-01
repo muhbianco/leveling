@@ -220,9 +220,21 @@ class DungeonRunner:
             return f"o caçador {hunter} não está liberado"
         return None
 
+    async def _hud(self) -> HudState:
+        """Estado do HUD depois de fechar os modais só informativos (o "De volta do Coliseu" da
+        liga automática, que abre sozinho). AFK nunca é tocado; modal desconhecido fica e para."""
+        hud = await self._ui.state()
+        if hud.afk or not hud.modals:
+            return hud
+        closed = await self._ui.close_modals()
+        if not closed.detail:
+            return hud
+        await self._event(f"Masmorras: janelas do jogo: {'; '.join(closed.detail)}")
+        return await self._ui.state()
+
     async def _step(self) -> float:
         await self._load_spot()
-        hud = await self._ui.state()
+        hud = await self._hud()
         if hud.afk:
             self.active = False
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
@@ -380,7 +392,7 @@ class DungeonRunner:
         await self._load_spot()
         if self._spot is None and not self._spent_from_town:
             return None
-        hud = await self._ui.state()
+        hud = await self._hud()
         if hud.afk or hud.modals:
             return None
         if hud.in_hunt and not hud.in_dungeon:
@@ -394,7 +406,7 @@ class DungeonRunner:
             if "Auto-masmorra" not in hud.hud:
                 deadline = self._clock() + BOSS_TIMEOUT_S
                 while self._clock() < deadline:
-                    hud = await self._ui.state()
+                    hud = await self._hud()
                     if not hud.in_hunt or "Voltando" in hud.hud or "Portal Vermelho" in hud.hud:
                         break
                     await self._sleep(POLL_S)
@@ -451,7 +463,7 @@ class DungeonRunner:
             if not self._flags.flags.dungeons:
                 await self._stop(FLAG_OFF)  # a volta é no `_wind_down` do próximo tick
                 return
-            hud = await self._ui.state()
+            hud = await self._hud()
             s.hud = hud.hud
             now = self._clock()
             if hud.afk:

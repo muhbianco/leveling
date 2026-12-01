@@ -19,6 +19,9 @@ from app.routines.dungeons import DungeonRunner, order_dungeons
 from app.routines.flags import FlagStore
 from app.state import StateStore
 
+# Como o STATE_JS lê o modal da liga automática na tela do slot 1 em 01/12 (60 caracteres).
+COLISEUM = "DE VOLTA DO COLISEU Sua caçada não parou Enquanto você lutav"
+
 
 @dataclass
 class Clock:
@@ -57,6 +60,11 @@ class Game:
     return_ok: bool = True
     # Grupo com caçada própria: o botão "Ir para a caçada do grupo" aparece no HUD.
     party_hunt: str | None = None
+    # Modais abertos na tela; `closable` = só os informativos que o robô sabe fechar (Coliseu).
+    modals: list[str] = field(default_factory=list)
+    closable: bool = True
+    # Hora em que a liga automática do Coliseu volta e abre o "De volta do Coliseu" (uma vez).
+    coliseum_at: float | None = None
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -79,9 +87,20 @@ class Game:
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if script == dui.STATE_JS:
+            if self.coliseum_at is not None and self.clock.now >= self.coliseum_at:
+                self.coliseum_at = None
+                self.modals.append(COLISEUM)
             inside, hud = self.hud()
             in_hunt = inside or self.hunting is not None
-            return {"afk": self.afk, "modals": [], "hud": hud, "inHunt": in_hunt, "inDg": inside}
+            return {"afk": self.afk, "modals": list(self.modals), "hud": hud, "inHunt": in_hunt,
+                    "inDg": inside}  # fmt: skip
+        if script == dui.CLOSE_MODALS_JS:
+            self.calls.append("close-modals")
+            if not self.closable:
+                return {"ok": True, "detail": []}
+            closed = ["fechou De volta do Coliseu"] * len(self.modals)
+            self.modals.clear()
+            return {"ok": True, "detail": closed}
         if script == dui.HUNT_SPOT_JS:
             self.calls.append("spot")
             if self.hunting is None or not self.spot_ok:
@@ -492,3 +511,36 @@ async def test_turning_off_with_no_party_to_join_stops_without_saying_no_keys(ma
     assert w.runner.state.state == "parado"
     assert "chave desligada no painel; não fui para a caçada do grupo" in w.runner.state.reason
     assert w.game.keys["Ogro Tirano"] == 3
+
+
+async def test_the_coliseum_summary_is_closed_and_the_keys_are_spent(make: Any) -> None:
+    # 30/11 21:34: a liga automática do Coliseu voltou e abriu dois "De volta do Coliseu"
+    # empilhados; o modal desconhecido parava as rotinas. Agora fecha pelo "Continuar" e segue.
+    w = make({"Ogro Tirano": 2}, hunting="op-arauto", modals=[COLISEUM, COLISEUM])
+    await run_until_idle(w)
+    assert w.game.calls[0] == "close-modals" and w.game.modals == []
+    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.hunting == "op-arauto" and w.runner.state.state == "caçando"
+    said = events(w)
+    assert any("janelas do jogo: fechou De volta do Coliseu; fechou De volta do Coliseu" in m
+               for m in said)  # fmt: skip
+    assert not any("modal aberto" in m for m in said)
+
+
+async def test_the_coliseum_summary_in_the_middle_of_a_fight_does_not_stop_it(make: Any) -> None:
+    w = make({"Ogro Tirano": 2})
+    w.game.coliseum_at = w.clock.now + 20  # no meio da 1ª luta (40 s)
+    await run_until_idle(w)
+    assert "close-modals" in w.game.calls
+    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert [r["outcome"] for r in w.ledger.runs()] == ["ok", "ok"]
+    assert w.runner.state.state == "sem chaves"
+
+
+async def test_an_unknown_modal_still_stops_without_clicking(make: Any) -> None:
+    w = make({"Ogro Tirano": 2}, modals=["ALGO NOVO Escolha uma opção"], closable=False)
+    await w.runner.tick()
+    assert w.game.calls == ["close-modals"]  # tentou só o fechamento dos conhecidos
+    assert w.runner.state.state == "parado" and "modal aberto no jogo: ALGO NOVO" in (
+        w.runner.state.reason
+    )

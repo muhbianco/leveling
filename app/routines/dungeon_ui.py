@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.market.ui import BENIGN_MODALS, Page
+from app.market.ui import BENIGN_MODALS, CLOSE_MODALS_JS, Page, known_modals_arg
 
 STATE_JS = """({benign}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
@@ -329,6 +329,10 @@ class DungeonUI:
             in_hunt=bool(raw.get("inHunt")),
             in_dungeon=bool(raw.get("inDg")),
         )
+
+    async def close_modals(self) -> Result:
+        """Fecha os modais só informativos de KNOWN_MODALS (o "De volta do Coliseu")."""
+        return _result(await self._page.evaluate(CLOSE_MODALS_JS, {"known": known_modals_arg()}))
 
     async def hunt_spot(self) -> tuple[Result, HuntSpot | None]:
         raw = await self._page.evaluate(HUNT_SPOT_JS)

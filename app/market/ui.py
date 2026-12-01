@@ -35,15 +35,61 @@ POPUP_TITLES = r"ESTAVA FORA|EVENTO DE GUILDA|" + BENIGN_MODALS
 SYSTEM_WINDOWS = ("slPanel-news",)
 # Janelas do próprio mercado: não contam como "janela do usuário".
 MARKET_WINDOWS = ("slPanel-market", "slPanel-mail")
+# Modais só informativos que o robô fecha pelo botão da própria janela: (classe do `.slModal`,
+# rótulo exato do botão em `.slModalActions`, nome no evento). Classe e rótulo vêm do bundle
+# público; qualquer outro modal continua parando as rotinas (G10).
+# - "De volta do Coliseu" (`showBackHunt`, backHunt-*.js, lido em 01/12): abre a cada volta da
+#   liga automática do Coliseu. O "Continuar" (`slBtn-primary`) só chama o `close()` do modal; o
+#   "Ver loja" abre a loja e o botão de ligar a liga fica no corpo, fora das ações: nenhum dos dois
+#   é tocado. Em 30/11 21:34 BRT ele abriu (duas vezes, empilhado) e o mercado parou até de manhã.
+KNOWN_MODALS: tuple[tuple[str, str, str], ...] = (
+    ("lcBackModal", "continuar", "De volta do Coliseu"),
+)
 
-PREPARE_JS = """async ({benign, system, own, popups}) => {
+# Trecho comum ao PREPARE_JS e ao CLOSE_MODALS_JS: precisa de `vis`, `sl` e `known` no escopo e
+# deixa em `closedModals` um "fechou <nome>" por modal fechado (empilhados fecham um por rodada).
+_CLOSE_KNOWN_MODALS = """
+  const closedModals = [];
+  for (let round = 0; round < 5; round += 1) {
+    let hit = null;
+    for (const m of [...document.querySelectorAll('.slModal')].filter(vis)) {
+      const rule = known.find((k) => m.classList.contains(k[0]));
+      if (!rule) continue;
+      const btn = [...m.querySelectorAll(':scope > .slModalActions > button')]
+        .find((b) => vis(b) && !b.disabled && (b.innerText || '').trim().toLowerCase() === rule[1]);
+      if (btn) { hit = {btn, name: rule[2]}; break; }
+    }
+    if (!hit) break;
+    hit.btn.click();
+    closedModals.push('fechou ' + hit.name);
+    await sl(400);
+  }
+"""
+
+
+def known_modals_arg() -> list[list[str]]:
+    return [list(rule) for rule in KNOWN_MODALS]
+
+
+CLOSE_MODALS_JS = (
+    """async ({known}) => {
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));"""
+    + _CLOSE_KNOWN_MODALS
+    + """  return {ok: true, detail: closedModals};
+}"""
+)
+
+PREPARE_JS = (
+    """async ({benign, system, own, popups, known}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const afk = [...document.querySelectorAll('.twAfk,.dbkAfk')].some(vis)
     || [...document.querySelectorAll('.slModal')].some(
       (m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText));
-  if (afk) return {ok: false, why: 'afk'};
-  // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA. Nunca
+  if (afk) return {ok: false, why: 'afk'};"""
+    + _CLOSE_KNOWN_MODALS
+    + """  // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA. Nunca
   // dentro das telas de bloqueio e login (.slScreen.slBlock/.slAuth, que o supervisor lê; a tela do
   // jogo também é .slScreen e tem os popups de evento dentro, 29/11) nem em pagar/comprar/abrir/
   // aceitar/confirmar.
@@ -115,8 +161,9 @@ PREPARE_JS = """async ({benign, system, own, popups}) => {
     .filter((w) => vis(w) && !own.some((c) => w.classList.contains(c)))
     .map((w) => (w.innerText || '').slice(0, 30).replace(/\\n/g, ' '));
   if (windows.length) return {ok: false, why: 'janela', detail: windows};
-  return {ok: true, closed, detail: closedPopups};
+  return {ok: true, closed, detail: [...closedModals, ...closedPopups]};
 }"""
+)
 
 OPEN_MARKET_JS = """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -840,9 +887,10 @@ class MarketUI:
         return _result(raw)
 
     async def prepare(self) -> StepResult:
-        """AFK, modal desconhecido ou janela aberta: não mexe. Fecha só o Jornal do login."""
+        """AFK, modal desconhecido ou janela aberta: não mexe. Fecha o Jornal do login, os popups
+        de POPUP_TITLES e os modais informativos de KNOWN_MODALS."""
         arg = {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS),
-               "popups": POPUP_TITLES}  # fmt: skip
+               "popups": POPUP_TITLES, "known": known_modals_arg()}  # fmt: skip
         return await self._run(PREPARE_JS, arg, READ_BUDGET_S)
 
     async def open_market(self) -> StepResult:
