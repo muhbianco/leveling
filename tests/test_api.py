@@ -908,8 +908,8 @@ class FakeMarket:
     has_market: bool = True
     busy: int | None = None  # instância com a vez das masmorras
 
-    def wants_cpu(self) -> bool:
-        return self.flags["market"] or self.flags["dungeons"]
+    def cpu_tier(self) -> str | None:
+        return "rotina" if self.flags["market"] else None
 
     def status(self) -> dict[str, Any]:
         return {"mode": "live", "state": "ativo", "plan": [{"kind": "postar"}],

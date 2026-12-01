@@ -84,10 +84,13 @@ class Settings(BaseSettings):
     screen_width: int = 1280
     screen_height: int = 720
     # Prioridade do desenho do jogo (app/cpuprio.py, teste de 01/12): nice das threads do processo
-    # GPU do Chromium. A vaga com rotinas desenha em 10, as vagas só de sessão em 19; o JS da página
-    # fica em 0 e ganha a CPU primeiro. GPU_PRIORITY=false desliga.
+    # GPU do Chromium. A vaga do dono com mercado ligado (ou fazendo masmorra) desenha em 10; outra
+    # vaga com a masmorra e a vez, em 15 (dono, 01/12: o mercado e o cérebro dele seguem ligados
+    # enquanto o outro jogador faz masmorra); as vagas só de sessão, em 19. O JS da página fica em
+    # 0 e ganha a CPU primeiro. GPU_PRIORITY=false desliga.
     gpu_priority: bool = True
     gpu_nice_feature: int = Field(default=10, ge=0, le=19)
+    gpu_nice_dungeon: int = Field(default=15, ge=0, le=19)
     gpu_nice_session: int = Field(default=19, ge=0, le=19)
     vnc_host: str = "127.0.0.1"
     vnc_port_base: int = 5900

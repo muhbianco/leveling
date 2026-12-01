@@ -137,20 +137,26 @@ async def test_slot_without_market_only_has_the_dungeon_switch(world: Any) -> No
     assert [t.get_name() for t in two.tasks] == ["dungeons-2"]
 
 
-async def test_cpu_goes_to_market_and_to_the_slot_with_the_turn(world: Any) -> None:
+async def test_cpu_keeps_the_market_slot_above_the_other_dungeon(world: Any) -> None:
+    # Dono, 01/12: "embora o Acais possa ligar a masmorra, o mercado e o cérebro vão ficar ligados
+    # na minha conta. cuidado com as prioridades de cpu".
     _turn, slot = world
     one, two, three = slot(1, market=True), slot(2), slot(3)
-    assert not any(r.wants_cpu() for r in (one, two, three))
+    assert [r.cpu_tier() for r in (one, two, three)] == [None, None, None]
     await one.set_flags(True, None)
     await two.set_flags(None, True)
-    assert one.wants_cpu() and two.wants_cpu() and not three.wants_cpu()
-    # Duas chaves ligadas (arquivo antigo): só a que tem a vez ganha a CPU.
+    assert [r.cpu_tier() for r in (one, two, three)] == ["rotina", "masmorra", None]
+    # Duas chaves ligadas (arquivo antigo): só a que tem a vez sobe.
     await three.flags.set(dungeons=True)
-    assert two.wants_cpu() and not three.wants_cpu()
+    assert three.cpu_tier() is None
     await two.set_flags(None, False)
-    assert three.wants_cpu()
+    assert three.cpu_tier() == "masmorra"
+    # Mercado desligado: a vaga do dono só sobe se ela mesma tiver a masmorra com a vez.
     await one.set_flags(False, None)
-    assert not one.wants_cpu()
+    assert one.cpu_tier() is None
+    await three.set_flags(None, False)
+    await one.set_flags(None, True)
+    assert one.cpu_tier() == "rotina"
 
 
 async def test_stopping_a_slot_gives_the_turn_back(world: Any) -> None:

@@ -8,7 +8,7 @@ Desde 01/12 toda vaga tem a rotina de masmorras; mercado e cérebro só na vaga 
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from app.brain.runner import BrainRunner
 from app.market.ledger import Ledger
@@ -17,6 +17,8 @@ from app.routines.dungeons import DungeonRunner
 from app.routines.flags import Flags, FlagStore
 from app.routines.turn import DungeonTurn
 from app.state import StateStore
+
+CpuTier = Literal["rotina", "masmorra"]
 
 
 class RoutineUnavailable(Exception):
@@ -68,13 +70,17 @@ class Routines:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
-    def wants_cpu(self) -> bool:
-        """A vaga desenha com prioridade de rotina (`app.cpuprio`): mercado ligado, ou masmorra
-        ligada com a vez (dono, 01/12: "libere essa cpu pra quem estiver com a masmorra ligada")."""
+    def cpu_tier(self) -> CpuTier | None:
+        """Prioridade do desenho da vaga (`app.cpuprio`), None = a de sessão. Dono, 01/12: a CPU
+        vai para quem está com a masmorra ligada, mas o mercado e o cérebro dele seguem ligados
+        enquanto outro jogador faz masmorra, então a vaga do mercado fica acima ("cuidado com as
+        prioridades de cpu"): "rotina" na vaga do mercado (mercado ligado, ou masmorra com a vez,
+        que pausa o mercado), "masmorra" na outra vaga com a vez."""
         flags = self.flags.flags
-        if self.market is not None and flags.market:
-            return True
-        return flags.dungeons and self._turn.blocked_by(self.slot_id) is None
+        turn = flags.dungeons and self._turn.blocked_by(self.slot_id) is None
+        if self.market is not None:
+            return "rotina" if flags.market or turn else None
+        return "masmorra" if turn else None
 
     def status(self) -> dict[str, Any]:
         flags = self.flags.flags

@@ -92,7 +92,9 @@ def runtime_factory(
         if display is not None:
             await display.start()
         # Rotinas (MARKET_MODE diferente de off): masmorras em toda vaga (01/12); mercado e cérebro
-        # só nos slots de MARKET_EMAILS (o caçador é conferido a cada ciclo do runner).
+        # só nos slots de MARKET_EMAILS (o caçador é conferido a cada ciclo do runner). O feed só
+        # recebe os quadros do jogo na vaga do mercado: nas outras ele fica solto (sem caçador nem
+        # contagem de Pedra), para não decodificar o jogo dos outros no processo do mercado.
         has_market = cfg.market_enabled_for(record.email)
         feed = MarketFeed() if cfg.market_mode != "off" else None
         driver = GameDriver(
@@ -101,7 +103,7 @@ def runtime_factory(
             slot_dir / "profile",
             display_name,
             proxy_pac=cfg.proxy_pac(record.id),
-            market=feed,
+            market=feed if has_market else None,
         )
         store = StateStore(slot_dir / "state.json")
         await store.load()
@@ -185,19 +187,20 @@ def create_app(settings: Settings | None = None, prebuilt: Services | None = Non
         logger.info("started with %s/%s slots", slots.used, cfg.max_slots)
         priority: asyncio.Task[None] | None = None
         if cfg.gpu_priority:
-            # A vaga com mercado ou masmorra ligada (com a vez) desenha com prioridade maior que
-            # as vagas só de sessão; desligou, volta para a de sessão.
+            # Três níveis de desenho: a vaga do dono com rotina (mercado ou masmorra), a outra vaga
+            # com a masmorra e a vez, e as só de sessão (app/cpuprio.py).
+            tier_nice = {"rotina": cfg.gpu_nice_feature, "masmorra": cfg.gpu_nice_dungeon}
+
+            def boosted() -> dict[int, int]:
+                out: dict[int, int] = {}
+                for rt in slots.running():
+                    tier = None if rt.market is None else rt.market.cpu_tier()
+                    if tier is not None and tier in tier_nice:
+                        out[rt.record.id] = tier_nice[tier]
+                return out
+
             priority = asyncio.create_task(
-                cpuprio.run(
-                    Path("/proc"),
-                    lambda: {
-                        rt.record.id
-                        for rt in slots.running()
-                        if rt.market is not None and rt.market.wants_cpu()
-                    },
-                    cfg.gpu_nice_feature,
-                    cfg.gpu_nice_session,
-                ),
+                cpuprio.run(Path("/proc"), boosted, cfg.gpu_nice_session),
                 name="cpu-priority",
             )
             priority.add_done_callback(_log_priority_end)

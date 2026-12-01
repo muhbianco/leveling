@@ -11,11 +11,14 @@ o das vagas só de sessão em 19, com o JS em 0, zerou os erros (correio + leitu
 1-2 min) sem nenhuma vaga reconectar. Dono, 01/12: só a vaga dele tem rotinas (mercado, masmorras,
 cérebro); as outras só seguram a sessão aberta.
 
-Dono, 01/12 (tarde): toda vaga tem masmorras, uma por vez, e a vaga com a masmorra ligada ganha a
-prioridade de rotina; desligou, volta para a de sessão. A vaga muda de lado, então o nice tem de
-descer também (19 -> 10). Sem privilégio o Linux só deixa descer até `20 - RLIMIT_NICE`: o serviço
-sobe com `ulimits: nice: 20` (docker-stack.yml), o que deixa descer até 0 e nunca abaixo. Sem o
-limite (RLIMIT_NICE 0), o nice só sobe, como antes.
+Dono, 01/12 (tarde): toda vaga tem masmorras, uma por vez, e a vaga com a masmorra ligada ganha
+prioridade; desligou, volta para a de sessão. Três níveis, porque o mercado e o cérebro do dono
+seguem ligados enquanto outro jogador faz masmorra ("cuidado com as prioridades de cpu"): a vaga do
+dono com rotina em 10, a outra vaga com a masmorra em 15 e as só de sessão em 19 (pesos do CFS: 110,
+36 e 15). A vaga muda de nível, então o nice tem de descer também (19 -> 15). Sem privilégio o
+Linux só deixa descer até `20 - RLIMIT_NICE`: o serviço sobe com `ulimits: nice: 20`
+(docker-stack.yml), o que deixa descer até 0 e nunca abaixo. Sem o limite (RLIMIT_NICE 0), o nice
+só sobe, como antes.
 
 O nice é por thread no Linux, então cada thread do processo GPU é ajustada. Uma janela reaberta
 nasce em 0 e é ajustada na rodada seguinte. Renderer, browser, Xvfb e VNC ficam como estão.
@@ -28,7 +31,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -136,16 +139,16 @@ def gpu_threads(proc: Path) -> list[GpuThread]:
 
 def plan(
     threads: Iterable[GpuThread],
-    feature_slots: set[int],
-    feature_nice: int,
+    boosted: Mapping[int, int],
     session_nice: int,
     floor: int = 20,
 ) -> list[tuple[GpuThread, int]]:
-    """O nice que cada thread deve ganhar. Sobe sempre; desce só até `floor` (o que o
-    RLIMIT_NICE deixa): abaixo dele a thread fica onde está."""
+    """O nice que cada thread deve ganhar: o da vaga em `boosted` (vaga -> nice), ou o de sessão.
+    Sobe sempre; desce só até `floor` (o que o RLIMIT_NICE deixa): abaixo dele a thread fica no
+    piso."""
     out: list[tuple[GpuThread, int]] = []
     for t in threads:
-        target = feature_nice if t.slot in feature_slots else session_nice
+        target = boosted.get(t.slot, session_nice)
         if t.nice < target:
             out.append((t, target))
         elif t.nice > target:
@@ -157,8 +160,7 @@ def plan(
 
 def apply(
     proc: Path,
-    feature_slots: set[int],
-    feature_nice: int,
+    boosted: Mapping[int, int],
     session_nice: int,
     setpriority: SetPriority = _setpriority,
     floor: int | None = None,
@@ -166,8 +168,7 @@ def apply(
     """Ajusta e devolve, por vaga, (threads ajustadas, falhas). Thread que sumiu não é falha."""
     result: dict[int, tuple[int, int]] = {}
     lowest = nice_floor() if floor is None else floor
-    threads = gpu_threads(proc)
-    for thread, target in plan(threads, feature_slots, feature_nice, session_nice, lowest):
+    for thread, target in plan(gpu_threads(proc), boosted, session_nice, lowest):
         done, failed = result.get(thread.slot, (0, 0))
         try:
             setpriority(PRIO_PROCESS, thread.tid, target)
@@ -182,8 +183,7 @@ def apply(
 
 async def run(
     proc: Path,
-    feature_slots: Callable[[], set[int]],
-    feature_nice: int,
+    boosted: Callable[[], Mapping[int, int]],
     session_nice: int,
     interval_s: float = INTERVAL_S,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -191,21 +191,18 @@ async def run(
     floor: int | None = None,
 ) -> None:
     """Laço do keeper: a cada `interval_s`, as threads de desenho ganham o nice da vaga (as novas
-    e as da vaga que mudou de lado)."""
+    e as da vaga que mudou de nível)."""
     warned: set[int] = set()
     lowest = nice_floor() if floor is None else floor
-    logger.info("cpu priority: rotina nice %s, sessão nice %s, piso %s",
-                feature_nice, session_nice, lowest)  # fmt: skip
-    if lowest > feature_nice:
-        logger.warning("RLIMIT_NICE não deixa o nice descer até %s: vaga que ganhar masmorra fica "
-                       "no nice de sessão até reabrir o navegador", feature_nice)  # fmt: skip
+    logger.info("cpu priority: sessão nice %s, piso %s", session_nice, lowest)
+    if lowest >= session_nice:
+        logger.warning("RLIMIT_NICE não deixa o nice descer: vaga que liga a masmorra fica no nice "
+                       "de sessão até reabrir o navegador")  # fmt: skip
     while True:
-        slots = feature_slots()
-        result = await asyncio.to_thread(
-            apply, proc, slots, feature_nice, session_nice, setpriority, lowest
-        )
+        targets = dict(boosted())
+        result = await asyncio.to_thread(apply, proc, targets, session_nice, setpriority, lowest)
         for slot, (done, failed) in sorted(result.items()):
-            target = feature_nice if slot in slots else session_nice
+            target = targets.get(slot, session_nice)
             if done:
                 logger.info("slot %s: %s gpu threads -> nice %s", slot, done, target)
             if failed and slot not in warned:

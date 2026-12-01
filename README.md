@@ -203,10 +203,13 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   ligar primeiro, bloqueia o outro slot", `app/routines/turn.py`): ligar com a vez de outra vaga dá
   409 `masmorra_em_uso` com a instância, e a rotina confere a vez antes de clicar. A vez volta quando
   a chave desliga (no painel ou sozinha, no fim das chaves).
-- **CPU (`app/cpuprio.py`):** o desenho do jogo (processo GPU) da vaga com mercado ou masmorra
-  ligada (com a vez) roda em nice 10; o das outras, em 19. A vaga muda de lado quando liga ou
-  desliga a masmorra: `ulimits: nice: 20` no serviço deixa o nice descer de 19 para 10 sem
-  privilégio (até 0, nunca abaixo).
+- **CPU (`app/cpuprio.py`), três níveis para o desenho do jogo (processo GPU):** a vaga do dono
+  com mercado ligado (ou fazendo masmorra) em nice 10; outra vaga com a masmorra e a vez em 15
+  (o mercado e o cérebro do dono seguem ligados enquanto outro jogador faz masmorra: fica acima da
+  sessão, abaixo do mercado); as só de sessão em 19. A vaga muda de nível quando liga ou desliga a
+  masmorra: `ulimits: nice: 20` no serviço deixa o nice descer sem privilégio (até 0, nunca
+  abaixo). Nas vagas sem mercado o feed não recebe os quadros do jogo (sem contagem de Pedra na
+  corrida), para não decodificar o jogo dos outros no processo do mercado.
 - **Mercado (`MARKET_MODE=live`):**
   - **Lê pelo protocolo, age pela tela.** Os quadros do WebSocket que o cliente já recebe são
     decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope
