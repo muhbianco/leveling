@@ -733,6 +733,11 @@ Pedido de 29/11.
 
   Juntando os que caíram perto, foram ~8 chamadas em 8 h. Era o 1º dia, com o robô ainda se
   ajeitando no book. Num dia assim, o teto de 12 corta o resto.
+
+  A revisão diária espera a 1ª leitura da vitrine de Pedra e chaves feita depois das 09:00. Se a
+  leitura não vier, ela vai sem ela 2 h depois de vencer, e nesse meio tempo não segura os outros
+  gatilhos. Motivo: em 01/12, a 1ª chamada real foi a revisão, logo depois do restart e antes
+  dessa leitura, e saiu "Sem dado de Pedra/chaves no estado".
 - **Registro:** cada chamada vai ao livro com:
   - modelo;
   - tokens (entrada, saída, cache lido, cache gravado);

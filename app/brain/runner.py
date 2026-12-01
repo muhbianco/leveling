@@ -9,6 +9,10 @@ custo deixa), chama o Claude, registra a chamada no livro e aplica o que passar 
   tem de caber em US$ 2,30 e US$ 70; e nunca mais de 60 chamadas por hora (trava de disparo).
 - **Modo conselho** (`brain_auto` desligado, a 1ª semana do plano): o ajuste espera o ok do dono
   no painel e vence em 6 h. A regra de janela vale na hora (dono, 01/12).
+- **Revisão das 09:00** (câmbio, Pedra e chaves) espera a 1ª leitura da vitrine de materiais feita
+  depois das 09:00 e vai sem ela 2 h depois de vencer; enquanto espera, não segura os outros
+  gatilhos. Em 01/12 ela saiu logo depois do restart, antes da leitura, e a revisão do dia se
+  perdeu ("Sem dado de Pedra/chaves no estado").
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -50,6 +55,7 @@ QUEUE_TTL_S = 3600.0
 MEASURE_S = 7 * 86_400.0
 QUESTION_MAX = 500
 HOUR_S = 3600.0
+REVIEW_WAIT_S = 2 * HOUR_S
 
 
 class Market(Protocol):
@@ -125,6 +131,7 @@ class BrainRunner:
         self._sleep = sleep
         self.state = BrainState()
         self._queue: dict[str, tuple[trg.Trigger, float]] = {}
+        self._review_due: float | None = None  # quando a revisão do dia começou a esperar
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
 
@@ -132,10 +139,15 @@ class BrainRunner:
 
     async def run(self) -> None:
         while True:
-            delay = await self.tick()
+            # Limpa antes do tick: um "acorda" que chega durante a chamada (minutos) fica guardado.
             self._wake.clear()
+            delay = await self.tick()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
+
+    def wake(self) -> None:
+        """Roda o próximo tick já (o painel ligou o cérebro ou mudou o modo)."""
+        self._wake.set()
 
     async def tick(self) -> float:
         # Sem lock aqui: a chamada ao Claude leva minutos e o "Aplicar"/"Desfazer" do painel não
@@ -158,9 +170,12 @@ class BrainRunner:
         window, window_trigger = self._window(marks, now)
         await self._collect(marks, now)
         market_due = [t for t, _ in self._queue.values()]
+        review_wait = self._review_wait(now, market_due)
+        if review_wait is not None:  # a revisão fica na fila; o resto segue sem ela
+            market_due = [t for t in market_due if t.kind != "revisao"]
         category, fired = self._choose(question, window_trigger, market_due)
         if category is None:
-            await self._set("esperando", "nenhum gatilho agora")
+            await self._set("esperando", review_wait or "nenhum gatilho agora")
             return
         if category in ("mercado", "revisao"):
             hold = await self._market_hold(now, category)
@@ -225,6 +240,27 @@ class BrainRunner:
             review = any(t.kind == "revisao" for t in market)
             return ("revisao" if review else "mercado"), market
         return None, []
+
+    def _review_wait(self, now: float, due: Sequence[trg.Trigger]) -> str | None:
+        """Por que a revisão das 09:00 ainda espera, ou None quando ela pode ir (ou não venceu).
+
+        Ela é de câmbio, Pedra e chaves: espera a 1ª leitura da vitrine de materiais feita depois
+        das 09:00. A leitura só roda nas olhadas em que o câmbio não agiu (a cada 30 min); com o
+        mercado pausado pelas masmorras ou o câmbio agindo toda vez, a revisão vai sem ela 2 h
+        depois de vencer."""
+        if not any(t.kind == "revisao" for t in due):
+            return None
+        start = trg.review_start(now)
+        read = self._market.state.materials_read_at
+        if read is not None and read >= start:
+            return None
+        if self._review_due is None or self._review_due < start:
+            self._review_due = now
+        waited = now - self._review_due
+        if waited >= REVIEW_WAIT_S:
+            return None
+        left = math.ceil((REVIEW_WAIT_S - waited) / 60)
+        return f"revisão das 09:00 espera a leitura de Pedra e chaves (vai sem ela em {left} min)"
 
     async def _market_hold(self, now: float, category: str) -> str | None:
         if category == "mercado":

@@ -98,6 +98,10 @@ class Routines:
             await self._store.add_event(
                 "cerebro", "Cérebro " + ("ligado" if after.brain else "desligado")
             )
+        if self.brain is not None and (
+            after.brain != before.brain or after.brain_auto != before.brain_auto
+        ):
+            self.brain.wake()  # sem isso, ligar só pega no próximo tick (até 60 s)
         if after.brain_auto != before.brain_auto:
             await self._store.add_event(
                 "cerebro",

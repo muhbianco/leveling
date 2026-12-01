@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import anthropic
 import httpx2
@@ -18,7 +18,7 @@ import pytest
 from app.brain import advice as adv
 from app.brain import triggers as trg
 from app.brain.client import SCHEMA, CallResult, ClaudeAdvisor, cost_usd
-from app.brain.runner import ADVICE_TTL_S, MERGE_S, BrainRunner, KnobBoard
+from app.brain.runner import ADVICE_TTL_S, MERGE_S, REVIEW_WAIT_S, BrainRunner, KnobBoard
 from app.market import engine
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger, LlmCall, Lot, LotState, PricePoint
@@ -26,6 +26,7 @@ from app.market.modals import ModalButton, ModalInfo, ModalRule, ModalRules, rul
 from app.market.model import ACTIVE, ExchangeOrder, Side
 from app.market.runner import RunnerState
 from app.routines.flags import FlagStore
+from app.routines.manager import Routines
 from app.state import StateStore
 from tests.market_fixtures import encode, frame, schema
 
@@ -467,6 +468,87 @@ async def test_market_triggers_wait_the_merge_window(make: Any) -> None:
     assert len(w.advisor.prompts) == 2
     fired = w.ledger.llm_calls(1)[0]["triggers"]
     assert [t["key"] for t in fired] == [f"lote:{lots[1].id}"]
+
+
+async def test_review_waits_for_a_materials_read_after_nine(make: Any) -> None:
+    # 01/12: a revisão saiu logo depois do restart, antes da 1ª leitura da vitrine de Pedra e
+    # chaves, e a revisão do dia se perdeu ("Sem dado de Pedra/chaves no estado").
+    w = make([make_advice()])
+    await w.flags.set(market=True)
+    nine = trg.review_start(NOW)
+    w.clock.now = nine + 30 * 60
+    await w.runner.tick()
+    assert w.advisor.prompts == []
+    assert "espera a leitura de Pedra e chaves" in w.runner.state.reason
+    w.market.state.materials_read_at = nine - 60  # leitura de antes das 09:00 não serve
+    w.clock.now += 10 * 60
+    await w.runner.tick()
+    assert w.advisor.prompts == []
+    w.market.state.materials_read_at = w.clock.now - 30
+    w.clock.now += 60
+    await w.runner.tick()
+    assert len(w.advisor.prompts) == 1
+    call = w.ledger.llm_calls(1)[0]
+    assert call["category"] == "revisao"
+    assert [t["kind"] for t in call["triggers"]] == ["revisao"]
+
+
+async def test_review_does_not_hold_market_triggers_and_goes_alone_after_two_hours(
+    make: Any,
+) -> None:
+    w = make([make_advice(), make_advice()])
+    await w.flags.set(market=True)
+    w.clock.now = trg.review_start(NOW) + 60 * 60
+    lots = w.ledger.import_initial(w.clock.now - 100 * HOUR, 120, 700_000)
+    w.ledger.set_flag_since(lots[0].id, w.clock.now - 80 * HOUR, w.clock.now)
+    await w.runner.tick()
+    assert len(w.advisor.prompts) == 1  # o lote travado vai; a revisão fica na fila
+    first = w.ledger.llm_calls(1)[0]
+    assert first["category"] == "mercado"
+    assert "revisao" not in [t["kind"] for t in first["triggers"]]
+    w.clock.now += REVIEW_WAIT_S - 60
+    await w.runner.tick()
+    assert len(w.advisor.prompts) == 1 and "vai sem ela em 1 min" in w.runner.state.reason
+    w.clock.now += 60
+    await w.runner.tick()
+    assert len(w.advisor.prompts) == 2
+    assert w.ledger.llm_calls(1)[0]["category"] == "revisao"
+
+
+async def test_panel_switch_wakes_the_brain(make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = make()
+    woke: list[int] = []
+    monkeypatch.setattr(w.runner, "wake", lambda: woke.append(1))
+    routines = Routines(w.flags, cast(Any, w.market), cast(Any, None), w.store, w.runner)
+    await routines.set_flags(None, None, brain=False)
+    await routines.set_flags(None, None, brain=True)
+    await routines.set_flags(None, None, brain_auto=True)
+    await routines.set_flags(None, None, brain=True)  # sem mudança: não acorda
+    assert len(woke) == 3
+
+
+async def test_wake_during_a_tick_is_kept(make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # O "acorda" que chega durante a chamada (minutos) não pode se perder até o próximo minuto.
+    w = make()
+    ticks: list[int] = []
+    second = asyncio.Event()
+
+    async def tick() -> float:
+        ticks.append(1)
+        if len(ticks) == 1:
+            w.runner.wake()
+        else:
+            second.set()
+        return 3600.0
+
+    monkeypatch.setattr(w.runner, "tick", tick)
+    task = asyncio.create_task(w.runner.run())
+    try:
+        await asyncio.wait_for(second.wait(), timeout=2)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert len(ticks) == 2
 
 
 async def test_window_choice_becomes_a_rule_once(make: Any) -> None:

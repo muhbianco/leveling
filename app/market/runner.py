@@ -126,6 +126,9 @@ class RunnerState:
     last_done: list[str] = field(default_factory=list)
     untracked: list[dict[str, Any]] = field(default_factory=list)
     materials_notes: list[str] = field(default_factory=list)
+    # Hora (epoch) da última leitura da vitrine de Pedra e chaves; a revisão diária do cérebro
+    # espera uma leitura feita depois das 09:00 (01/12: sem ela, a revisão saiu sem os materiais).
+    materials_read_at: float | None = None
     last_mail_at: str | None = None
     mail_claims: int = 0
     best_ask: int | None = None
@@ -865,6 +868,7 @@ class MarketRunner:
                 notes.append(f"Pedra a {_br(proposed.stone_price)}; teto da chave "
                              f"{_br(proposed.key_ceiling or 0)}")  # fmt: skip
             self.state.materials_notes = notes
+            self.state.materials_read_at = now
             done = await self._materials_execute(allowed, snap) if allowed else []
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
