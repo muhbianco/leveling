@@ -12,7 +12,6 @@ from typing import Any
 from app.brain.advice import (
     CEILING_HOURS,
     KEY_CEILING_RANGE,
-    KEY_FISH_RANGE,
     KNOB_HOURS,
     PAUSE_DAY_MAX_H,
     PAUSE_HOURS,
@@ -20,11 +19,16 @@ from app.brain.advice import (
 )
 from app.market import engine
 from app.market.engine import BRAIN_PIVOT_BUY_AFTER_S, BRAIN_PIVOT_SELL_AFTER_S
+from app.market.materials import FIXED_KEY_CEILING, FIXED_STONE_PRICE, KEY_FISH_SHARE
 from app.market.modals import CLOSE_LABELS
 
 
 def _hours(seconds: float) -> int:
     return int(seconds // 3600)
+
+
+def _br(value: int) -> str:
+    return f"{value:,}".replace(",", ".")
 
 
 def _span(name: str) -> str:
@@ -67,8 +71,11 @@ Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, []
 - pivos: lote travado -> aceita (true/false) e perda_max (fração; até 0,05 venda, 0,03
   recompra), vale 12 h. O motor só pivota lote travado há {_hours(BRAIN_PIVOT_SELL_AFTER_S)} h
   (venda) ou {_hours(BRAIN_PIVOT_BUY_AFTER_S)} h (recompra): veja travado_h no estado;
-- chaves: teto_fracao (fração do preço da Pedra, {KEY_CEILING_RANGE[0]} a {KEY_CEILING_RANGE[1]}) e
-  pesca_fracao (fração do teto sem rival, {KEY_FISH_RANGE[0]} a {KEY_FISH_RANGE[1]}), por horas;
+- chaves: teto_fracao (fração do preço da Pedra, {KEY_CEILING_RANGE[0]} a
+  {KEY_CEILING_RANGE[1]}), por horas. O pedido de chave sai sempre no teto, igual para as 4 (a
+  busca segue o lucro da Pedra, não o preço das chaves); pesca_fracao não tem mais efeito, mande
+  {KEY_FISH_SHARE}. Sem Pedra em ouro na vitrine vale a regra fixa do dono: chave a
+  {_br(FIXED_KEY_CEILING)} e Pedra a {_br(FIXED_STONE_PRICE)} (teto_fracao não vale);
 - nota: o porquê, em português, curto (até 500 caracteres; numa pergunta do dono, a resposta).
 
 Janela desconhecida (campo "janela" do estado): um modal do jogo parou o robô. Escolha em

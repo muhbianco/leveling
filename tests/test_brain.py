@@ -68,7 +68,8 @@ def test_rows_are_clamped_to_the_plan_ranges() -> None:
     assert by[("pausa", "compra")].until == NOW + 12 * HOUR
     assert by[("teto_compra", "")].value == 861_750  # ±14,9% do meio
     assert by[("chave_teto", "")].value == pytest.approx(0.818)
-    assert by[("chave_pesca", "")].value == pytest.approx(0.40)
+    # Dono, 01/12: o pedido de chave sai sempre no teto; a pesca não vira ajuste.
+    assert ("chave_pesca", "") not in by
     assert any("degrau_escada 0.2 cortado" in c for c in cut)
     assert any("linha_isca: valor inválido" in c for c in cut)
 

@@ -1,11 +1,14 @@
 """Materiais (dono, 29-30/11): chaves das 4 masmorras de Pedra e venda das Pedras.
 
 - **Chaves:** alvo de 200 no total, as 4 somadas (na bolsa + o que ainda falta chegar dos pedidos do
-  robô). Compra por pedido de compra: 1 acima do melhor pedido alheio daquela chave, até o teto pelo
-  piso garantido (1 Pedra por chave): 0,9 * Pedra (taxa da vitrine) ÷ 1,1 (10% de margem) =
-  0,818 * Pedra. Sem pedido alheio, pesca a 70% do teto. A falta é dividida entre as chaves, da mais
-  barata para a mais cara. Só com o ouro que sobra: o ciclo só olha materiais quando o câmbio não
-  agiu, e as recompras que esperam ficam de fora (`gold_budget`).
+  robô). Compra por pedido de compra NO TETO pelo lucro da Pedra, o mesmo para as 4 chaves (piso
+  garantido, 1 Pedra por chave): 0,9 * Pedra (taxa da vitrine) ÷ 1,1 (10% de margem) = 0,818 *
+  Pedra. Dono, 01/12: "nossa busca por chave segue o valor de lucro, não o valor das chaves" (e
+  "não tem pq tentar comprar chave a 100k"): sem pesca abaixo do teto nem "1 acima do rival".
+  Pedido aberto mais de 2% abaixo do teto sobe para o teto (um por olhada, com 1 h de pedido no
+  book e ouro para a diferença). A falta é dividida entre as chaves, da que temos menos para a que
+  temos mais. Só com o ouro que sobra: o ciclo só olha materiais quando o câmbio não agiu, e as
+  recompras que esperam ficam de fora (`gold_budget`).
 - **Chave anunciada na vitrine** (a única compra de anúncio alheio que o robô faz, G6): até o teto,
   do mais barato para o mais caro, dentro da falta para 200 e do ouro que sobra. Anúncio mais
   barato que o nosso pedido da mesma chave tira o pedido (a falta volta para a compra).
@@ -15,6 +18,11 @@
   ouro de outro jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta),
   com piso de 150k. Anúncio do robô parado mais de 5% acima disso por 6 h
   sai da vitrine (as pedras voltam pelo correio e são anunciadas de novo no preço do momento).
+- **Regra fixa (dono, 01/12):** vitrine lida nesta olhada e sem anúncio de Pedra em ouro de outro
+  jogador para dar o preço: chave a 180.000 (no lugar de 0,818 x Pedra; o resto igual: pedido no
+  teto, anúncio até o teto) e Pedra à venda a 350.000. Vale só sem preço de
+  referência: o anúncio de outro jogador voltando, volta a regra pela Pedra. Busca que não voltou
+  (não se sabe se há referência) não usa a regra fixa: nada de chave nem de Pedra, como antes.
 - Chave cujo id na bolsa ainda não foi confirmado pelo protocolo (nome e id juntos num pedido ou
   anúncio) não é comprada: com o id errado a bolsa leria 0 e o robô compraria sem parar.
 
@@ -33,8 +41,15 @@ from app.market.model import STONE, STONE_NAME
 
 KEY_TARGET = 200
 KEY_CEILING_SHARE = 0.818
+# Sem efeito desde 01/12 (pedido sempre no teto); fica como padrão da `pesca_fracao` do cérebro,
+# que continua no esquema da resposta para os conselhos já gravados no livro.
 KEY_FISH_SHARE = 0.70
 STONE_FLOOR = 150_000
+# Pedido aberto mais de 2% abaixo do teto sobe para o teto (o teto anda com a Pedra a cada olhada).
+REQUEST_GAP_SHARE = 0.02
+# Regra fixa do dono (01/12), só sem anúncio de Pedra em ouro de outro jogador na vitrine lida.
+FIXED_KEY_CEILING = 180_000
+FIXED_STONE_PRICE = 350_000
 # Anúncio de Pedra mais de 10% abaixo da mediana dos 5 mais baratos não dá o preço (30/11): um
 # anúncio isolado barato (despejo ou isca, mesmo de 1 pedra) puxaria a bolsa inteira para baixo, e
 # a retirada depois de 6 h seguiria a queda. É a mesma ideia da isca no câmbio.
@@ -116,9 +131,8 @@ class Snapshot:
     rebuy_shortfall: int = 0
     exchange_short: bool = False
     # Cérebro (F5): fração do preço da Pedra para o teto da chave (nunca acima de 0,818, o piso
-    # garantido) e fração do teto para pescar sem rival. O padrão é o de sempre.
+    # garantido). O padrão é o de sempre; a regra fixa (sem Pedra em ouro) não usa a fração.
     ceiling_share: float = KEY_CEILING_SHARE
-    fish_share: float = KEY_FISH_SHARE
 
     @property
     def hungry(self) -> bool:
@@ -149,6 +163,8 @@ class Plan:
     notes: tuple[str, ...]
     stone_price: int | None
     key_ceiling: int | None
+    # Preço e teto da regra fixa (sem Pedra em ouro de outro jogador na vitrine).
+    fixed: bool = False
 
 
 def stone_price(offers: Sequence[Offer] | None) -> int | None:
@@ -170,17 +186,24 @@ def key_ceiling(price: int, share: float = KEY_CEILING_SHARE) -> int:
     return math.floor(price * min(share, KEY_CEILING_SHARE))
 
 
-def key_unit(best: int | None, ceiling: int, fish: float = KEY_FISH_SHARE) -> int:
-    """1 acima do melhor pedido alheio, até o teto; sem rival, pesca a 70% do teto."""
-    if best is None:
-        return math.floor(ceiling * fish)
-    return min(ceiling, best + 1)
+def reference(s: Snapshot) -> tuple[int | None, int | None, bool]:
+    """(preço da Pedra, teto da chave, regra fixa?) desta olhada. Pelo anúncio de Pedra em ouro de
+    outro jogador; vitrine lida sem nenhum, a regra fixa do dono; busca que não voltou, nada."""
+    price = stone_price(s.offers)
+    if price is not None:
+        return price, key_ceiling(price, s.ceiling_share), False
+    if s.offers is not None:
+        return FIXED_STONE_PRICE, FIXED_KEY_CEILING, True
+    return None, None, False
 
 
 def plan(s: Snapshot) -> Plan:
     actions: list[Action] = []
     notes: list[str] = []
-    price = stone_price(s.offers)
+    price, ceiling, fixed = reference(s)
+    if fixed:
+        notes.append(f"sem Pedra em ouro na vitrine: regra fixa (chave até "
+                     f"{_br(FIXED_KEY_CEILING)}, Pedra a {_br(FIXED_STONE_PRICE)})")  # fmt: skip
 
     # 1. Pedras da bolsa: todas à venda no preço do momento.
     if s.stones:
@@ -203,10 +226,9 @@ def plan(s: Snapshot) -> Plan:
                 break
 
     # 3. Chaves.
-    if price is None:
+    if ceiling is None:
         notes.append("chaves esperam a cotação da Pedra")
         return _done(actions, notes, price, None)
-    ceiling = key_ceiling(price, s.ceiling_share)
     leaving: set[int] = set()
     for mine in s.requests:
         if mine.unit > ceiling:
@@ -223,29 +245,34 @@ def plan(s: Snapshot) -> Plan:
             actions.append(Action(Kind.UNREQUEST, big.def_id, big.name, big.quantity, big.unit,
                                   why, ref=big.ref))  # fmt: skip
         notes.append(f"chaves esperam: {why}")
-        return _done(actions, notes, price, ceiling)
-    moved = False
+        return _done(actions, notes, price, ceiling, fixed)
+    # Pedido abaixo do teto sobe para o teto: um por olhada, com 1 h de pedido no book, passando de
+    # 2% e com ouro para a diferença (sem ouro, o cancelamento sairia e o pedido novo não).
+    raised = 0
     for mine in s.requests:
-        if moved or mine.ref in leaving:
+        if raised or mine.ref in leaving:
             continue
-        best = s.key_bids.get(mine.def_id)
-        if best is None or best < mine.unit or best + 1 > ceiling:
+        if mine.unit >= ceiling * (1 - REQUEST_GAP_SHARE):
             continue
         if s.now - mine.created_ms / 1000 < REQUEST_MIN_AGE_S:
             continue
-        reason = f"o pedido de {_br(best)} passou o nosso"
+        extra = (ceiling - mine.unit) * mine.quantity
+        if extra > s.gold_budget:
+            continue
+        reason = f"abaixo do teto ({_br(ceiling)})"
         actions.append(Action(Kind.UNREQUEST, mine.def_id, mine.name, mine.quantity, mine.unit,
                               reason, ref=mine.ref))  # fmt: skip
-        actions.append(Action(Kind.REQUEST, mine.def_id, mine.name, mine.quantity, best + 1,
+        actions.append(Action(Kind.REQUEST, mine.def_id, mine.name, mine.quantity, ceiling,
                               reason, after=mine.ref))  # fmt: skip
-        moved = True
+        raised = extra
     if s.keys is None:
         notes.append("sem a mochila: não sei quantas chaves há")
-        return _done(actions, notes, price, ceiling)
+        return _done(actions, notes, price, ceiling, fixed)
     owned = sum(s.keys.get(d, 0) for d in s.key_names)
     coming = sum(m.quantity for m in s.requests)
     deficit = KEY_TARGET - owned - coming
     budget = s.gold_budget + sum(m.unit * m.quantity for m in s.requests if m.ref in leaving)
+    budget -= raised
     deficit += sum(m.quantity for m in s.requests if m.ref in leaving)
     # Chave anunciada na vitrine até o teto, da mais barata para a mais cara.
     offers = sorted(
@@ -279,36 +306,31 @@ def plan(s: Snapshot) -> Plan:
         deficit -= quantity
         budget -= quantity * offer.unit
     if deficit < MIN_REQUEST:
-        return _done(actions, notes, price, ceiling)
+        return _done(actions, notes, price, ceiling, fixed)
     asked = {m.def_id for m in s.requests if m.ref not in leaving}
-    candidates = sorted(
-        (
-            (key_unit(s.key_bids.get(d), ceiling, s.fish_share), d)
-            for d in s.key_names
-            if d not in asked
-        ),
-    )
+    # Todas no teto: a falta vai primeiro para a chave que temos menos na bolsa.
+    candidates = sorted((s.keys.get(d, 0), d) for d in s.key_names if d not in asked)
     if not candidates:
-        return _done(actions, notes, price, ceiling)
+        return _done(actions, notes, price, ceiling, fixed)
     headroom = s.order_headroom + sum(1 for m in s.requests if m.ref in leaving)
     share = math.ceil(deficit / len(candidates))
     poor = False
-    for unit, def_id in candidates:
+    for _, def_id in candidates:
         if headroom < 1 or deficit < MIN_REQUEST:
             break
-        quantity = min(share, deficit, budget // unit if unit > 0 else 0)
+        quantity = min(share, deficit, budget // ceiling if ceiling > 0 else 0)
         if quantity < MIN_REQUEST:
             poor = True
             continue
-        actions.append(Action(Kind.REQUEST, def_id, s.key_names[def_id], quantity, unit,
+        actions.append(Action(Kind.REQUEST, def_id, s.key_names[def_id], quantity, ceiling,
                               f"faltam {deficit} chaves para {KEY_TARGET}",
                               after=_leaving_for(s.requests, leaving, def_id)))  # fmt: skip
-        budget -= quantity * unit
+        budget -= quantity * ceiling
         deficit -= quantity
         headroom -= 1
     if poor:
         notes.append("chaves: sem ouro sobrando para mais pedidos")
-    return _done(actions, notes, price, ceiling)
+    return _done(actions, notes, price, ceiling, fixed)
 
 
 def _leaving_for(requests: Sequence[Mine], leaving: set[int], def_id: str) -> int | None:
@@ -316,8 +338,14 @@ def _leaving_for(requests: Sequence[Mine], leaving: set[int], def_id: str) -> in
     return next((m.ref for m in requests if m.def_id == def_id and m.ref in leaving), None)
 
 
-def _done(actions: list[Action], notes: list[str], price: int | None, ceiling: int | None) -> Plan:
-    return Plan(tuple(actions), tuple(notes), price, ceiling)
+def _done(
+    actions: list[Action],
+    notes: list[str],
+    price: int | None,
+    ceiling: int | None,
+    fixed: bool = False,
+) -> Plan:
+    return Plan(tuple(actions), tuple(notes), price, ceiling, fixed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,11 +360,10 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     G4 chave só até o teto, total até 200 e dentro do ouro que sobra; G3 nada de chave com o câmbio
     precisando de ouro; G6 compra só anúncio de chave de Pedra que está na vitrine com esse preço e
     quantidade; Pedra nunca abaixo de 150k nem além do que há na bolsa; G5 cancela só o que o robô
-    criou; até 3 ações por olhada."""
+    criou; até 3 ações por olhada. O teto vem da mesma `reference` do plano (com a regra fixa)."""
     allowed: list[Action] = []
     refused: list[Refusal] = []
-    price = stone_price(s.offers)
-    ceiling = None if price is None else key_ceiling(price, s.ceiling_share)
+    _, ceiling, _ = reference(s)
     robot = {m.ref for m in s.listings} | {m.ref for m in s.requests}
     owned = sum(s.keys.get(d, 0) for d in s.key_names) if s.keys is not None else None
     keys_total = None if owned is None else owned + sum(m.quantity for m in s.requests)
@@ -396,7 +423,7 @@ def _problem(
     if action.def_id not in s.key_names:
         return "G4", "chave fora das 4 de Pedra (ou com o id não confirmado)"
     if ceiling is None or action.unit > ceiling:
-        return "G4", "chave acima do teto pela Pedra"
+        return "G4", "chave acima do teto (pela Pedra ou pela regra fixa)"
     if action.kind is Kind.BUY:
         offer = next((o for o in s.key_offers.get(action.def_id, ()) if o.ref == action.ref), None)
         if offer is None or offer.unit != action.unit or action.quantity > offer.quantity:

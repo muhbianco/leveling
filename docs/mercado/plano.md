@@ -1002,6 +1002,20 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
     do câmbio sem ouro nem para um lote de 5 no topo, o pedido de chave que mais segura ouro sai
     (um por olhada) e nada de chave entra.
 - **Fora:** as escadas de 70/80/90% da seção 6 (o pedido pesca a 70% do teto só sem rival).
+- **Mudanças do dono em 01/12 (substituem o "1 acima do rival" e a pesca acima):**
+  - **Pedido no teto, igual para as 4 chaves.** Palavras do dono: "não tem pq tentar comprar
+    chave a 100k" e "nossa busca por chave segue o valor de lucro, não o valor das chaves".
+    - O pedido sai no teto pelo lucro da Pedra (0,818 × Pedra), sem pesca nem "1 acima do rival".
+    - Pedido aberto mais de 2% abaixo do teto sobe para o teto: um por olhada, com 1 h no book e
+      ouro para a diferença.
+    - A falta vai primeiro para a chave que temos menos.
+    - `pesca_fracao` do cérebro fica no esquema, sem efeito.
+  - **Regra fixa sem referência.** Vitrine lida e sem anúncio de Pedra em ouro de outro jogador:
+    chave a 180.000 e Pedra à venda a 350.000. Volta a regra pela Pedra quando aparece anúncio.
+    Busca que não voltou não usa a regra fixa: nada de chave nem de Pedra.
+  - **Log da vitrine.** Cada busca vai ao log com quantos anúncios em ouro vieram e o menor preço,
+    ou com o motivo da falha. Motivo: em 01/12 o preço da Pedra sumiu por horas e não dava para
+    saber se a vitrine estava vazia ou se a busca falhava.
 
 ### F3 — Correio e materiais
 

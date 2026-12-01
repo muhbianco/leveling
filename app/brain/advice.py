@@ -211,11 +211,11 @@ def to_rows(
     elif advice.chaves is not None:
         hours = _hours(advice.chaves.horas, KNOB_HOURS)
         ceiling = _clamp(advice.chaves.teto_fracao, KEY_CEILING_RANGE)
-        fish = _clamp(advice.chaves.pesca_fracao, KEY_FISH_RANGE)
-        if ceiling != advice.chaves.teto_fracao or fish != advice.chaves.pesca_fracao:
-            cut.append(f"chaves cortadas para teto {ceiling:.3f} e pesca {fish:.2f}")
+        if ceiling != advice.chaves.teto_fracao:
+            cut.append(f"chaves cortadas para teto {ceiling:.3f}")
+        # pesca_fracao fica no esquema (conselhos já gravados), sem efeito desde 01/12: o pedido
+        # de chave sai sempre no teto.
         add("chave_teto", "", ceiling, hours)
-        add("chave_pesca", "", fish, hours)
     return rows, cut
 
 
@@ -276,9 +276,7 @@ def describe(advice: Advice) -> list[str]:
         )
     if advice.chaves is not None:
         c = advice.chaves
-        out.append(
-            f"chaves: teto {c.teto_fracao:.3f} da Pedra, pesca {c.pesca_fracao:.0%} por {c.horas} h"
-        )
+        out.append(f"chaves: teto {c.teto_fracao:.3f} da Pedra por {c.horas} h")
     return out
 
 

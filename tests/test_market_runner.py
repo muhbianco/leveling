@@ -60,6 +60,8 @@ class FakeBrowser:
     # Materiais (30/11): o que a vitrine (por nome buscado) e os pedidos devolvem pelo protocolo.
     vitrine: dict[str, list[dict[str, Any]]] | None = None
     sorted_vitrine: bool = True
+    # Busca da vitrine que não volta (01/12: sem saber se há Pedra, nada de regra fixa).
+    vitrine_ok: bool = True
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     my_orders: list[dict[str, Any]] = field(default_factory=list)
     # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
@@ -118,6 +120,8 @@ class FakeBrowser:
             return reply
         if script == ui.SEARCH_VITRINE_JS:
             self.calls.append(f"vitrine:{arg['name']}")
+            if not self.vitrine_ok:
+                return {"ok": False, "why": "sem_busca"}
             if self.vitrine is None:
                 self.feed.on_frame(frame("market_page"))
             else:
@@ -386,6 +390,7 @@ async def test_mail_and_book_drive_the_cadence(world: World) -> None:
     # Regra 15 (dono, 29/11): postou, olha em 2 min; nada mudou, 4; 8; até 15. Toda olhada lê o
     # correio e o book: o book também é gatilho (reposicionar), não só o correio.
     w = world
+    w.browser.vitrine_ok = False  # só o câmbio: materiais (regra fixa de 01/12) fora
     await w.runner.tick()
     assert w.runner.state.interval_s == 120  # agiu: 2 min
     await settle(w)
@@ -409,6 +414,7 @@ async def test_mail_and_book_drive_the_cadence(world: World) -> None:
 
 async def test_book_move_that_needs_action_resets_to_two_minutes(world: World) -> None:
     w = world
+    w.browser.vitrine_ok = False  # só o câmbio: materiais (regra fixa de 01/12) fora
     await w.runner.tick()
     await settle(w)
     w.clock.now = w.runner.state.next_read_at + 1
@@ -648,7 +654,7 @@ def key_order(name: str, unit: int, remaining: int, buyer: str) -> dict[str, Any
             "buyer_name": buyer}  # fmt: skip
 
 
-async def test_materials_sell_stones_and_fish_keys_with_spare_gold(world: World) -> None:
+async def test_materials_sell_stones_and_ask_keys_at_the_ceiling(world: World) -> None:
     w = world
     stones = [stone(255_000, 212, "leozinho"), stone(270_000, 30, "x"),
               stone(1, 5, "oferta-em-diamante")]  # fmt: skip
@@ -665,16 +671,17 @@ async def test_materials_sell_stones_and_fish_keys_with_spare_gold(world: World)
     assert "vitrine:Pedra de Encantamento" in calls and "meus_pedidos" in calls
     # 25 pedras da mochila a 1 abaixo do menor anúncio em ouro de outro jogador.
     assert "anunciar:Pedra de Encantamento:254.999" in calls
-    # Só a chave com id confirmado (o Ogro, visto no pedido do maraad): 1 acima dele, dentro do
-    # teto (0,818 * 254.999 = 208.589) e do ouro de sobra (~8,5M acima da base).
+    # Só a chave com id confirmado (o Ogro, visto no pedido do maraad): no teto pelo lucro da
+    # Pedra (0,818 * 254.999 = 208.589; dono, 01/12: não 1 acima do rival) e dentro do ouro de
+    # sobra (~8,5M acima da base).
     asked = [c for c in calls if c.startswith("pedir:")]
-    assert asked == ["pedir:Chave do Ogro Tirano:175.001:48"]
+    assert asked == ["pedir:Chave do Ogro Tirano:208.589:40"]
     listings = w.ledger.open_goods("anuncio")
     requests = w.ledger.open_goods("pedido")
     assert [(g.def_id, g.quantity, g.unit) for g in listings] == [("pedra-encantamento", 25,
                                                                    254_999)]  # fmt: skip
-    assert [(g.def_id, g.quantity, g.unit) for g in requests] == [("chave-ogro-tirano", 48,
-                                                                   175_001)]  # fmt: skip
+    assert [(g.def_id, g.quantity, g.unit) for g in requests] == [("chave-ogro-tirano", 40,
+                                                                   208_589)]  # fmt: skip
     assert any("materiais: anunciar 25 pedras a 254.999" in m for m in events(w))
     # Na olhada seguinte não repete: o pedido conta no total e as pedras já estão à venda.
     w.feed.on_frame(encode({"inventory_delta": {"removed": []}}))
@@ -685,7 +692,9 @@ async def test_materials_sell_stones_and_fish_keys_with_spare_gold(world: World)
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
 
 
-async def test_materials_never_buy_keys_without_a_stone_price(world: World) -> None:
+async def test_materials_use_the_fixed_rule_without_a_stone_in_gold(world: World) -> None:
+    # Dono, 01/12: vitrine lida e sem Pedra em ouro de outro jogador para dar o preço: chave a
+    # 180.000 (no teto, o rival a 175.000 não importa) e Pedra a 350.000.
     w = world
     w.browser.vitrine = {}  # vitrine sem Pedra em ouro
     w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
@@ -694,9 +703,30 @@ async def test_materials_never_buy_keys_without_a_stone_price(world: World) -> N
     await settle(w)
     w.clock.now = w.runner.state.next_read_at + 1
     await w.runner.tick()
+    acted = [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
+    assert acted == ["anunciar:Pedra de Encantamento:350.000",
+                     "pedir:Chave do Ogro Tirano:180.000:47"]  # fmt: skip
+    notes = w.runner.status()["materials_notes"]
+    assert "sem Pedra em ouro na vitrine: regra fixa (chave até 180.000, Pedra a 350.000)" in notes
+
+
+async def test_materials_never_buy_keys_when_the_vitrine_search_fails(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Busca que não voltou: não se sabe se há Pedra à venda, então nem a regra fixa vale.
+    w = world
+    w.browser.vitrine_ok = False
+    w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
+                                                               200, "maraad")]}  # fmt: skip
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    with caplog.at_level("INFO", logger="app.market.runner"):
+        await w.runner.tick()
     assert "vitrine:Pedra de Encantamento" in w.browser.calls
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
     assert "chaves esperam a cotação da Pedra" in w.runner.status()["materials_notes"]
+    assert "vitrine Pedra de Encantamento: busca falhou (sem_busca)" in caplog.messages
 
 
 def key_listing(name: str, unit: int, quantity: int, seller: str) -> dict[str, Any]:
@@ -721,8 +751,8 @@ async def test_materials_buy_keys_listed_below_the_ceiling(world: World) -> None
     # Os 20 da lanres a 150.000 (abaixo do teto de 208.589); os de 260.000 ficam.
     assert "comprar:Chave do Ogro Tirano:lanres:150.000:20" in calls
     assert not [c for c in calls if ":caro:" in c]
-    # O resto da falta vira pedido, com o ouro que sobrou depois da compra (~5,5M).
-    assert [c for c in calls if c.startswith("pedir:")] == ["pedir:Chave do Ogro Tirano:146.012:37"]
+    # O resto da falta vira pedido no teto, com o ouro que sobrou depois da compra (~5,5M).
+    assert [c for c in calls if c.startswith("pedir:")] == ["pedir:Chave do Ogro Tirano:208.589:26"]
     assert any("comprar 20 Chave do Ogro Tirano a 150.000 de lanres" in m for m in events(w))
 
 
@@ -774,13 +804,13 @@ async def test_the_wallet_counts_what_is_left_of_requests_keys_and_listed_stones
     w.clock.now = w.runner.state.next_read_at + 1
     await w.runner.tick()
     (request,) = w.ledger.open_goods("pedido")
-    assert (request.quantity, request.unit) == (48, 175_001)
+    assert (request.quantity, request.unit) == (40, 208_589)
     # 30 chaves entregues (push do jogo) e já na bolsa; 15 das 25 pedras vendidas.
     delivered = {"id": str(request.game_id), "def_id": "chave-ogro-tirano",
-                 "unit_price": "175001", "quantity": "48", "remaining": "18",
+                 "unit_price": "208589", "quantity": "40", "remaining": "10",
                  "mine": True}  # fmt: skip
     w.feed.on_frame(encode({"market_push": {"order": {"order": delivered, "quantity": "30",
-                                                      "total": str(30 * 175_001)}}}))  # fmt: skip
+                                                      "total": str(30 * 208_589)}}}))  # fmt: skip
     w.feed.view.materials["pedra-encantamento"] = 0
     w.feed.view.materials["chave-ogro-tirano"] = 30
     listing = next(x for x in w.browser.extra_mine if x["kind"] == "MARKET_KIND_ITEM")
@@ -788,7 +818,7 @@ async def test_the_wallet_counts_what_is_left_of_requests_keys_and_listed_stones
     w.clock.now += 31 * 60
     await w.runner.tick()
     point = w.ledger.wallet_points(0.0)[-1]
-    assert point.request_gold == 18 * 175_001  # não 48
+    assert point.request_gold == 10 * 208_589  # não 40
     keys = sum(n for d, n in w.feed.view.materials.items() if d.startswith("chave-"))
     assert point.keys == keys >= 30
     assert point.listed_stones == 10

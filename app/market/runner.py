@@ -864,7 +864,7 @@ class MarketRunner:
             for refusal in refused:
                 logger.info("materials refused %s: %s", refusal.code, refusal.detail)
             notes = list(proposed.notes)
-            if proposed.stone_price is not None:
+            if proposed.stone_price is not None and not proposed.fixed:  # a regra fixa já tem nota
                 notes.append(f"Pedra a {_br(proposed.stone_price)}; teto da chave "
                              f"{_br(proposed.key_ceiling or 0)}")  # fmt: skip
             self.state.materials_notes = notes
@@ -959,7 +959,6 @@ class MarketRunner:
             rebuy_shortfall=max(0, reserved - max(0, working)),
             exchange_short=exchange_short,
             ceiling_share=bk.key_ceiling_share,
-            fish_share=bk.key_fish_share,
         )
 
     async def _vitrine(self, name: str) -> tuple[model.Listing, ...] | None:
@@ -969,17 +968,27 @@ class MarketRunner:
         view = self.feed.view
         asked = self._clock()
         step = await self._do(f"vitrine: {name}", functools.partial(self._ui.search_vitrine, name))
-        if not step.ok or not await self._wait(functools.partial(_page_after, view, asked)):
+        # O resultado de cada busca vai ao log (01/12: o preço da Pedra sumiu por horas e não dava
+        # para saber se a vitrine estava sem Pedra em ouro ou se a busca falhava).
+        if not step.ok:
+            logger.info("vitrine %s: busca falhou (%s)", name, step.why)
+            return None
+        if not await self._wait(functools.partial(_page_after, view, asked)):
+            logger.info("vitrine %s: a página não chegou", name)
             return None
         if step.why != "ordenado" and view.page_total > len(view.page):
             logger.info("vitrine sem ordem para %s: %s de %s", name, len(view.page),
                         view.page_total)  # fmt: skip
             return None
-        return tuple(
+        found = tuple(
             x for x in view.page
             if x.active and x.kind == model.ITEM and x.currency == model.GOLD
             and not x.mine and not x.offer_only and x.name == name and x.def_id
         )  # fmt: skip
+        cheapest = min((x.unit_price for x in found), default=None)
+        logger.info("vitrine %s: %s em ouro de outros (menor %s), %s na página de %s", name,
+                    len(found), cheapest, len(view.page), view.page_total)  # fmt: skip
+        return found
 
     async def _robot_requests(self, now: float, fresh: bool) -> tuple[materials.Mine, ...]:
         """Pedidos de chave do robô ainda abertos, com o que falta de cada um ("Meus pedidos").

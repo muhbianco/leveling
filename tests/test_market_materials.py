@@ -64,11 +64,10 @@ def test_an_isolated_cheap_stone_listing_does_not_set_the_price() -> None:
     assert materials.stone_price(falling) == 237_999
 
 
-def test_key_ceiling_and_fishing_price() -> None:
+def test_key_ceiling() -> None:
     assert materials.key_ceiling(254_999) == 208_589  # 0,9 / 1,1 da Pedra
-    assert materials.key_unit(175_000, 208_589) == 175_001
-    assert materials.key_unit(225_000, 208_589) == 208_589  # rival acima do teto: fica no teto
-    assert materials.key_unit(None, 208_589) == 146_012  # sem rival: pesca a 70%
+    assert materials.key_ceiling(254_999, 0.6) == 152_999  # o cérebro só baixa a fração
+    assert materials.key_ceiling(254_999, 0.95) == 208_589
 
 
 def test_stones_in_the_bag_go_to_the_vitrine() -> None:
@@ -82,19 +81,22 @@ def test_stones_in_the_bag_go_to_the_vitrine() -> None:
     assert "25 pedras na bolsa esperam a cotação da vitrine" in no_price.notes
 
 
-def test_keys_split_the_deficit_cheapest_first_within_the_spare_gold() -> None:
+def test_keys_split_the_deficit_all_at_the_ceiling_within_the_spare_gold() -> None:
+    # Dono, 01/12: "nossa busca por chave segue o valor de lucro, não o valor das chaves" e "nosso
+    # piso de compra de chave é igual pras 4 chaves": todas no teto, sem pesca nem 1 acima do rival
+    # (o rival do Ogro a 175.000 e o do Minotauro a 225.000 não mudam nada).
     plan = materials.plan(snap(keys={OGRO: 20, MATRIARCA: 0, MINOTAURO: 0, COLOSSO: 0}))
     asked = [(a.def_id, a.quantity, a.unit) for a in plan.actions if a.kind is Kind.REQUEST]
-    # Faltam 180: 45 para cada; da mais barata (pesca a 146.012, sem rival) para a mais cara.
+    # Faltam 180: 45 para cada, da chave que temos menos para a que temos mais.
     assert asked == [
-        (COLOSSO, 45, 146_012),
-        (MATRIARCA, 45, 146_012),
-        (OGRO, 45, 175_001),
+        (COLOSSO, 45, 208_589),
+        (MATRIARCA, 45, 208_589),
         (MINOTAURO, 45, 208_589),
+        (OGRO, 45, 208_589),
     ]
     tight = materials.plan(snap(gold_budget=10_000_000))
     sizes = [(a.def_id, a.quantity) for a in tight.actions if a.kind is Kind.REQUEST]
-    assert sizes == [(COLOSSO, 50), (MATRIARCA, 18)]  # 7,3M + 2,6M: acabou o ouro de sobra
+    assert sizes == [(COLOSSO, 47)]  # 47 x 208.589 = 9,8M: acabou o ouro de sobra
     assert "chaves: sem ouro sobrando para mais pedidos" in tight.notes
     broke = materials.plan(snap(gold_budget=0))
     assert not broke.actions
@@ -114,15 +116,24 @@ def test_requests_follow_the_stone_price_and_the_rivals() -> None:
     over = materials.plan(snap(offers=cheap, requests=(mine(7, OGRO, 175_001, 100, 3),)))
     cancel = next(a for a in over.actions if a.kind is Kind.UNREQUEST)
     assert (cancel.ref, cancel.reason) == (7, "acima do teto (163.599)")
-    # Um rival passou o nosso pedido: sobe para 1 acima dele, com 1 h de pedido no book.
-    passed = snap(key_bids={OGRO: 180_000}, requests=(mine(8, OGRO, 175_001, 100, 2),))
-    moved = materials.plan(passed)
-    assert [(a.kind, a.unit, a.after) for a in moved.actions[:2]] == [
-        (Kind.UNREQUEST, 175_001, None),
-        (Kind.REQUEST, 180_001, 8),
+    # Pedido abaixo do teto (o de 100.000 do Colosso, 30/11): sobe para o teto, com 1 h de pedido
+    # no book, um por olhada; o rival não importa.
+    low = snap(key_bids={OGRO: 120_000}, requests=(mine(8, OGRO, 175_001, 100, 2),
+                                                   mine(9, COLOSSO, 100_000, 50, 20)))  # fmt: skip
+    moved = materials.plan(low)
+    assert [(a.kind, a.ref, a.unit, a.after, a.reason) for a in moved.actions[:2]] == [
+        (Kind.UNREQUEST, 8, 175_001, None, "abaixo do teto (208.589)"),
+        (Kind.REQUEST, None, 208_589, 8, "abaixo do teto (208.589)"),
     ]
-    fresh = materials.plan(replace(passed, requests=(mine(8, OGRO, 175_001, 100, 0.5),)))
+    assert not [a for a in moved.actions if a.ref == 9 or a.after == 9]  # o outro, na próxima
+    fresh = materials.plan(replace(low, requests=(mine(8, OGRO, 175_001, 100, 0.5),)))
     assert not [a for a in fresh.actions if a.ref == 8 or a.after == 8]
+    # A menos de 2% do teto fica (o teto anda com a Pedra a cada olhada).
+    near = materials.plan(replace(low, requests=(mine(8, OGRO, 205_000, 100, 2),)))
+    assert not [a for a in near.actions if a.ref == 8 or a.after == 8]
+    # Sem ouro para a diferença, não cancela (o pedido novo não sairia).
+    poor = materials.plan(replace(low, gold_budget=1_000_000))
+    assert not [a for a in poor.actions if a.ref == 8 or a.after == 8]
 
 
 def test_a_stale_robot_listing_leaves_the_vitrine() -> None:
@@ -247,3 +258,41 @@ def test_guard_on_buys() -> None:
     assert check([buy(901, 30, 150_000)], key_offers=offers, gold_budget=1_000_000) == ["G3"]
     costly = {OGRO: (KeyOffer(902, 260_000, 30, "caro"),)}
     assert check([buy(902, 30, 260_000)], key_offers=costly) == ["G4"]  # acima do teto
+
+
+def test_without_a_stone_in_gold_the_owner_fixed_rule_prices_keys_and_stones() -> None:
+    # Dono, 01/12: vitrine lida e sem Pedra em ouro de outro jogador para dar o preço: chave a
+    # 180.000 e Pedra a 350.000. Os pedidos de 185.001 (feito com a Pedra a ~269k) saem do teto.
+    empty = snap(offers=(), stones=10, requests=(mine(5, MATRIARCA, 185_001, 34, 3),))
+    plan = materials.plan(empty)
+    assert (plan.stone_price, plan.key_ceiling, plan.fixed) == (350_000, 180_000, True)
+    assert "sem Pedra em ouro na vitrine: regra fixa (chave até 180.000, Pedra a 350.000)" in (
+        plan.notes
+    )
+    assert kinds(plan)[0] == ("anunciar", "pedra-encantamento", 10, 350_000)
+    cancel = next(a for a in plan.actions if a.kind is Kind.UNREQUEST)
+    assert (cancel.ref, cancel.reason) == (5, "acima do teto (180.000)")
+    assert {a.unit for a in plan.actions if a.kind is Kind.REQUEST} == {180_000}
+    # Anúncio de chave até o teto fixo entra; acima dele, não.
+    listed = {OGRO: (materials.KeyOffer(71, 179_000, 10, "a"), materials.KeyOffer(72, 181_000, 9,
+                                                                              "b"))}  # fmt: skip
+    bought = materials.plan(snap(offers=(), key_offers=listed))
+    assert [(a.ref, a.unit) for a in bought.actions if a.kind is Kind.BUY] == [(71, 179_000)]
+    # Com Pedra em ouro de outro jogador, vale a regra pela Pedra (a fixa não entra).
+    priced = materials.plan(snap())
+    assert (priced.stone_price, priced.key_ceiling, priced.fixed) == (254_999, 208_589, False)
+
+
+def test_a_vitrine_search_that_failed_does_not_use_the_fixed_rule() -> None:
+    # Busca que não voltou: não se sabe se há Pedra à venda, então nada de chave nem de Pedra.
+    plan = materials.plan(snap(offers=None, stones=10))
+    assert plan.actions == () and not plan.fixed
+    assert "chaves esperam a cotação da Pedra" in plan.notes
+    assert "10 pedras na bolsa esperam a cotação da vitrine" in plan.notes
+
+
+def test_guard_uses_the_fixed_ceiling_without_a_stone_in_gold() -> None:
+    assert check([ask(OGRO, 50, 180_000)], offers=()) == ["ok"]
+    assert check([ask(OGRO, 50, 180_001)], offers=()) == ["G4"]
+    assert check([sell(10, 350_000)], offers=(), stones=10) == ["ok"]
+    assert check([ask(OGRO, 50, 180_000)], offers=None) == ["G4"]  # busca que não voltou
