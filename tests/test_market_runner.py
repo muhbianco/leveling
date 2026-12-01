@@ -62,6 +62,8 @@ class FakeBrowser:
     sorted_vitrine: bool = True
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     my_orders: list[dict[str, Any]] = field(default_factory=list)
+    # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
+    opened_by: str = "dock"
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
@@ -72,7 +74,7 @@ class FakeBrowser:
         if script == ui.OPEN_MARKET_JS:
             self.calls.append("open")
             self.feed.on_frame(frame("market_config"))
-            return {"ok": True}
+            return {"ok": True, "detail": [self.opened_by]}
         if script == ui.SHOW_TAB_JS:
             name = arg["name"]
             self.calls.append(f"tab:{name}")
@@ -868,3 +870,23 @@ async def test_brain_knobs_reach_the_engine(world: World) -> None:
     posts = [c for c in world.browser.calls if c.startswith("post:")]
     assert posts and all(p.startswith("post:Diamante:") for p in posts)
     assert any("cérebro: compra pausada" in n for n in world.runner.state.last_notes)
+
+
+async def test_coliseum_fight_opens_the_market_by_the_game_menu_and_says_so_once(
+    world: World,
+) -> None:
+    # Dono, 01/12: na luta do Coliseu o menu do HUD some; o mercado não para por isso.
+    world.browser.opened_by = "menu"
+    await world.runner.tick()
+    assert any(c.startswith("post:") for c in world.browser.calls)  # olhou e agiu
+    world.clock.now += 600
+    await world.runner.tick()
+    said = [m for m in events(world) if "luta do Coliseu" in m]
+    assert len(said) == 1
+    world.browser.opened_by = "dock"
+    world.clock.now += 600
+    await world.runner.tick()
+    world.browser.opened_by = "menu"
+    world.clock.now += 600
+    await world.runner.tick()
+    assert len([m for m in events(world) if "luta do Coliseu" in m]) == 2  # luta nova

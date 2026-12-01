@@ -246,6 +246,12 @@ class DungeonRunner:
             self.active = False
             await self._set("parado", f"modal aberto no jogo: {'; '.join(hud.modals)}")
             return GATE_CHECK_S
+        if hud.in_arena and not hud.in_dungeon:
+            # Luta do Coliseu (liga automática, 01/12): o HUD some e o herói não está na caçada
+            # nem na cidade. Sair, entrar ou voltar agora mexeria no Coliseu: espera a luta acabar.
+            self.active = False
+            await self._set("esperando", "herói numa luta do Coliseu; as masmorras esperam")
+            return GATE_CHECK_S
         if hud.in_hunt and hud.in_dungeon:
             # Já dentro (reinício do keeper no meio, ou o dono entrou): acompanha até o fim.
             self.active = True
@@ -396,7 +402,7 @@ class DungeonRunner:
         if self._spot is None and not self._spent_from_town:
             return None
         hud = await self._hud()
-        if hud.afk or hud.modals:
+        if hud.afk or hud.modals or (hud.in_arena and not hud.in_dungeon):
             return None
         if hud.in_hunt and not hud.in_dungeon:
             # Já numa caçada (o dono levou o herói): a volta não é mais nossa.

@@ -175,26 +175,68 @@ PREPARE_JS = (
 }"""
 )
 
-OPEN_MARKET_JS = """async ({until}) => {
+# Abre o painel `id` do jogo (`.slWin.slPanel-<id>`), trecho comum: precisa de `vis`, `sl` e `until`.
+# Normal: dock (`button.slHudDockBtn[data-cat]`) e gaveta (`button.slHudDrawerItem`, pelo rótulo).
+# Na luta do Coliseu (`html.twBattle`, o CSS do jogo põe `.slHudMenu{display:none}`) o dock some e o
+# jogo abre o menu geral pelo Esc (dono, 01/12, aprendido na trade 1). O robô clica no botão "Menu"
+# do HUD (`button.slHudQbMenu`, que chama a mesma função do Esc, mesmo escondido) e no item do
+# painel no menu geral (`.slGm` > `button.slGmItem[data-id]`); sem o botão, manda o Esc (evento
+# sintético, como os cliques). Lido no bundle público (main-*.js e app-core-*.js) em 01/12.
+_OPEN_PANEL = """
+  const openPanel = async (id, cat, label) => {
+    const win = () => document.querySelector('.slWin.slPanel-' + id);
+    const until2 = (ok, tries) => (async () => {
+      for (let i = 0; i < tries && !ok(); i += 1) await sl(250);
+      return !!ok();
+    })();
+    if (win()) return {ok: true, how: 'aberta'};
+    const dock = [...document.querySelectorAll('button.slHudDockBtn')].find((b) => b.dataset.cat === cat);
+    if (dock && vis(dock)) {
+      dock.click();
+      await sl(500);
+      const item = [...document.querySelectorAll('button.slHudDrawerItem')]
+        .find((b) => label.test((b.innerText || '').trim()));
+      if (!item) return {ok: false, why: 'sem_item'};
+      item.click();
+      while (!win() && Date.now() < until) await sl(250);
+      return win() ? {ok: true, how: 'dock'} : {ok: false, why: 'sem_janela'};
+    }
+    const menu = () => [...document.querySelectorAll('.slGm')].find((g) => !g.hidden && vis(g)) || null;
+    if (!menu()) {
+      const button = document.querySelector('button.slHudQbMenu');
+      if (button) button.click();
+      if (!(await until2(menu, 12))) {
+        window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+        await until2(menu, 12);
+      }
+    }
+    const gm = menu();
+    if (!gm) return {ok: false, why: dock ? 'sem_menu' : 'sem_dock'};
+    const entry = gm.querySelector('button.slGmItem[data-id="' + id + '"]');
+    if (!entry || entry.hidden) {
+      gm.click();  // o fundo do menu fecha ele (o próprio jogo: clique no fundo = fechar)
+      return {ok: false, why: 'sem_item_menu'};
+    }
+    entry.click();
+    while (!win() && Date.now() < until) await sl(250);
+    const still = menu();
+    if (still) still.click();
+    return win() ? {ok: true, how: 'menu'} : {ok: false, why: 'sem_janela'};
+  };
+"""
+
+OPEN_MARKET_JS = (
+    """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const win = () => document.querySelector('.slWin.slPanel-market');
-  let w = win();
-  if (!w) {
-    const dock = [...document.querySelectorAll('button.slHudDockBtn')]
-      .find((b) => b.dataset.cat === 'economy');
-    if (!dock) return {ok: false, why: 'sem_dock'};
-    dock.click();
-    await sl(500);
-    const item = [...document.querySelectorAll('button.slHudDrawerItem')]
-      .find((b) => /^Mercado/i.test((b.innerText || '').trim()));
-    if (!item) return {ok: false, why: 'sem_mercado'};
-    item.click();
-    while (!(w = win()) && Date.now() < until) await sl(250);
-    if (!w) return {ok: false, why: 'sem_janela'};
-  }
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;"""
+    + _OPEN_PANEL
+    + """  const opened = await openPanel('market', 'economy', /^Mercado/i);
+  if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_mercado' : opened.why};
+  const w = document.querySelector('.slWin.slPanel-market');
   while (/Carregando/.test(w.innerText.slice(0, 300)) && Date.now() < until) await sl(250);
-  return {ok: true};
+  return {ok: true, detail: [opened.how]};
 }"""
+)
 
 SHOW_TAB_JS = """async ({name, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -302,21 +344,14 @@ CANCEL_EXCHANGE_JS = """async ({prefix, total, until, maxRows}) => {
 # venceu ou voltou. Reivindica tudo de uma vez ("REIVINDICAR TUDO"); um a um só se o botão não
 # existir. Devolve `why`: nada | tudo | um_a_um | preso (há carta e nada para clicar), e em
 # `detail` "mudou" ou "igual" (as pendentes depois do clique: o runner vê se a reivindicação andou).
-CLAIM_MAIL_JS = """async ({until}) => {
+CLAIM_MAIL_JS = (
+    """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  let w = document.querySelector('.slWin.slPanel-mail');
-  if (!w) {
-    const s = [...document.querySelectorAll('button.slHudDockBtn')].find((b) => b.dataset.cat === 'social');
-    if (!s) return {ok: false, why: 'sem_dock'};
-    s.click();
-    await sl(600);
-    const c = [...document.querySelectorAll('button.slHudDrawerItem')]
-      .find((b) => /^Correio/i.test((b.innerText || '').trim()));
-    if (!c) return {ok: false, why: 'sem_correio'};
-    c.click();
-    while (!(w = document.querySelector('.slWin.slPanel-mail')) && Date.now() < until) await sl(300);
-  }
-  if (!w) return {ok: false, why: 'sem_janela'};
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;"""
+    + _OPEN_PANEL
+    + """  const opened = await openPanel('mail', 'social', /^Correio/i);
+  if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_correio' : opened.why};
+  const w = document.querySelector('.slWin.slPanel-mail');
   await sl(600);
   // Com a CPU no teto o correio leva segundos para listar ("Abrindo o Correio…"), e o
   // "REIVINDICAR TUDO" fica desabilitado até lá (29/11): espera a lista, dentro do prazo.
@@ -357,6 +392,7 @@ CLAIM_MAIL_JS = """async ({until}) => {
   await sl(300);
   return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou', ...seen]};
 }"""
+)
 
 # Sonda dos formulários que a F3/F4 vai usar (dono, 29/11: "pode fazer a sonda"). A 1ª (29/11
 # 15:49) leu os dois modais vazios: "Novo pedido de compra" começa pela busca do item e "Anunciar

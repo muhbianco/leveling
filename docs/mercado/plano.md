@@ -1043,6 +1043,17 @@ Código em `app/brain/`:
   conselho esperando, ajustes em vigor, janelas aprendidas, pergunta, últimas chamadas e a medição
   (lucro por hora dos ciclos com ajuste em vigor e sem, 7 dias).
 
+**Coliseu sem parar o mercado** (dono, 01/12, aprendido na trade 1: "durante o coliseu o menu
+não fica visível; é necessário apertar esc"). Na luta da liga automática, o jogo marca o
+`<html>` com `twBattle`, e o CSS dele esconde o menu do HUD (`.slHudMenu{display:none}`). Assim
+somem os botões do dock por onde o robô abre o Mercado e o Correio. Não é caso para o Claude: é
+regra de tela, decidida no código.
+- O Mercado e o Correio abrem pelo menu geral do jogo (`.slGm`, `button.slGmItem[data-id]`).
+  Primeiro pelo clique no botão "Menu" do HUD (`button.slHudQbMenu`), que chama a mesma função
+  do Esc. Sem o botão, vai o Esc sintético, como os cliques.
+- O evento avisa uma vez por luta.
+- As masmorras esperam a luta acabar. Sair, entrar ou voltar no meio dela mexeria no Coliseu.
+
 **Para ligar:**
 1. A `ANTHROPIC_API_KEY` entra no Env da stack com `infra/set_brain_key.py --from <arquivo>` na
    hel1. O dono cria o arquivo e o valor nunca passa pelo Claude.

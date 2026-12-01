@@ -218,3 +218,85 @@ modal('e', 'slModal', 'OUTRA NOVIDADE', [['ENTENDI', true]], [], 'Outra novidade
     out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({arg})")
     assert out["log"] == ["d:ENTENDI"]
     assert out["r"]["why"] == "modal" and out["r"]["unknown"][0]["title"] == "Outra novidade"
+
+
+# DOM mínimo do HUD (main-*.js lido em 01/12): dock `button.slHudDockBtn[data-cat]` + gaveta
+# `button.slHudDrawerItem`; na luta do Coliseu o CSS esconde o menu do HUD (largura 0) e o menu
+# geral `.slGm` abre pelo botão `button.slHudQbMenu` ou pelo Esc, com `button.slGmItem[data-id]`.
+_HUD_DOM = """
+const log = [];
+const state = {arena: false, menuButton: true, marketItem: true, gm: false, market: false};
+const box = (w) => ({width: w});
+const marketWin = {innerText: 'MERCADO Câmbio'};
+const dock = {dataset: {cat: 'economy'}, getBoundingClientRect: () => box(state.arena ? 0 : 60),
+              click: () => log.push('dock')};
+const drawerItem = {innerText: 'Mercado',
+                    click: () => { log.push('gaveta'); state.market = true; }};
+const menuButton = {click: () => { log.push('menu'); state.gm = true; }};
+const gmItem = {hidden: false, click: () => { log.push('item'); state.market = true; }};
+const gm = {
+  get hidden() { return !state.gm; },
+  getBoundingClientRect: () => box(state.gm ? 900 : 0),
+  querySelector: (sel) => (sel === 'button.slGmItem[data-id="market"]' && state.marketItem
+    ? gmItem : null),
+  click: () => { log.push('fecha_menu'); state.gm = false; },
+};
+globalThis.KeyboardEvent = class {
+  constructor(type, init) { this.type = type; this.key = init.key; }
+};
+globalThis.window = {dispatchEvent: (e) => {
+  log.push('tecla:' + e.key);
+  if (e.key === 'Escape') state.gm = true;
+}};
+globalThis.document = {
+  querySelector: (sel) => {
+    if (sel === '.slWin.slPanel-market') return state.market ? marketWin : null;
+    if (sel === 'button.slHudQbMenu') return state.menuButton ? menuButton : null;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'button.slHudDockBtn') return [dock];
+    if (sel === 'button.slHudDrawerItem') return [drawerItem];
+    if (sel === '.slGm') return [gm];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _open_market(tmp_path: Path, setup: str) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "hud.js"
+    call = f"({ui.OPEN_MARKET_JS})({{until: Date.now() + 5000}})"
+    source.write_text(
+        _HUD_DOM + setup + f"\n{call}.then((r) => console.log(JSON.stringify({{r, log}})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=30, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_market_opens_by_the_dock_when_it_is_visible(tmp_path: Path) -> None:
+    out = _open_market(tmp_path, "")
+    assert out["log"] == ["dock", "gaveta"]
+    assert out["r"] == {"ok": True, "detail": ["dock"]}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_market_opens_by_the_game_menu_during_a_coliseum_fight(tmp_path: Path) -> None:
+    # 01/12 (dono, da trade 1): na luta do Coliseu o menu do HUD some; o Esc abre o menu geral.
+    out = _open_market(tmp_path, "state.arena = true;")
+    assert out["log"] == ["menu", "item", "fecha_menu"]
+    assert out["r"] == {"ok": True, "detail": ["menu"]}
+    # Sem o botão do menu: o Esc do próprio jogo (evento sintético).
+    out = _open_market(tmp_path, "state.arena = true; state.menuButton = false;")
+    assert out["log"] == ["tecla:Escape", "item", "fecha_menu"]
+    # Menu sem o Mercado: fecha o menu e diz por quê, sem clicar em mais nada.
+    out = _open_market(tmp_path, "state.arena = true; state.marketItem = false;")
+    assert out["log"] == ["menu", "fecha_menu"]
+    assert out["r"] == {"ok": False, "why": "sem_item_menu"}

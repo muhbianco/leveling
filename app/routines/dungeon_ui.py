@@ -33,6 +33,8 @@ STATE_JS = """({benign}) => {
     hud: hudEl ? hudEl.innerText.replace(/\\n/g, ' | ') : '',
     inHunt: shown('.slHudQbLeave'),
     inDg: shown('.slHudCountAuto'),
+    // Luta do Coliseu (liga automática): o jogo marca o <html> com twBattle e esconde o HUD.
+    arena: document.documentElement.classList.contains('twBattle'),
   };
 }"""
 
@@ -285,6 +287,8 @@ class HudState:
     # tratou a caçada do dono em grupo como masmorra e tirou o personagem dela.
     in_hunt: bool = False
     in_dungeon: bool = False
+    # Numa luta do Coliseu (`html.twBattle`): o HUD some, e a caçada segue rendendo por trás.
+    in_arena: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +335,7 @@ class DungeonUI:
             hud=str(raw.get("hud") or ""),
             in_hunt=bool(raw.get("inHunt")),
             in_dungeon=bool(raw.get("inDg")),
+            in_arena=bool(raw.get("arena")),
         )
 
     async def close_modals(self) -> Result:

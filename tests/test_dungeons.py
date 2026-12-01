@@ -48,6 +48,8 @@ class Game:
     fight_s: float = 40.0
     portal_on: set[int] = field(default_factory=set)
     afk: bool = False
+    # Luta do Coliseu (html.twBattle): o HUD some.
+    arena: bool = False
     left_by_owner_at: float | None = None
     calls: list[str] = field(default_factory=list)
     entered: list[str] = field(default_factory=list)
@@ -93,7 +95,7 @@ class Game:
             inside, hud = self.hud()
             in_hunt = inside or self.hunting is not None
             return {"afk": self.afk, "modals": list(self.modals), "hud": hud, "inHunt": in_hunt,
-                    "inDg": inside}  # fmt: skip
+                    "inDg": inside, "arena": self.arena}  # fmt: skip
         if script == dui.CLOSE_MODALS_JS:
             self.calls.append("close-modals")
             if not self.closable:
@@ -544,3 +546,14 @@ async def test_an_unknown_modal_still_stops_without_clicking(make: Any) -> None:
     assert w.runner.state.state == "parado" and "modal aberto no jogo: ALGO NOVO" in (
         w.runner.state.reason
     )
+
+
+async def test_a_coliseum_fight_makes_the_dungeons_wait(make: Any) -> None:
+    # Liga automática (01/12): na luta o HUD some e o herói não está na caçada nem na cidade.
+    w = make({"Ogro Tirano": 1}, hunting="op-arauto", arena=True)
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.state == "esperando"
+    assert "luta do Coliseu" in w.runner.state.reason
+    w.game.arena = False
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano"] and w.game.hunting == "op-arauto"

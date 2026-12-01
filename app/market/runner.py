@@ -189,6 +189,9 @@ class MarketRunner:
         self.confirm_wait_s = CONFIRM_WAIT_S
         self._step = ""
         self._last_popups = ""
+        # O mercado abriu pelo menu geral do jogo (dock escondido na luta do Coliseu): avisa uma
+        # vez por luta, não a cada olhada.
+        self._via_menu = False
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
         # Materiais: quando olhou por último, se o câmbio agiu nesta olhada, os pedidos criados e
@@ -410,6 +413,13 @@ class MarketRunner:
             await self._set("erro", f"tela: {step.why}")
         return False
 
+    async def _note_menu(self, how: str) -> None:
+        if how == "menu" and not self._via_menu:
+            await self._event("Mercado: herói numa luta do Coliseu (menu do HUD escondido); "
+                              "abri o Mercado pelo menu do jogo (o mesmo do Esc)")  # fmt: skip
+        if how in ("menu", "dock"):
+            self._via_menu = how == "menu"
+
     async def _read(self) -> bool:
         await self._set("lendo", "lendo o mercado")
         started = self._clock()
@@ -422,6 +432,8 @@ class MarketRunner:
                 if not result.ok:
                     await self._set("erro", f"tela: {result.why}")
                     return False
+                if name == "abrir o mercado":
+                    await self._note_menu(result.detail)
             book_ok = await self._wait(lambda: self.feed.view.book_at >= started)
             mine_step = await self._do("aba Minhas vendas", lambda: self._ui.show_tab(TAB_MINE))
             mine_ok = mine_step.ok and await self._wait(lambda: self.feed.view.mine_at >= started)
