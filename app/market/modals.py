@@ -1,13 +1,15 @@
 """Modais do jogo que param as rotinas (G10) e os que o robô sabe fechar.
 
 Regra = o modal (classe própria do `.slModal` e o título `h3.slModalTitle` quando ele tem um; sem
-classe, só o título) + o rótulo exato de um botão em `.slModalActions`. As do código ficam em
-`BUILTIN_RULES`; as do cérebro (F5, 01/12) entram pelo `ModalRules.add` depois de passar no
-`rule_for`, e ficam no livro.
+classe, só o título) + o rótulo exato de um botão e onde ele fica: em `.slModalActions` ("acoes")
+ou o ✕ do próprio modal ("fechar", 01/12: o `button.slFechar` filho da caixa ou do cabeçalho, que
+o jogo usa só para fechar). As do código ficam em `BUILTIN_RULES`; as do cérebro (F5, 01/12)
+entram pelo `ModalRules.add` depois de passar no `rule_for`, e ficam no livro.
 
 O cérebro escolhe o botão, o código filtra (dono, 01/12: "Escolhe, código filtra"): só botão das
-ações do modal com rótulo de fechar (`CLOSE_LABELS`, lista fechada). Comprar, abrir, aceitar,
-ligar, entrar, ir à loja e qualquer outro rótulo ficam de fora, mesmo que o Claude escolha.
+ações do modal ou o ✕ dele, com rótulo de fechar (`CLOSE_LABELS`, lista fechada). Botão do corpo
+(um ✕ dentro do conteúdo pode ser "remover"), comprar, abrir, aceitar, ligar, entrar, ir à loja e
+qualquer outro rótulo ficam de fora, mesmo que o Claude escolha.
 """
 
 from __future__ import annotations
@@ -39,6 +41,8 @@ CLOSE_LABELS = frozenset(
     }
 )
 PLACE_ACTIONS = "acoes"
+PLACE_CLOSE = "fechar"
+PLACES = frozenset({PLACE_ACTIONS, PLACE_CLOSE})
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,24 +51,32 @@ class ModalRule:
     label: str  # rótulo do botão, em minúsculas
     name: str  # nome no evento ("fechou <name>")
     title: str = ""  # texto do `h3.slModalTitle`, quando o modal não tem classe própria
+    place: str = PLACE_ACTIONS  # onde o botão fica: "acoes" | "fechar" (o ✕ do próprio modal)
 
     def as_arg(self) -> list[str]:
-        return [self.cls, self.label, self.name, self.title]
+        return [self.cls, self.label, self.name, self.title, self.place]
 
 
 # "De volta do Coliseu" (`showBackHunt`, backHunt-*.js público, lido em 01/12): abre a cada volta da
 # liga automática do Coliseu. O "Continuar" (`slBtn-primary`) só chama o `close()` do modal; o "Ver
 # loja" abre a loja e o botão de ligar a liga fica no corpo: nenhum dos dois é tocado. Em 30/11
 # 21:34 BRT ele abriu (duas vezes, empilhado) e o mercado parou até de manhã.
+# "Ficha de sombra" (`openSheetDialog`, detail-*.js público, lido em 01/12): as dicas do tutorial
+# (`hint_affinity`/`hint_training`, tutorial-*.js) abrem o painel Sombras e a ficha sozinhas, uma
+# vez por personagem. Em 01/12 15:22 BRT ela parou o mercado até o dono fechar: as ações são
+# Treinar, Equipar e Adicionar ao time (mexem na conta) e o único fechar é o
+# `button.slFechar.slShModalClose` filho da caixa `.slModal.slShModal.slShSheetModal`, que só chama
+# o `close()` do modal.
 BUILTIN_RULES: tuple[ModalRule, ...] = (
     ModalRule("lcBackModal", "continuar", "De volta do Coliseu"),
+    ModalRule("slShSheetModal", "✕", "Ficha de sombra", place=PLACE_CLOSE),
 )
 
 
 @dataclass(frozen=True, slots=True)
 class ModalButton:
     label: str
-    place: str  # "acoes" (filho direto de .slModalActions) | "corpo"
+    place: str  # "acoes" (filho direto de .slModalActions) | "fechar" (✕ do modal) | "corpo"
     primary: bool = False
 
 
@@ -131,8 +143,8 @@ def rule_for(info: ModalInfo, index: int | None, name: str) -> ModalRule | str:
     if not 0 <= index < len(info.buttons):
         return f"botão {index} não existe"
     button = info.buttons[index]
-    if button.place != PLACE_ACTIONS:
-        return f"'{button.label}' não é botão de ação do modal"
+    if button.place not in PLACES:
+        return f"'{button.label}' não é botão de ação nem o fechar do modal"
     label = button.label.casefold()
     if label not in CLOSE_LABELS:
         return f"'{button.label}' não é botão de fechar"
@@ -142,8 +154,8 @@ def rule_for(info: ModalInfo, index: int | None, name: str) -> ModalRule | str:
     # A regra aprendida guarda o título junto da classe: a classe pode ser comum a vários modais
     # (aviso, confirmação), e o "ok" escolhido num não vale para o outro (revisão de 01/12).
     if info.classes:
-        return ModalRule(info.classes[0], label, nice, info.title)
-    return ModalRule("", label, nice, info.title)
+        return ModalRule(info.classes[0], label, nice, info.title, button.place)
+    return ModalRule("", label, nice, info.title, button.place)
 
 
 class ModalRules:

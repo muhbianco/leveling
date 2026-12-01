@@ -397,6 +397,7 @@ class BrainRunner:
                 rule.title,
                 at,
                 call_id,
+                rule.place,
             )
         self._market.wake()
         await self._event(
@@ -470,8 +471,8 @@ class BrainRunner:
         """No boot: os ajustes ainda em vigor e as regras de janela aprendidas."""
         now = self._clock()
         await self._reload(now)
-        for cls, label, name, title in await asyncio.to_thread(self._ledger.modal_rules):
-            self._rules.add(ModalRule(cls, label, name, title))
+        for cls, label, name, title, place in await asyncio.to_thread(self._ledger.modal_rules):
+            self._rules.add(ModalRule(cls, label, name, title, place))
 
     async def _reload(self, now: float) -> None:
         self._board.replace(await asyncio.to_thread(self._ledger.knobs_since, now))

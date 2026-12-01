@@ -165,7 +165,7 @@ def test_rule_for_accepts_only_a_close_button_of_the_actions() -> None:
     rule = rule_for(info, 1, "Novidade")
     assert rule == ModalRule("novoModal", "continuar", "Novidade")
     assert "não é botão de fechar" in str(rule_for(info, 0, "x"))  # Ver loja
-    assert "não é botão de ação" in str(rule_for(info, 2, "x"))  # no corpo
+    assert "não é botão de ação nem o fechar" in str(rule_for(info, 2, "x"))  # no corpo
     assert "não existe" in str(rule_for(info, 5, "x"))
     assert "preferiu não clicar" in str(rule_for(info, None, "x"))
     # Com classe e título, a regra guarda os dois (a classe pode ser comum a vários avisos).
@@ -176,13 +176,26 @@ def test_rule_for_accepts_only_a_close_button_of_the_actions() -> None:
     assert "sem classe nem título" in str(rule_for(coliseum_like((), ""), 1, "x"))
 
 
+def test_rule_for_accepts_the_modal_own_close_but_not_one_in_the_body() -> None:
+    # 01/12: a ficha de sombra só tinha Treinar/Equipar/Adicionar ao time nas ações e o ✕ da
+    # caixa (lugar "fechar"); um ✕ no corpo pode ser "remover" e segue recusado.
+    info = ModalInfo(("slShModal", "slShSheetModal"), "", "Mastim de Magma Cavaleiro", (
+        ModalButton("✕", "fechar"), ModalButton("TREINAR", "acoes"), ModalButton("✕", "corpo"),
+    ))  # fmt: skip
+    rule = rule_for(info, 0, "Ficha de sombra")
+    assert rule == ModalRule("slShModal", "✕", "Ficha de sombra", "", "fechar")
+    assert "não é botão de fechar" in str(rule_for(info, 1, "x"))
+    assert "não é botão de ação nem o fechar" in str(rule_for(info, 2, "x"))
+
+
 def test_rules_keep_the_first_per_modal_and_the_builtin_coliseum() -> None:
     rules = ModalRules([ModalRule("a", "ok", "A")])
     assert not rules.add(ModalRule("a", "fechar", "A de novo"))
     assert not rules.add(ModalRule("lcBackModal", "fechar", "Coliseu"))  # a do código vale
     assert rules.add(ModalRule("", "ok", "B", "Título B"))
-    assert [r.cls for r in rules.rules()] == ["lcBackModal", "a", ""]
-    assert rules.as_arg()[-1] == ["", "ok", "B", "Título B"]
+    assert [r.cls for r in rules.rules()] == ["lcBackModal", "slShSheetModal", "a", ""]
+    assert rules.as_arg()[-1] == ["", "ok", "B", "Título B", "acoes"]
+    assert rules.as_arg()[1] == ["slShSheetModal", "✕", "Ficha de sombra", "", "fechar"]
 
 
 # --- gatilhos ----------------------------------------------------------------------------------
@@ -681,8 +694,8 @@ async def test_window_choice_becomes_a_rule_once(make: Any) -> None:
     assert state["janela"]["botoes"][1] == {"indice": 1, "rotulo": "CONTINUAR", "lugar": "acoes",
                                             "principal": True}  # fmt: skip
     assert w.ledger.llm_calls(1)[0]["category"] == "janela"
-    assert ["novoModal", "continuar", "Novidade", ""] in w.rules.as_arg()
-    assert w.ledger.modal_rules() == [("novoModal", "continuar", "Novidade", "")]
+    assert ["novoModal", "continuar", "Novidade", "", "acoes"] in w.rules.as_arg()
+    assert w.ledger.modal_rules() == [("novoModal", "continuar", "Novidade", "", "acoes")]
     assert any("ganhou regra: fecha pelo 'continuar'" in m for m in events(w))
     w.clock.now += 120  # o mercado ainda não olhou: a mesma janela não vai de novo
     await w.runner.tick()
@@ -692,6 +705,25 @@ async def test_window_choice_becomes_a_rule_once(make: Any) -> None:
                         w.advisor, 2.30, 70.0, clock=w.clock)  # fmt: skip
     await again.load()
     assert again.status()["rules"] == [{"name": "Novidade", "label": "continuar"}]
+
+
+async def test_window_rule_by_the_modal_own_close_survives_a_restart(make: Any) -> None:
+    janela = {"botao": 0, "nome": "Ficha", "motivo": "ficha aberta pela dica do tutorial"}
+    w = make([make_advice(janela=janela)])
+    w.market.unknown_modals = (ModalInfo(("slShModal",), "", "Ficha", (
+        ModalButton("✕", "fechar"), ModalButton("TREINAR", "acoes"),
+    )),)  # fmt: skip
+    w.market.unknown_since = w.clock.now
+    await w.runner.tick()
+    state = json.loads(w.advisor.prompts[0].split("\n")[1])
+    assert state["janela"]["botoes"][0]["lugar"] == "fechar"
+    assert w.ledger.modal_rules() == [("slShModal", "✕", "Ficha", "", "fechar")]
+    # Reinício: a regra volta do livro com o lugar.
+    rules = ModalRules()
+    again = BrainRunner(w.ledger, w.feed, w.market, w.flags, w.store, rules, KnobBoard(),
+                        w.advisor, 2.30, 70.0, clock=w.clock)  # fmt: skip
+    await again.load()
+    assert ["slShModal", "✕", "Ficha", "", "fechar"] in rules.as_arg()
 
 
 async def test_window_choice_outside_the_filter_is_refused(make: Any) -> None:

@@ -106,20 +106,28 @@ def test_sell_item_finds_the_tile_with_the_quantity_in_front(tmp_path: Path) -> 
 _MODAL_DOM = """
 const log = [];
 const modals = [];
-function modal(id, cls, text, actions, body, title) {
+function modal(id, cls, text, actions, body, title, own) {
   const m = {id, open: true, innerText: text};
   const classes = cls.split(' ');
   m.classList = Object.assign([...classes], {contains: (c) => classes.includes(c)});
   m.getBoundingClientRect = () => ({width: m.open ? 400 : 0});
   const actionsEl = {classList: {contains: (c) => c === 'slModalActions'}, parentElement: m};
-  const bodyEl = {classList: {contains: () => false}, parentElement: m};
-  const btn = (parent) => ([label, closes, primary]) => ({innerText: label, disabled: false,
-    parentElement: parent, getAttribute: () => null,
-    classList: {contains: (c) => c === 'slBtn-primary' && !!primary},
+  const bodyEl = {classList: {contains: (c) => c === 'slModalBody'}, parentElement: m};
+  const headEl = {classList: {contains: (c) => c === 'slGdModalHead'}, parentElement: m};
+  // [rótulo, fecha, principal, classe extra, onde]: `onde` vai no log (✕ iguais em lugares
+  // diferentes).
+  const btn = (parent) => ([label, closes, primary, extra, where]) => ({innerText: label,
+    disabled: false, parentElement: parent, getAttribute: () => null,
+    classList: {contains: (c) => (c === 'slBtn-primary' && !!primary) || c === extra},
     getBoundingClientRect: () => ({width: m.open ? 80 : 0}),
-    click: () => { log.push(id + ':' + label); if (closes) m.open = false; }});
+    click: () => {
+      log.push(id + ':' + label + (where ? '@' + where : ''));
+      if (closes) m.open = false;
+    }});
   m.actions = actions.map(btn(actionsEl));
   m.body = body.map(btn(bodyEl));
+  // O ✕ do próprio modal: filho da caixa (ficha de sombra) ou do cabeçalho (avisos de guilda).
+  m.own = (own || []).map((spec) => btn(spec[4] === 'cabecalho' ? headEl : m)(spec));
   const titleEl = title ? {textContent: title} : null;
   m.querySelector = (sel) => {
     if (sel === ':scope > .slModalTitle') return titleEl;
@@ -127,7 +135,7 @@ function modal(id, cls, text, actions, body, title) {
   };
   m.querySelectorAll = (sel) => {
     if (sel === ':scope > .slModalActions > button') return m.actions;
-    if (sel === 'button') return [...m.body, ...m.actions];
+    if (sel === 'button') return [...m.own, ...m.body, ...m.actions];
     throw new Error('seletor inesperado no modal: ' + sel);
   };
   modals.push(m);
@@ -204,6 +212,48 @@ def test_prepare_closes_the_coliseum_summary_and_still_stops_on_unknown_modals(
         "buttons": [{"label": "COMPRAR", "place": "corpo", "primary": False},
                     {"label": "CONTINUAR", "place": "acoes", "primary": False}],
     }]  # fmt: skip
+
+
+# A ficha de sombra de 01/12 15:22 (detail-*.js): ações que mexem na conta, o ✕ da caixa e, para a
+# prova, um ✕ dentro do corpo (no jogo, um ✕ no conteúdo pode ser "remover").
+_SHADOW_SHEET = """
+modal('s', 'slModal slShModal slShSheetModal', 'Mastim de Magma Cavaleiro Potencial 79%',
+      [['TREINAR', false], ['EQUIPAR', false], ['ADICIONAR AO TIME', false]],
+      [['✕', false, false, 'slFechar', 'corpo']], '',
+      [['✕', true, false, 'slFechar', 'caixa']]);
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_shadow_sheet_closes_by_its_own_close_only(tmp_path: Path) -> None:
+    arg = _prepare_arg(modals.builtin_arg())
+    out = _run_modal_dom(tmp_path, _SHADOW_SHEET, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == ["s:✕@caixa"]
+    assert out["r"] == {"ok": True, "closed": 0, "detail": ["fechou Ficha de sombra"]}
+    known = json.dumps(modals.builtin_arg())
+    out = _run_modal_dom(tmp_path, _SHADOW_SHEET, f"({ui.CLOSE_MODALS_JS})({{known: {known}}})")
+    assert out["log"] == ["s:✕@caixa"]  # as masmorras fecham do mesmo jeito
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_unknown_modal_tells_the_brain_where_its_own_close_is(tmp_path: Path) -> None:
+    # ✕ no cabeçalho (como nos avisos de guilda) é "fechar"; ✕ no corpo é "corpo"; sem regra, nada
+    # é clicado.
+    setup = """
+modal('h', 'slModal slGdModal', 'AVISO DA GUILDA Texto', [], [['✕', false, false, 'slFechar']],
+      'Aviso da guilda', [['✕', true, false, 'slFechar', 'cabecalho']]);
+"""
+    arg = _prepare_arg(modals.builtin_arg())
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == []
+    assert out["r"]["unknown"][0]["buttons"] == [
+        {"label": "✕", "place": "fechar", "primary": False},
+        {"label": "✕", "place": "corpo", "primary": False},
+    ]
+    learned = modals.ModalRules([modals.ModalRule("slGdModal", "✕", "Aviso", "Aviso da guilda",
+                                                  modals.PLACE_CLOSE)])  # fmt: skip
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({_prepare_arg(learned.as_arg())})")
+    assert out["log"] == ["h:✕@cabecalho"] and out["r"]["ok"] is True
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")

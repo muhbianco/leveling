@@ -178,7 +178,8 @@ CREATE TABLE IF NOT EXISTS modal_rules (
     name TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     at REAL NOT NULL,
-    call_id INTEGER
+    call_id INTEGER,
+    place TEXT NOT NULL DEFAULT 'acoes'
 );
 CREATE TABLE IF NOT EXISTS brain_questions (
     id INTEGER PRIMARY KEY,
@@ -376,6 +377,11 @@ class Ledger:
             for name in ("keys", "listed_stones"):
                 if name not in columns:
                     c.execute(f"ALTER TABLE wallet ADD COLUMN {name} INTEGER")
+            # Regra de janela pelo ✕ do próprio modal (01/12): onde o botão fica. Só expande; o
+            # keeper anterior lê as 4 colunas dele (e uma regra "fechar" vira "acoes" e não casa).
+            columns = {r["name"] for r in c.execute("PRAGMA table_info(modal_rules)").fetchall()}
+            if "place" not in columns:
+                c.execute("ALTER TABLE modal_rules ADD COLUMN place TEXT NOT NULL DEFAULT 'acoes'")
             _fills_in_parts(c)
             c.execute("CREATE INDEX IF NOT EXISTS fills_listing ON fills (listing_id)")
             c.execute(
@@ -974,18 +980,30 @@ class Ledger:
             cur = c.execute("UPDATE brain_knobs SET until = ? WHERE until > ?", (at, at))
             return cur.rowcount
 
-    def modal_rules(self) -> list[tuple[str, str, str, str]]:
-        rows = self._query("SELECT cls, label, name, title FROM modal_rules ORDER BY id LIMIT 200")
-        return [(str(r["cls"]), str(r["label"]), str(r["name"]), str(r["title"])) for r in rows]
+    def modal_rules(self) -> list[tuple[str, str, str, str, str]]:
+        rows = self._query(
+            "SELECT cls, label, name, title, place FROM modal_rules ORDER BY id LIMIT 200"
+        )
+        return [
+            (str(r["cls"]), str(r["label"]), str(r["name"]), str(r["title"]), str(r["place"]))
+            for r in rows
+        ]
 
     def add_modal_rule(
-        self, cls: str, label: str, name: str, title: str, at: float, call_id: int | None
+        self,
+        cls: str,
+        label: str,
+        name: str,
+        title: str,
+        at: float,
+        call_id: int | None,
+        place: str = "acoes",
     ) -> None:
         with self._tx() as c:
             c.execute(
-                "INSERT INTO modal_rules (cls, label, name, title, at, call_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (cls, label, name, title, at, call_id),
+                "INSERT INTO modal_rules (cls, label, name, title, at, call_id, place) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cls, label, name, title, at, call_id, place),
             )
 
     def add_question(self, at: float, question: str) -> int:

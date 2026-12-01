@@ -39,12 +39,20 @@ SYSTEM_WINDOWS = ("slPanel-news",)
 # Janelas do próprio mercado: não contam como "janela do usuário".
 MARKET_WINDOWS = ("slPanel-market", "slPanel-mail")
 # Modais que o robô sabe fechar: as regras (app/market/modals.py) chegam como `known`, uma lista de
-# [classe, rótulo, nome, título]. Casa pela classe própria do `.slModal` ou, sem ela, pelo título.
-# Trecho comum ao PREPARE_JS e ao CLOSE_MODALS_JS: precisa de `vis`, `sl` e `known` no escopo e
-# deixa em `closedModals` um "fechou <nome>" por modal fechado (empilhados fecham um por rodada).
+# [classe, rótulo, nome, título, lugar]. Casa pela classe própria do `.slModal` ou, sem ela, pelo
+# título. Lugar "acoes": botão de `.slModalActions`; "fechar" (01/12): o ✕ do próprio modal, o
+# `button.slFechar` (classe de fechar do jogo: ✕ das janelas, dos avisos de guilda e da ficha de
+# sombra, que só chama o `close()` do modal) filho direto da caixa ou do cabeçalho dela, nunca
+# dentro do corpo nem das ações. Trecho comum ao PREPARE_JS e ao CLOSE_MODALS_JS: precisa de `vis`,
+# `sl` e `known` no escopo e deixa em `closedModals` um "fechou <nome>" por modal fechado
+# (empilhados fecham um por rodada).
 _CLOSE_KNOWN_MODALS = """
   const modalTitle = (m) => ((m.querySelector(':scope > .slModalTitle') || {}).textContent || '')
     .replace(/\\s+/g, ' ').trim();
+  const inner = ['slModalBody', 'slModalActions', 'slModalScroll'];
+  const ownClose = (m, b) => b.classList.contains('slFechar') && (b.parentElement === m
+    || (!!b.parentElement && b.parentElement.parentElement === m
+      && !inner.some((c) => b.parentElement.classList.contains(c))));
   // Regra pela classe vale só para o mesmo título quando ela guardou um (01/12: classe de modal
   // pode ser comum a vários avisos, e um "ok" aprendido num não pode confirmar outro).
   const ruleOf = (m) => known.find((k) => (k[0]
@@ -56,9 +64,11 @@ _CLOSE_KNOWN_MODALS = """
     for (const m of [...document.querySelectorAll('.slModal')].filter(vis)) {
       const rule = ruleOf(m);
       if (!rule) continue;
-      const btn = [...m.querySelectorAll(':scope > .slModalActions > button')]
-        .find((b) => vis(b) && !b.disabled
-          && (b.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase() === rule[1]);
+      const candidates = rule[4] === 'fechar'
+        ? [...m.querySelectorAll('button')].filter((b) => ownClose(m, b))
+        : [...m.querySelectorAll(':scope > .slModalActions > button')];
+      const btn = candidates.find((b) => vis(b) && !b.disabled
+        && (b.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase() === rule[1]);
       if (btn) { hit = {btn, name: rule[2]}; break; }
     }
     if (!hit) break;
@@ -147,7 +157,8 @@ PREPARE_JS = (
     .filter((m) => vis(m) && !benignRe.test(m.innerText));
   const modals = open.map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
   // O que o cérebro (F5) precisa para decidir: classes, título, texto e os botões, cada um dizendo
-  // se é das ações do modal (o único lugar onde uma regra pode clicar) ou do corpo.
+  // se é das ações do modal, o ✕ do próprio modal ("fechar") ou do corpo. Regra só clica nos dois
+  // primeiros.
   const describe = (m) => ({
     classes: [...m.classList].filter((c) => c !== 'slModal'),
     title: modalTitle(m).slice(0, 80),
@@ -155,7 +166,7 @@ PREPARE_JS = (
     buttons: [...m.querySelectorAll('button')].filter(vis).slice(0, 10).map((b) => ({
       label: ((b.innerText || '').trim() || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').slice(0, 40),
       place: b.parentElement && b.parentElement.classList.contains('slModalActions')
-        && b.parentElement.parentElement === m ? 'acoes' : 'corpo',
+        && b.parentElement.parentElement === m ? 'acoes' : ownClose(m, b) ? 'fechar' : 'corpo',
       primary: b.classList.contains('slBtn-primary'),
     })),
   });

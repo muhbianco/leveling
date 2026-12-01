@@ -315,3 +315,30 @@ def test_a_wallet_from_15h37_gets_the_new_columns(tmp_path: Path) -> None:
         book.close()
     # Abrir de novo não tenta criar as colunas outra vez.
     Ledger.open(path).close()
+
+
+def test_window_rules_from_before_the_close_place_still_load(tmp_path: Path) -> None:
+    # 01/12: regra pelo ✕ do próprio modal ganhou a coluna `place`; as regras antigas eram todas
+    # da barra de ações. Só expande: a versão do esquema não sobe e o keeper anterior ainda abre.
+    import sqlite3
+
+    path = tmp_path / "slot" / "market.db"
+    Ledger.open(path).close()
+    c = sqlite3.connect(path, isolation_level=None)
+    c.execute("DROP TABLE modal_rules")
+    c.execute(
+        "CREATE TABLE modal_rules (id INTEGER PRIMARY KEY, cls TEXT NOT NULL, "
+        "label TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', "
+        "at REAL NOT NULL, call_id INTEGER)"
+    )
+    c.execute("INSERT INTO modal_rules (cls, label, name, at) VALUES ('aviso', 'ok', 'Aviso', 1)")
+    c.close()
+    book = Ledger.open(path)
+    try:
+        assert book.meta("schema_version") == "2"
+        assert book.modal_rules() == [("aviso", "ok", "Aviso", "", "acoes")]
+        book.add_modal_rule("slShModal", "✕", "Ficha", "", 2.0, None, "fechar")
+        assert book.modal_rules()[-1] == ("slShModal", "✕", "Ficha", "", "fechar")
+    finally:
+        book.close()
+    Ledger.open(path).close()

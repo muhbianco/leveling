@@ -80,8 +80,10 @@ Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, []
 
 Janela desconhecida (campo "janela" do estado): um modal do jogo parou o robô. Escolha em
 janela.botao o índice do botão que só fecha a janela, ou null para não clicar. O código só aceita
-botão com lugar "acoes" e rótulo de fechar ({", ".join(sorted(CLOSE_LABELS))});
-qualquer outro é recusado e o robô continua parado até o dono ver. Nunca escolha comprar, abrir,
+botão com lugar "acoes" (barra de ações do modal) ou "fechar" (o ✕ do próprio modal, no canto ou
+no cabeçalho) e rótulo de fechar ({", ".join(sorted(CLOSE_LABELS))}); botão do lugar "corpo" (um ✕
+dentro do conteúdo pode remover algo) e qualquer outro são recusados, e o robô continua parado até o
+dono ver. Nunca escolha comprar, abrir,
 aceitar, ligar, entrar, loja, resgatar ou algo que gaste ou mude a conta. janela.nome: nome curto
 da janela para o painel; janela.motivo: o que ela é. Sem janela no estado, janela = null.
 
