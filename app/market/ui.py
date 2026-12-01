@@ -651,15 +651,71 @@ BUY_LISTING_JS = """async ({name, seller, quote, quantity, total, until}) => {
   if (!buy || buy.disabled) { await close(); return {ok: false, why: 'sem_comprar'}; }
   if (Date.now() > until) { await close(); return {ok: false, why: 'prazo'}; }
   buy.click();
-  await sl(1200);
-  // Confirmação, se o jogo pedir uma (não vista em 30/11): só a que cita o item.
-  const md2 = [...document.querySelectorAll('.slModal')].filter(vis).filter((m) => m !== md && !before.has(m)).pop();
-  if (md2 && txt(md2).toLowerCase().includes(name.toLowerCase())) {
-    const ok2 = [...md2.querySelectorAll('button')].find((x) => /^(CONFIRMAR|COMPRAR)/i.test(txt(x)));
-    if (ok2) { ok2.click(); await sl(1200); }
+  // Passo de confirmação (visto em 01/12 10:40: o jogo troca o conteúdo do MESMO modal para a
+  // confirmação, com "Voltar"; o script antigo procurava outro modal, não achou, e a janela ficou
+  // aberta parando o mercado). Confirma só se o passo cita o item e a conta (total, ou quantidade
+  // e preço). Qualquer outra coisa: Voltar e Fechar, nunca deixa a janela aberta.
+  const labels = (root) => [...root.querySelectorAll('button')].filter(vis).map(txt);
+  const byLabel = (root, re) => [...root.querySelectorAll('button')].filter(vis)
+    .find((x) => re.test(txt(x)) && !x.disabled);
+  const shut = async () => {
+    const back = vis(md) && byLabel(md, /^voltar$/i);
+    if (back) { back.click(); await sl(500); }
+    for (let k = 0; k < 2 && vis(md) && md.isConnected; k += 1) {
+      const f = byLabel(md, /^(fechar|✕|\u00d7)$/i) || md.querySelector('.slModalClose');
+      if (!f) break;
+      f.click();
+      await sl(500);
+    }
+    if (vis(md) && md.isConnected) {
+      window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+      await sl(500);
+    }
+    return !(vis(md) && md.isConnected);
+  };
+  let step = null;
+  for (let k = 0; k < 20 && Date.now() < until; k += 1) {
+    await sl(300);
+    if (!vis(md) || !md.isConnected) return {ok: true, detail: ['sem_confirmacao']};
+    const extra = [...document.querySelectorAll('.slModal')].filter(vis)
+      .filter((m) => m !== md && !before.has(m)).pop();
+    const root = extra || md;
+    const back = byLabel(root, /^voltar$/i);
+    const again = buy.isConnected && vis(buy) && root === md;
+    if (back || extra || !again) { step = root; break; }
   }
-  if (vis(md)) await close();
-  return {ok: true};
+  if (!step) { await shut(); return {ok: false, why: 'sem_resposta'}; }
+  const said = txt(step);
+  // O total por extenso ("3.200.000") ou abreviado ("3,2M"); o cabeçalho do anúncio continua no
+  // modal e traz a quantidade do anúncio, então quantidade e preço sozinhos não bastam.
+  const sum = Number(quote.replace(/\\./g, '')) * quantity;
+  const short = [];
+  for (const [div, suf] of [[1e6, 'M'], [1e3, 'K']]) {
+    if (sum < div) continue;
+    for (const d of [0, 1, 2]) {
+      const v = (sum / div).toFixed(d);
+      if (Number(v) * div === sum) short.push(v.replace('.', ',') + suf, v + suf);
+    }
+    break;
+  }
+  const flat = said.toUpperCase().replace(/\\s+/g, '');
+  const cites = said.toLowerCase().includes(name.toLowerCase())
+    && (said.includes(total) || short.some((x) => flat.includes(x)));
+  const confirm = byLabel(step, /^(confirmar|comprar)/i);
+  // O mesmo botão do COMPRAR só vale se o passo mudou (apareceu o Voltar).
+  const same = confirm === buy && !byLabel(step, /^voltar$/i);
+  if (!cites || !confirm || same) {
+    const seenLabels = labels(step).slice(0, 6).join(' | ');
+    const closed = await shut();
+    return {ok: false, why: cites ? 'sem_confirmar' : 'confirmacao_diferente',
+            detail: [seenLabels, said.slice(0, 160), closed ? 'fechou' : 'ficou_aberta']};
+  }
+  if (Date.now() > until) { await shut(); return {ok: false, why: 'prazo'}; }
+  confirm.click();
+  for (let k = 0; k < 15 && vis(step) && step.isConnected && txt(step) === said; k += 1) await sl(300);
+  // O resultado vem pelo protocolo (MarketBought); a janela não pode ficar aberta.
+  if (vis(md) && md.isConnected) await shut();
+  return {ok: true, detail: ['confirmou']};
 }"""
 
 # Pedidos de compra abertos de todo mundo, buscando pelo nome do item.

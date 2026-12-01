@@ -590,6 +590,16 @@ pivô dentro desses tetos, nunca além.
     sem margem extra além do lucro);
   - o estoque daquela chave estiver abaixo de 100.
 - É a única compra de ordem alheia que o código tem. Cada compra vira evento.
+- **Confirmação (01/12 10:40, ao vivo).** Depois do COMPRAR, o jogo troca o conteúdo do mesmo
+  modal por uma confirmação, com "Voltar". O script antigo procurava a confirmação em outro modal,
+  não achou, e a janela ficou aberta parando o mercado (o cérebro viu a janela e, certo, não
+  confirmou nem achou botão de fechar). Agora:
+  - confirma só se o passo cita o item e o total (por extenso, "3.200.000", ou abreviado,
+    "3,2M"); o cabeçalho do anúncio continua no modal com a quantidade do anúncio, então
+    quantidade e preço sozinhos não bastam;
+  - rótulo de confirmação desconhecido ou conta diferente: "Voltar" e "Fechar", e o evento traz
+    os botões e o texto do passo;
+  - nunca deixa a janela aberta (Voltar, Fechar, e o Esc por último).
 
 ## 5. Regras → implementação
 
