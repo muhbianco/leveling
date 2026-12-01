@@ -11,8 +11,11 @@ gaveta `button.slHudDrawerItem`, janela `.slWin.slPanel-market`, abas `.slTab`, 
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+from app.market.modals import ModalInfo, builtin_arg
 
 STEP_TIMEOUT_S = 30.0
 # Prazo de cada passo na página. Com o container no teto de CPU (WebGL em software), um passo leva
@@ -35,28 +38,24 @@ POPUP_TITLES = r"ESTAVA FORA|EVENTO DE GUILDA|" + BENIGN_MODALS
 SYSTEM_WINDOWS = ("slPanel-news",)
 # Janelas do próprio mercado: não contam como "janela do usuário".
 MARKET_WINDOWS = ("slPanel-market", "slPanel-mail")
-# Modais só informativos que o robô fecha pelo botão da própria janela: (classe do `.slModal`,
-# rótulo exato do botão em `.slModalActions`, nome no evento). Classe e rótulo vêm do bundle
-# público; qualquer outro modal continua parando as rotinas (G10).
-# - "De volta do Coliseu" (`showBackHunt`, backHunt-*.js, lido em 01/12): abre a cada volta da
-#   liga automática do Coliseu. O "Continuar" (`slBtn-primary`) só chama o `close()` do modal; o
-#   "Ver loja" abre a loja e o botão de ligar a liga fica no corpo, fora das ações: nenhum dos dois
-#   é tocado. Em 30/11 21:34 BRT ele abriu (duas vezes, empilhado) e o mercado parou até de manhã.
-KNOWN_MODALS: tuple[tuple[str, str, str], ...] = (
-    ("lcBackModal", "continuar", "De volta do Coliseu"),
-)
-
+# Modais que o robô sabe fechar: as regras (app/market/modals.py) chegam como `known`, uma lista de
+# [classe, rótulo, nome, título]. Casa pela classe própria do `.slModal` ou, sem ela, pelo título.
 # Trecho comum ao PREPARE_JS e ao CLOSE_MODALS_JS: precisa de `vis`, `sl` e `known` no escopo e
 # deixa em `closedModals` um "fechou <nome>" por modal fechado (empilhados fecham um por rodada).
 _CLOSE_KNOWN_MODALS = """
+  const modalTitle = (m) => ((m.querySelector(':scope > .slModalTitle') || {}).textContent || '')
+    .replace(/\\s+/g, ' ').trim();
+  const ruleOf = (m) => known.find((k) => (k[0] ? m.classList.contains(k[0])
+    : !!k[3] && modalTitle(m) === k[3]));
   const closedModals = [];
   for (let round = 0; round < 5; round += 1) {
     let hit = null;
     for (const m of [...document.querySelectorAll('.slModal')].filter(vis)) {
-      const rule = known.find((k) => m.classList.contains(k[0]));
+      const rule = ruleOf(m);
       if (!rule) continue;
       const btn = [...m.querySelectorAll(':scope > .slModalActions > button')]
-        .find((b) => vis(b) && !b.disabled && (b.innerText || '').trim().toLowerCase() === rule[1]);
+        .find((b) => vis(b) && !b.disabled
+          && (b.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase() === rule[1]);
       if (btn) { hit = {btn, name: rule[2]}; break; }
     }
     if (!hit) break;
@@ -65,11 +64,6 @@ _CLOSE_KNOWN_MODALS = """
     await sl(400);
   }
 """
-
-
-def known_modals_arg() -> list[list[str]]:
-    return [list(rule) for rule in KNOWN_MODALS]
-
 
 CLOSE_MODALS_JS = (
     """async ({known}) => {
@@ -146,10 +140,26 @@ PREPARE_JS = (
     }
   }
   const benignRe = new RegExp(benign);
-  const modals = [...document.querySelectorAll('.slModal')]
-    .filter((m) => vis(m) && !benignRe.test(m.innerText))
-    .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
-  if (modals.length) return {ok: false, why: 'modal', detail: modals};
+  const open = [...document.querySelectorAll('.slModal')]
+    .filter((m) => vis(m) && !benignRe.test(m.innerText));
+  const modals = open.map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
+  // O que o cérebro (F5) precisa para decidir: classes, título, texto e os botões, cada um dizendo
+  // se é das ações do modal (o único lugar onde uma regra pode clicar) ou do corpo.
+  const describe = (m) => ({
+    classes: [...m.classList].filter((c) => c !== 'slModal'),
+    title: modalTitle(m).slice(0, 80),
+    text: (m.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 600),
+    buttons: [...m.querySelectorAll('button')].filter(vis).slice(0, 10).map((b) => ({
+      label: ((b.innerText || '').trim() || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').slice(0, 40),
+      place: b.parentElement && b.parentElement.classList.contains('slModalActions')
+        && b.parentElement.parentElement === m ? 'acoes' : 'corpo',
+      primary: b.classList.contains('slBtn-primary'),
+    })),
+  });
+  if (modals.length) {
+    return {ok: false, why: 'modal', detail: modals,
+            unknown: open.filter((m) => !ruleOf(m)).slice(0, 3).map(describe)};
+  }
   let closed = 0;
   for (const w of [...document.querySelectorAll('.slWin')].filter(vis)) {
     if (system.some((c) => w.classList.contains(c))) {
@@ -866,6 +876,8 @@ class StepResult:
     ok: bool
     why: str = ""
     detail: str = ""
+    # Modais desconhecidos que pararam o passo (só o `prepare` descreve), para o cérebro.
+    modals: tuple[ModalInfo, ...] = ()
 
 
 def _result(raw: Any) -> StepResult:
@@ -873,12 +885,20 @@ def _result(raw: Any) -> StepResult:
         return StepResult(False, "resposta_invalida")
     detail = raw.get("detail")
     text = "; ".join(str(d) for d in detail) if isinstance(detail, list) else str(detail or "")
-    return StepResult(bool(raw.get("ok")), str(raw.get("why") or ""), text[:600])
+    unknown = raw.get("unknown")
+    modals = tuple(
+        info
+        for info in (ModalInfo.from_raw(m) for m in (unknown if isinstance(unknown, list) else ()))
+        if info is not None
+    )
+    return StepResult(bool(raw.get("ok")), str(raw.get("why") or ""), text[:600], modals)
 
 
 class MarketUI:
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, rules: Callable[[], list[list[str]]] = builtin_arg) -> None:
         self._page = page
+        # Regras de modal em uso (as do código + as do cérebro), lidas a cada `prepare`.
+        self._rules = rules
 
     async def _run(self, script: str, arg: dict[str, Any], budget_s: float) -> StepResult:
         """Um passo com prazo: o JS recebe `until` e o Python espera o prazo mais a folga."""
@@ -888,9 +908,9 @@ class MarketUI:
 
     async def prepare(self) -> StepResult:
         """AFK, modal desconhecido ou janela aberta: não mexe. Fecha o Jornal do login, os popups
-        de POPUP_TITLES e os modais informativos de KNOWN_MODALS."""
+        de POPUP_TITLES e os modais com regra (app/market/modals.py)."""
         arg = {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS),
-               "popups": POPUP_TITLES, "known": known_modals_arg()}  # fmt: skip
+               "popups": POPUP_TITLES, "known": self._rules()}  # fmt: skip
         return await self._run(PREPARE_JS, arg, READ_BUDGET_S)
 
     async def open_market(self) -> StepResult:

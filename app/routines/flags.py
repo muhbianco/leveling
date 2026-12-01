@@ -1,5 +1,5 @@
-"""Chaves liga/desliga das rotinas do slot (mercado, masmorras e lucro em ouro), gravadas em
-/data/slots/<n>/routines.json (600). Começam desligadas: ligar é sempre do dono, pelo painel."""
+"""Chaves liga/desliga das rotinas do slot (mercado, masmorras, lucro em ouro e o cérebro), gravadas
+em /data/slots/<n>/routines.json (600). Começam desligadas: ligar é sempre do dono, pelo painel."""
 
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ class Flags:
     # Lucro em ouro (30/11, dono: "o script do keeper lucra em diamante, vamos lucrar em ouro agora
     # pra equilibrar"): a sobra de cada volta fica em ouro, sem compra nova de cristal.
     gold_profit: bool = False
+    # Cérebro (F5, 01/12): o Claude pela API, só por gatilho. `brain_auto` desligado = modo
+    # conselho (o ajuste espera o ok do dono no painel); a regra de janela vale sempre.
+    brain: bool = False
+    brain_auto: bool = False
     changed_at: str = ""
 
 
@@ -43,6 +47,8 @@ class FlagStore:
                 market=raw.get("market") is True,
                 dungeons=raw.get("dungeons") is True,
                 gold_profit=raw.get("gold_profit") is True,
+                brain=raw.get("brain") is True,
+                brain_auto=raw.get("brain_auto") is True,
                 changed_at=str(raw.get("changed_at", "")),
             )
 
@@ -51,6 +57,8 @@ class FlagStore:
         market: bool | None = None,
         dungeons: bool | None = None,
         gold_profit: bool | None = None,
+        brain: bool | None = None,
+        brain_auto: bool | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -59,6 +67,8 @@ class FlagStore:
                 market=current.market if market is None else market,
                 dungeons=current.dungeons if dungeons is None else dungeons,
                 gold_profit=current.gold_profit if gold_profit is None else gold_profit,
+                brain=current.brain if brain is None else brain,
+                brain_auto=current.brain_auto if brain_auto is None else brain_auto,
             )
             if updated != current:
                 updated = replace(updated, changed_at=utcnow_iso())

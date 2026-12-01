@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_ISSUER = "https://accounts.google.com"
@@ -104,6 +104,15 @@ class Settings(BaseSettings):
     # Cadência (regra 15): 2 min; com o mercado parado cresce até o teto; movimento volta a 2 min.
     market_min_interval_s: float = Field(default=120.0, ge=60, le=3600)
     market_max_interval_s: float = Field(default=900.0, ge=60, le=3600)
+
+    # Cérebro do mercado (F5, plano seção 7): o Claude pela API, só por gatilho. Sem a chave o
+    # cérebro fica parado e diz por quê no painel. A chave vem do Env da stack (nunca do git).
+    anthropic_api_key: SecretStr | None = None
+    brain_model: Literal["claude-opus-5-5", "claude-sonnet-5-5"] = "claude-opus-5-5"
+    brain_effort: Literal["low", "medium", "high", "xhigh", "max"] = "xhigh"
+    # Teto duro pelo custo medido (dono, 29/11): US$ 2,30 por dia e US$ 70 por mês (fuso do Brasil).
+    brain_daily_usd: float = Field(default=2.30, gt=0, le=20)
+    brain_monthly_usd: float = Field(default=70.0, gt=0, le=300)
 
     @cached_property
     def market_email_set(self) -> frozenset[str]:

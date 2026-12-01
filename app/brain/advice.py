@@ -1,0 +1,261 @@
+"""O que o Claude responde (esquema da saída estruturada) e como vira ajuste do motor.
+
+O esquema não leva mínimo nem máximo (a API não aceita restrição numérica: o SDK tiraria e a
+validação local recusaria a resposta inteira). Tudo é cortado aqui nas faixas do plano (seção 7,
+"O que o Claude decide"), e a trava (`guard.py`) confere de novo cada ordem.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from app.market import engine, materials
+from app.market.ledger import KnobRow, Lot, LotState
+from app.market.model import Side
+
+HOUR_S = 3600.0
+# Faixas (plano, seção 7). Botão -> (mínimo, máximo).
+RANGES: Mapping[str, tuple[float, float]] = {
+    "metade_na_alta": (0.30, 0.80),
+    "degrau_escada": (0.01, 0.05),
+    "linha_isca": (0.005, 0.03),
+    "volta_topo": (0.005, 0.03),
+}
+KNOB_HOURS = (1, 24)
+PAUSE_HOURS = (1, 12)
+CEILING_HOURS = (1, 12)
+PIVOT_HOURS = 12
+KEY_CEILING_RANGE = (0.50, materials.KEY_CEILING_SHARE)
+KEY_FISH_RANGE = (0.40, 0.90)
+# Teto de compra nova dentro da faixa da trava em volta do meio do book.
+CEILING_BAND = engine.LADDER_BAND
+NOTE_MAX = 1500
+
+
+class Ajuste(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    botao: Literal["metade_na_alta", "degrau_escada", "linha_isca", "volta_topo"]
+    valor: float
+    horas: int
+
+
+class Pausa(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lado: Literal["compra", "venda"]
+    horas: int
+
+
+class TetoCompra(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preco: int
+    horas: int
+
+
+class Pivo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lote: int
+    aceita: bool
+    perda_max: float
+
+
+class Chaves(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    teto_fracao: float
+    pesca_fracao: float
+    horas: int
+
+
+class Janela(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    botao: int | None
+    nome: str
+    motivo: str
+
+
+class Advice(BaseModel):
+    """A resposta inteira. Campo sem mudança vem vazio ([] ou null)."""
+
+    model_config = ConfigDict(extra="forbid")
+    nota: str
+    ajustes: list[Ajuste]
+    pausa: Pausa | None
+    teto_compra: TetoCompra | None
+    pivos: list[Pivo]
+    chaves: Chaves | None
+    janela: Janela | None
+
+
+@dataclass(frozen=True, slots=True)
+class BrainKnobs:
+    """Os ajustes em vigor, prontos para o motor e para os materiais."""
+
+    exchange: engine.Knobs = field(default_factory=engine.Knobs)
+    fresh_ceiling: int | None = None
+    key_ceiling_share: float = materials.KEY_CEILING_SHARE
+    key_fish_share: float = materials.KEY_FISH_SHARE
+
+    @property
+    def any(self) -> bool:
+        return self != BrainKnobs()
+
+
+def _clamp(value: float, bounds: tuple[float, float]) -> float:
+    return min(max(value, bounds[0]), bounds[1])
+
+
+def _hours(value: int, bounds: tuple[int, int]) -> int:
+    return int(_clamp(value, (bounds[0], bounds[1])))
+
+
+def to_rows(
+    advice: Advice,
+    now: float,
+    mid: float | None,
+    lots: Mapping[int, Lot],
+    call_id: int | None = None,
+) -> tuple[list[KnobRow], list[str]]:
+    """Os ajustes da resposta, já cortados nas faixas, e o que foi cortado ou descartado."""
+    rows: list[KnobRow] = []
+    cut: list[str] = []
+
+    def add(kind: str, target: str, value: float | None, hours: float) -> None:
+        rows.append(KnobRow(kind, target, value, now, now + hours * HOUR_S, call_id))
+
+    for a in advice.ajustes:
+        if not math.isfinite(a.valor):
+            cut.append(f"{a.botao}: valor inválido")
+            continue
+        value = _clamp(a.valor, RANGES[a.botao])
+        if value != a.valor:
+            cut.append(f"{a.botao} {a.valor} cortado para {value}")
+        add(a.botao, "", value, _hours(a.horas, KNOB_HOURS))
+    if advice.pausa is not None:
+        add("pausa", advice.pausa.lado, None, _hours(advice.pausa.horas, PAUSE_HOURS))
+    if advice.teto_compra is not None:
+        if mid is None:
+            cut.append("teto de compra sem meio do book: descartado")
+        else:
+            low = math.ceil(mid * (1 - CEILING_BAND))
+            high = math.floor(mid * (1 + CEILING_BAND))
+            price = int(_clamp(advice.teto_compra.preco, (low, high)))
+            if price != advice.teto_compra.preco:
+                cut.append(f"teto de compra {advice.teto_compra.preco} cortado para {price}")
+            add("teto_compra", "", price, _hours(advice.teto_compra.horas, CEILING_HOURS))
+    for p in advice.pivos:
+        lot = lots.get(p.lote)
+        if lot is None:
+            cut.append(f"pivô do lote {p.lote}: lote não existe")
+            continue
+        if lot.flag_since is None:
+            cut.append(f"pivô do lote {p.lote}: lote não está travado")
+            continue
+        if not p.aceita:
+            add("pivo", str(p.lote), None, PIVOT_HOURS)
+            continue
+        cap = engine.PIVOT_BUY_LOSS if lot.state is LotState.BUYING else engine.PIVOT_SELL_LOSS
+        loss = _clamp(p.perda_max if math.isfinite(p.perda_max) else 0.0, (0.0, cap))
+        if loss != p.perda_max:
+            cut.append(f"perda do pivô do lote {p.lote} cortada para {loss:.1%}")
+        add("pivo", str(p.lote), loss, PIVOT_HOURS)
+    if advice.chaves is not None and not (
+        math.isfinite(advice.chaves.teto_fracao) and math.isfinite(advice.chaves.pesca_fracao)
+    ):
+        cut.append("chaves: valor inválido")
+    elif advice.chaves is not None:
+        hours = _hours(advice.chaves.horas, KNOB_HOURS)
+        ceiling = _clamp(advice.chaves.teto_fracao, KEY_CEILING_RANGE)
+        fish = _clamp(advice.chaves.pesca_fracao, KEY_FISH_RANGE)
+        if ceiling != advice.chaves.teto_fracao or fish != advice.chaves.pesca_fracao:
+            cut.append(f"chaves cortadas para teto {ceiling:.3f} e pesca {fish:.2f}")
+        add("chave_teto", "", ceiling, hours)
+        add("chave_pesca", "", fish, hours)
+    return rows, cut
+
+
+def knobs_at(rows: Sequence[KnobRow], now: float) -> BrainKnobs:
+    """Os ajustes em vigor em `now`; o mais novo de cada botão (e lado/lote) vale."""
+    latest: dict[tuple[str, str], KnobRow] = {}
+    for row in sorted(rows, key=lambda r: r.at):
+        if row.at <= now < row.until:
+            latest[(row.kind, row.target)] = row
+    values: dict[str, float] = {}
+    paused: set[Side] = set()
+    pivots: dict[int, float | None] = {}
+    for (kind, target), row in latest.items():
+        if kind == "pausa":
+            paused.add(Side(target))
+        elif kind == "pivo":
+            pivots[int(target)] = row.value
+        elif row.value is not None:
+            values[kind] = row.value
+    exchange = engine.Knobs(
+        hold_share=values.get("metade_na_alta", engine.HOLD_SHARE),
+        ladder_step=values.get("degrau_escada", engine.LADDER_STEP),
+        bait_spread=values.get("linha_isca", engine.BAIT_SPREAD),
+        step_back=values.get("volta_topo", engine.STEP_BACK_SHARE),
+        paused=frozenset(paused),
+        pivots=pivots,
+    )
+    ceiling = values.get("teto_compra")
+    return BrainKnobs(
+        exchange=exchange,
+        fresh_ceiling=None if ceiling is None else int(ceiling),
+        key_ceiling_share=values.get("chave_teto", materials.KEY_CEILING_SHARE),
+        key_fish_share=values.get("chave_pesca", materials.KEY_FISH_SHARE),
+    )
+
+
+_KNOB_NAMES = {
+    "metade_na_alta": "metade segurada na alta",
+    "degrau_escada": "degrau da escada",
+    "linha_isca": "linha da isca",
+    "volta_topo": "volta para perto do topo",
+}
+
+
+def describe(advice: Advice) -> list[str]:
+    """O pedido em frases curtas, para o painel e os eventos."""
+    out: list[str] = []
+    for a in advice.ajustes:
+        out.append(f"{_KNOB_NAMES[a.botao]} {a.valor:.1%} por {a.horas} h")
+    if advice.pausa is not None:
+        out.append(f"pausar {advice.pausa.lado} por {advice.pausa.horas} h")
+    if advice.teto_compra is not None:
+        price = f"{advice.teto_compra.preco:,}".replace(",", ".")
+        out.append(f"teto de compra nova {price} por {advice.teto_compra.horas} h")
+    for p in advice.pivos:
+        out.append(
+            f"pivô do lote {p.lote}: " + (f"aceita até {p.perda_max:.1%}" if p.aceita else "não")
+        )
+    if advice.chaves is not None:
+        c = advice.chaves
+        out.append(
+            f"chaves: teto {c.teto_fracao:.3f} da Pedra, pesca {c.pesca_fracao:.0%} por {c.horas} h"
+        )
+    return out
+
+
+def describe_rows(rows: Sequence[KnobRow]) -> list[str]:
+    out: list[str] = []
+    for r in rows:
+        if r.kind == "pausa":
+            out.append(f"{r.target} pausada")
+        elif r.kind == "pivo":
+            out.append(
+                f"pivô do lote {r.target}: "
+                + ("negado" if r.value is None else f"até {r.value:.1%}")
+            )
+        elif r.kind == "teto_compra" and r.value is not None:
+            out.append(f"teto de compra nova {int(r.value):,}".replace(",", "."))
+        elif r.kind == "chave_teto" and r.value is not None:
+            out.append(f"teto da chave {r.value:.3f} da Pedra")
+        elif r.kind == "chave_pesca" and r.value is not None:
+            out.append(f"pesca da chave {r.value:.0%} do teto")
+        elif r.value is not None:
+            out.append(f"{_KNOB_NAMES.get(r.kind, r.kind)} {r.value:.1%}")
+    return out

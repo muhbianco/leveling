@@ -865,3 +865,64 @@ def test_gold_profit_cancels_the_open_fresh_bid_and_leaves_the_rebuy() -> None:
                        (Kind.CANCEL, 82, engine.GOLD_PROFIT_REASON)]  # fmt: skip
     allowed, refused = guard.check(proposed, s)
     assert len(allowed) == 2 and not refused
+
+
+# --- cérebro (F5): botões com faixa e validade --------------------------------------------------
+
+
+def with_knobs(s: Snapshot, **kw: object) -> Snapshot:
+    return replace(s, knobs=engine.Knobs(**kw))  # type: ignore[arg-type]
+
+
+def test_default_knobs_change_nothing() -> None:
+    s = snap(simple_book(), [lot(1, 200, 600_000)], wallet=RICH, trend=FLAT)
+    assert engine.plan(s) == engine.plan(with_knobs(s))
+
+
+def test_brain_pauses_a_side_without_touching_the_other() -> None:
+    lots = [lot(1, 100, 600_000), lot(2, 10, 650_000, LotState.BUYING, sale=700_000)]
+    s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
+    bids = with_knobs(s, paused=frozenset({Side.BID}))
+    plan = engine.plan(bids)
+    assert plan.actions and all(a.side is Side.ASK for a in plan.actions)
+    assert any("compra pausada" in n for n in plan.notes)
+    asks = engine.plan(with_knobs(s, paused=frozenset({Side.ASK})))
+    assert asks.actions and all(a.side is Side.BID for a in asks.actions)
+
+
+def test_brain_moves_the_hold_share_and_the_ladder_step() -> None:
+    lots = [lot(1, 100, 600_000), lot(2, 60, 650_000, LotState.BUYING, sale=700_000)]
+    s = snap(simple_book(), lots, wallet=RICH, trend=RISING)
+    # Metade em 0,6: cabem 96 - 60 = 36 (antes, 20 até 80).
+    wider = engine.plan(with_knobs(s, hold_share=0.6))
+    assert sum(a.diamonds for a in wider.actions if a.side is Side.ASK) == 30
+    flat = snap(simple_book(), [lot(1, 200, 600_000)], wallet=RICH, trend=FLAT)
+    units = [a.unit for a in engine.plan(with_knobs(flat, ladder_step=0.02)).actions
+             if a.side is Side.ASK]  # fmt: skip
+    assert units == [717_999] * 4 + [732_359] * 2  # 2º degrau do mesmo tamanho a +2%
+
+
+def test_brain_decides_the_pivot_of_a_stuck_lot() -> None:
+    stuck = lot(3, 10, 750_000, flag_since=NOW - 10 * 3600)
+    s = snap(simple_book(), [stuck], trend=Trend(0.05, 0))  # em alta: a regra fixa segura
+    held = next(a for a in engine.plan(s).actions if a.lot_id == 3)
+    assert not held.pivot and held.unit == 750_001
+    allowed = next(a for a in engine.plan(with_knobs(s, pivots={3: 0.05})).actions
+                   if a.lot_id == 3)  # fmt: skip
+    assert allowed.pivot and allowed.unit == 717_999
+    # Perda menor que o necessário: fica no piso do pivô; negado: no custo + 1.
+    tight = next(a for a in engine.plan(with_knobs(s, pivots={3: 0.02})).actions
+                 if a.lot_id == 3)  # fmt: skip
+    assert tight.pivot and tight.unit == 735_000
+    falling = replace(s, trend=Trend(per_day=-0.03, down_days=2))
+    stuck_old = replace(falling, lots=(lot(3, 10, 750_000, flag_since=NOW - 80 * 3600),))
+    denied = next(a for a in engine.plan(with_knobs(stuck_old, pivots={3: None})).actions
+                  if a.lot_id == 3)  # fmt: skip
+    assert not denied.pivot and denied.unit == 750_001
+
+
+def test_brain_bait_line_is_used_by_the_quote() -> None:
+    book = [o(Side.ASK, 10, 750_000), o(Side.BID, 10, 735_000), o(Side.BID, 10, 700_000)]
+    # Linha de 1%: o lance de 735.000 está a 2% da venda e conta; com 3%, é isca e não conta.
+    assert competitive_unit(book, Side.BID, 10) == 735_001
+    assert competitive_unit(book, Side.BID, 10, bait=0.03) == 700_001

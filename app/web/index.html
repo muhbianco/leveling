@@ -75,6 +75,14 @@
                   title="A sobra de cada volta fica em ouro: sem compra nova de cristal">
             <span class="knob"></span><span class="label">Lucro em ouro</span>
           </button>
+          <button type="button" id="routine-brain" class="toggle" aria-pressed="false"
+                  title="O Claude pela API, só por gatilho, com teto de custo">
+            <span class="knob"></span><span class="label">Cérebro</span>
+          </button>
+          <button type="button" id="routine-brain-auto" class="toggle" aria-pressed="false"
+                  title="Desligado = modo conselho: cada ajuste espera o seu ok">
+            <span class="knob"></span><span class="label">Aplicar sozinho</span>
+          </button>
         </div>
         <p class="error" id="routines-error" hidden></p>
         <h2>Masmorras <span class="badge" id="dungeon-state">…</span></h2>
@@ -109,6 +117,38 @@
           mudou = olha em 4, 8, até 15 min. Fecha sozinho as janelas do jogo que não usa (progresso
           offline, eventos). Base intocável (100💎 + 30M) e regras em
           docs/mercado/plano.md.</p>
+        <div id="brain" hidden>
+          <h2>Cérebro <span class="badge" id="brain-state">…</span></h2>
+          <p class="reason" id="brain-reason"></p>
+          <dl>
+            <div><dt>Custo (hoje · mês)</dt><dd id="brain-cost">—</dd></div>
+            <div><dt>Ajustes em vigor</dt><dd id="brain-active">nenhum</dd></div>
+            <div><dt>Janelas aprendidas</dt><dd id="brain-rules">nenhuma</dd></div>
+            <div><dt>Lucro por hora (com ajuste · sem)</dt><dd id="brain-measure">—</dd></div>
+          </dl>
+          <div id="brain-pending" hidden>
+            <h2>Conselho esperando o seu ok</h2>
+            <p class="reason" id="brain-pending-text"></p>
+            <div class="actions">
+              <button type="button" class="button" id="brain-approve">Aplicar</button>
+              <button type="button" class="button" id="brain-reject">Recusar</button>
+            </div>
+          </div>
+          <form id="brain-ask-form" class="actions">
+            <input type="text" id="brain-question" maxlength="500" autocomplete="off"
+                   placeholder="Pergunte ao cérebro sobre o mercado" aria-label="Pergunta ao cérebro">
+            <button type="submit" class="button" id="brain-ask">Perguntar</button>
+            <button type="button" class="button" id="brain-reset">Desfazer ajustes</button>
+          </form>
+          <p class="error" id="brain-error" hidden></p>
+          <h2>Últimas chamadas</h2>
+          <ul class="accounts" id="brain-calls"></ul>
+          <p class="hint">Só por gatilho (preço que andou mais de 5% em 1 h, varredura, isca, lote
+            travado, revisão das 09:00, sua pergunta, janela desconhecida), com teto de US$ 2,30 por
+            dia e US$ 70 por mês. Ele nunca clica nem posta ordem: só mexe nos botões do motor, com
+            validade e faixa, e a trava confere tudo. Numa janela desconhecida ele escolhe o botão e
+            o código só aceita o de fechar; a regra fica salva.</p>
+        </div>
       </section>
 
       <section class="card shot">

@@ -111,6 +111,28 @@ PIVOT_BUY_AFTER_S = 12 * 3600.0
 PIVOT_BUY_PER_DAY = 2
 
 
+@dataclass(frozen=True, slots=True)
+class Knobs:
+    """Os botões do motor que o cérebro (F5, plano seção 7) mexe, cada um com validade e faixa
+    (`app/brain/advice.py` corta). O padrão é o motor de sempre: sem cérebro, nada muda.
+
+    - `hold_share`: metade segurada na alta (0,3 a 0,8);
+    - `ladder_step`: degrau da escada de venda (1% a 5%);
+    - `bait_spread`: linha da isca (0,5% a 3%);
+    - `step_back`: volta para perto do topo (0,5% a 3%);
+    - `paused`: lado sem ordem nova nem corrida atrás do topo (renovar e descer compra cara seguem);
+    - `pivots`: lote -> perda máxima aceita no pivô (dentro de 5% venda / 3% compra) ou None
+      (pivô negado). Lote fora do mapa segue a regra fixa da seção 4b.
+    O teto de compra nova do cérebro entra no `Snapshot.fresh_ceiling` (o runner junta)."""
+
+    hold_share: float = HOLD_SHARE
+    ladder_step: float = LADDER_STEP
+    bait_spread: float = BAIT_SPREAD
+    step_back: float = STEP_BACK_SHARE
+    paused: frozenset[Side] = frozenset()
+    pivots: Mapping[int, float | None] = field(default_factory=dict)
+
+
 class Kind(StrEnum):
     POST = "postar"
     CANCEL = "cancelar"
@@ -176,6 +198,7 @@ class Snapshot:
     # Lucro em ouro (chave do painel, 30/11): a sobra de cada volta fica em ouro. Sem compra nova
     # com o ouro de giro e a compra nova aberta sai; recompra, venda e pivô seguem iguais.
     gold_profit: bool = False
+    knobs: Knobs = field(default_factory=Knobs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +289,7 @@ def competitive_unit(
     size: int,
     friends: frozenset[str] = frozenset(),
     limit: int | None = None,
+    bait: float = BAIT_SPREAD,
 ) -> int | None:
     """O preço por 💎 que põe o nosso lote de `size` no topo da sua classe de tamanho: 1 melhor que
     o melhor rival da mesma classe (`size_class`). Quem negocia 10💎 não fecha o lote de 37 nem o
@@ -293,8 +317,8 @@ def competitive_unit(
     other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
     line: int | None = None
     if other_side is not None:
-        line = (math.ceil(other_side * (1 + BAIT_SPREAD)) if side is Side.ASK
-                else math.floor(other_side * (1 - BAIT_SPREAD)))  # fmt: skip
+        line = (math.ceil(other_side * (1 + bait)) if side is Side.ASK
+                else math.floor(other_side * (1 - bait)))  # fmt: skip
         rivals = [
             o for o in rivals if (o.price > line if side is Side.ASK else o.price < line)
         ] or rivals
@@ -438,6 +462,9 @@ def plan(snap: Snapshot) -> Plan:
     robot_ids = {o.listing_id for o in snap.robot_orders}
     market = tuple(o for o in snap.book if o.active and o.id not in robot_ids)
     notes: list[str] = []
+    k = snap.knobs
+    for side in sorted(k.paused):
+        notes.append(f"cérebro: {side.value} pausada (sem ordem nova nem corrida atrás do topo)")
     flags: dict[int, bool] = {}
     if best(market, Side.ASK, accessible=False) is None or best(market, Side.BID, False) is None:
         return Plan((), ("book sem os dois lados: nada a fazer",), {})
@@ -481,11 +508,11 @@ def plan(snap: Snapshot) -> Plan:
                                 buy_pivots, flags)  # fmt: skip
         if target is None:
             continue
-        slack = math.ceil(order.unit * STEP_BACK_SHARE)
+        slack = math.ceil(order.unit * k.step_back)
         if order.side is Side.ASK and not pivot:
             # Cada venda tem o seu degrau da escada (a mais barata, o topo) e é para ele que
             # reposiciona; senão a que saiu da página voltava ao topo e desmontava a escada.
-            target = _ladder(target, rank_of.get(order.listing_id, 0), ladder_cap)
+            target = _ladder(target, rank_of.get(order.listing_id, 0), ladder_cap, k.ladder_step)
         age = order.age(snap.now)
         # Ordem recém-postada não se mexe (30/11): venda 30 min, compra 10 min.
         settled = age >= (ASK_MIN_AGE_S if order.side is Side.ASK else BID_MIN_AGE_S)
@@ -503,6 +530,8 @@ def plan(snap: Snapshot) -> Plan:
         )
         outbid = order.side is Side.BID and settled and target > order.unit
         overpaid = order.side is Side.BID and settled and order.unit - target > slack
+        if order.side in k.paused and not (expiring or overpaid):
+            continue  # lado pausado pelo cérebro: não corre atrás do topo
         if not (expiring or outbid or overpaid or cheap or off_page):
             continue
         if not (expiring or overpaid) and (
@@ -546,7 +575,7 @@ def plan(snap: Snapshot) -> Plan:
     left = {lot.id: lot.diamonds for lot in stock}
     working, committed = _exposure(snap.lots)
     hold = snap.trend.per_day is None or snap.trend.per_day > HOLD_TREND_PER_DAY
-    hold_cap = HOLD_SHARE * working if hold else None
+    hold_cap = k.hold_share * working if hold else None
     held = crowded = False
     # Uma escada por tamanho (30/11): cada tamanho tem a sua 1ª venda no topo da classe dele e as
     # seguintes do mesmo tamanho sobem 1% cada. Só uma venda de cada tamanho fica achatada no teto:
@@ -556,16 +585,17 @@ def plan(snap: Snapshot) -> Plan:
     capped: set[int] = (
         set()
         if ladder_cap is None
-        else {o.diamonds for o in robot_asks if o.unit >= ladder_cap * (1 - LADDER_STEP)}
+        else {o.diamonds for o in robot_asks if o.unit >= ladder_cap * (1 - k.ladder_step)}
     )
     # Todo lote parado acima do mercado fica marcado (o relógio do pivô de venda), não só o que
     # ganhou vaga: antes o lote caro nunca era escolhido, nunca travava e o pivô nunca o alcançava.
-    floor_quote = competitive_unit(market, Side.ASK, min(SIZES), snap.friends)
+    floor_quote = competitive_unit(market, Side.ASK, min(SIZES), snap.friends,
+                                   bait=k.bait_spread)  # fmt: skip
     if floor_quote is not None:
         for lot in stock:
             if lot.diamonds >= min(SIZES):
                 flags[lot.id] = floor_quote < (lot.cost_unit or 0) + 1
-    for size in SIZE_PRIORITY:
+    for size in () if Side.ASK in k.paused else SIZE_PRIORITY:
         if per_side[Side.ASK] >= MAX_PER_SIDE:
             break
         fit = [s for s in stock if left[s.id] >= size]
@@ -580,14 +610,14 @@ def plan(snap: Snapshot) -> Plan:
         if target is None:
             continue
         if not pivot:
-            if not _rung_fits(target, rank, ladder_cap):
+            if not _rung_fits(target, rank, ladder_cap, k.ladder_step):
                 if size in capped:
                     # Sem degrau livre até a 7ª linha e o teto já ocupado: não empilha no mesmo
                     # preço colado na borda (era o que ia para a linha 11 com qualquer venda nova).
                     crowded = True
                     continue
                 capped.add(size)
-            target = _ladder(target, rank, ladder_cap)
+            target = _ladder(target, rank, ladder_cap, k.ladder_step)
         target = prices.free(Side.ASK, size, target, _limit(snap, Side.ASK, lot, target))
         prices.take(Side.ASK, size, target)
         actions.append(Action(Kind.POST, Side.ASK, size, target,
@@ -601,7 +631,7 @@ def plan(snap: Snapshot) -> Plan:
         sell_pivots += int(pivot)
     if held:
         notes.append(f"segurando cristal na alta: {committed}💎 de {working} vendidos ou à venda "
-                     f"(teto {HOLD_SHARE:.0%})")  # fmt: skip
+                     f"(teto {k.hold_share:.0%})")  # fmt: skip
     if crowded:
         notes.append(f"escada cheia: venda nova só com degrau livre até a {LADDER_ROW}ª linha "
                      "(uma de cada tamanho fica no teto)")  # fmt: skip
@@ -612,7 +642,7 @@ def plan(snap: Snapshot) -> Plan:
         key=lambda lot: (-lot.diamonds, -(lot.sale_unit or 0)),
     )
     posted: set[int] = set()
-    for lot in buying:
+    for lot in () if Side.BID in k.paused else buying:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
         target, pivot = _target(snap, market, Side.BID, lot.diamonds, lot, sell_pivots,
@@ -642,7 +672,7 @@ def plan(snap: Snapshot) -> Plan:
          if o.side is Side.BID and o.listing_id not in moved and _fresh(o, lots)),
         key=lambda o: o.gold,
     )  # fmt: skip
-    if waiting and fresh_bids and repositions < MAX_REPOSITIONS:
+    if waiting and fresh_bids and repositions < MAX_REPOSITIONS and Side.BID not in k.paused:
         lot = waiting[0]
         target, pivot = _target(snap, market, Side.BID, lot.diamonds, lot, sell_pivots,
                                 buy_pivots, flags)  # fmt: skip
@@ -670,7 +700,7 @@ def plan(snap: Snapshot) -> Plan:
         waiting = [w for w in waiting if w.id not in posted]
     # Vagas cheias com lote maior esperando: a menor compra dá lugar a ele (uma troca por olhada).
     if (not swapped and waiting and per_side[Side.BID] >= MAX_PER_SIDE
-            and repositions < MAX_REPOSITIONS):  # fmt: skip
+            and repositions < MAX_REPOSITIONS and Side.BID not in k.paused):  # fmt: skip
         bids = [o for o in snap.robot_orders if o.side is Side.BID and o.listing_id not in moved]
         smallest = min(bids, key=lambda o: o.diamonds, default=None)
         big = waiting[0]
@@ -703,7 +733,7 @@ def plan(snap: Snapshot) -> Plan:
     kept = False
     if snap.gold_profit:
         notes.append("lucro em ouro: a sobra fica em ouro, sem compra nova de cristal")
-    for size in () if snap.gold_profit else SIZE_PRIORITY:
+    for size in () if snap.gold_profit or Side.BID in k.paused else SIZE_PRIORITY:
         if per_side[Side.BID] >= MAX_PER_SIDE:
             break
         target, _pivot = _target(snap, market, Side.BID, size, None, sell_pivots, buy_pivots,
@@ -763,9 +793,9 @@ def _ladder_cap(market: Sequence[ExchangeOrder]) -> int | None:
     return min(caps) if caps else None
 
 
-def _rung_fits(target: int, rank: int, cap: int | None) -> bool:
+def _rung_fits(target: int, rank: int, cap: int | None, step: float = LADDER_STEP) -> bool:
     """O degrau de posição `rank` cabe abaixo do teto da escada sem ser achatado nele?"""
-    return rank <= 0 or cap is None or math.ceil(target * (1 + LADDER_STEP * rank)) <= cap
+    return rank <= 0 or cap is None or math.ceil(target * (1 + step * rank)) <= cap
 
 
 def _sell_lot(
@@ -780,9 +810,9 @@ def _sell_lot(
     """Que lote vende neste degrau. `fit` vem do mais barato para o mais caro. O mais caro com
     lucro no preço do degrau; sem nenhum, o mais barato que pode pivotar; sem ele, o mais barato
     (fica no piso, travado, como antes)."""
-    quote = competitive_unit(market, Side.ASK, size, snap.friends)
+    quote = competitive_unit(market, Side.ASK, size, snap.friends, bait=snap.knobs.bait_spread)
     if quote is not None:
-        price = _ladder(quote, rank, cap)
+        price = _ladder(quote, rank, cap, snap.knobs.ladder_step)
         profitable = [lot for lot in fit if (lot.cost_unit or 0) + 1 <= price]
         if profitable:
             return max(profitable, key=lambda lot: (lot.cost_unit or 0, -lot.id))
@@ -790,11 +820,11 @@ def _sell_lot(
     return loss[0] if loss else fit[0]
 
 
-def _ladder(target: int, rank: int, cap: int | None) -> int:
+def _ladder(target: int, rank: int, cap: int | None, step: float = LADDER_STEP) -> int:
     """Preço da venda de posição `rank` (0 = a mais barata do robô); nunca abaixo do alvo."""
     if rank <= 0 or cap is None:
         return target
-    return max(target, min(cap, math.ceil(target * (1 + LADDER_STEP * rank))))
+    return max(target, min(cap, math.ceil(target * (1 + step * rank))))
 
 
 def _target(
@@ -808,7 +838,8 @@ def _target(
     flags: dict[int, bool],
 ) -> tuple[int | None, bool]:
     """Preço alvo com piso (venda) ou teto (recompra) e a regra de pivô. (preço, é pivô?)"""
-    competitive = competitive_unit(market, side, size, snap.friends)
+    bait = snap.knobs.bait_spread
+    competitive = competitive_unit(market, side, size, snap.friends, bait=bait)
     if competitive is None:
         return None, False
     if side is Side.ASK:
@@ -818,10 +849,11 @@ def _target(
         stuck = competitive < floor
         flags[lot.id] = stuck
         if stuck and _sell_pivot_ok(snap, lot, sell_pivots):
-            pivot_floor = math.ceil(lot.cost_unit * (1 - PIVOT_SELL_LOSS))
+            pivot_floor = math.ceil(lot.cost_unit * (1 - _pivot_loss(snap, lot, PIVOT_SELL_LOSS)))
             return max(competitive, pivot_floor), True
         if stuck:  # quem vende abaixo do piso não se disputa: 1 abaixo do próximo acima dele
-            competitive = competitive_unit(market, side, size, snap.friends, floor) or floor
+            competitive = (competitive_unit(market, side, size, snap.friends, floor, bait)
+                           or floor)  # fmt: skip
         return max(competitive, floor), False
     # compra
     if lot is not None and lot.sale_unit is not None:
@@ -831,19 +863,31 @@ def _target(
         if stuck and _buy_pivot_ok(snap, lot, competitive, buy_pivots):
             return competitive, True
         if stuck:  # quem paga acima do teto não se disputa: 1 acima do próximo abaixo dele
-            competitive = competitive_unit(market, side, size, snap.friends, ceiling) or ceiling
+            competitive = (competitive_unit(market, side, size, snap.friends, ceiling, bait)
+                           or ceiling)  # fmt: skip
         return min(competitive, ceiling), False
     if snap.fresh_ceiling is not None:
         if competitive > snap.fresh_ceiling:
             competitive = (
-                competitive_unit(market, side, size, snap.friends, snap.fresh_ceiling)
+                competitive_unit(market, side, size, snap.friends, snap.fresh_ceiling, bait)
                 or snap.fresh_ceiling
             )
         return min(competitive, snap.fresh_ceiling), False
     return competitive, False
 
 
+def _pivot_loss(snap: Snapshot, lot: Lot, cap: float) -> float:
+    """Perda aceita no pivô do lote: a que o cérebro disse (nunca acima do teto) ou o teto."""
+    told = snap.knobs.pivots.get(lot.id)
+    return cap if told is None else min(cap, max(0.0, told))
+
+
 def _sell_pivot_ok(snap: Snapshot, lot: Lot, done_today: int) -> bool:
+    if lot.id in snap.knobs.pivots:
+        # O cérebro decidiu este lote (seção 7, item 4): None = sem pivô; com perda, pivota assim
+        # que o lote estiver travado (a tendência foi o que ele pesou), no limite do dia.
+        return (snap.knobs.pivots[lot.id] is not None and done_today < PIVOT_SELL_PER_DAY
+                and lot.flag_since is not None)  # fmt: skip
     t = snap.trend
     return (
         done_today < PIVOT_SELL_PER_DAY
@@ -855,8 +899,15 @@ def _sell_pivot_ok(snap: Snapshot, lot: Lot, done_today: int) -> bool:
 
 
 def _buy_pivot_ok(snap: Snapshot, lot: Lot, competitive: int, done_today: int) -> bool:
-    t = snap.trend
     sale = lot.sale_unit or 0
+    if lot.id in snap.knobs.pivots:
+        return (
+            snap.knobs.pivots[lot.id] is not None
+            and done_today < PIVOT_BUY_PER_DAY
+            and lot.flag_since is not None
+            and competitive <= math.floor(sale * (1 + _pivot_loss(snap, lot, PIVOT_BUY_LOSS)))
+        )
+    t = snap.trend
     return (
         done_today < PIVOT_BUY_PER_DAY
         and t.per_day is not None

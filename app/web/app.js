@@ -567,6 +567,93 @@ function renderDungeons(d) {
   $("dungeon-done").textContent = done.length ? done.join(" · ") : "—";
   $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;
 }
+const BRAIN_STATES = {
+  desligado: ["Desligado", "off"],
+  parado: ["Parado", "off"],
+  esperando: ["Esperando", "ok"],
+  chamando: ["Chamando", "busy"],
+  teto: ["No teto", "bad"],
+  erro: ["Erro", "bad"],
+};
+const CALL_STATUS = {
+  conselho: "esperando seu ok",
+  aplicado: "aplicado",
+  recusado: "recusado",
+  vencido: "vencido",
+  nota: "só nota",
+  erro: "erro",
+};
+const usd = (n) => `US$ ${Number(n || 0).toFixed(2).replace(".", ",")}`;
+let brainPending = null;
+let brainSig = "";
+
+function renderBrain(b) {
+  $("brain").hidden = false;
+  const [label, tone] = BRAIN_STATES[b.state] || [b.state, "off"];
+  const badge = $("brain-state");
+  badge.textContent = label;
+  badge.className = `badge ${tone}`;
+  $("brain-reason").textContent = b.reason || "";
+  const c = b.cost || {};
+  const model = b.model ? ` · ${b.model} (${b.effort})` : "";
+  $("brain-cost").textContent =
+    `${usd(c.day)} de ${usd(c.day_cap)} · ${usd(c.month)} de ${usd(c.month_cap)}${model}`;
+  $("brain-active").textContent = (b.active || []).join(" · ") || "nenhum";
+  $("brain-rules").textContent =
+    (b.rules || []).map((r) => `${r.name} (pelo ${r.label})`).join(" · ") || "nenhuma";
+  const ms = b.measure || {};
+  const rate = (v, h) => `${v === null || v === undefined ? "—" : fmtInt(v)} em ${h || 0} h`;
+  $("brain-measure").textContent = `${rate(ms.on_gold_hour, ms.on_hours)} · ${rate(ms.off_gold_hour, ms.off_hours)}`;
+  brainPending = b.pending ? b.pending.id : null;
+  $("brain-pending").hidden = !b.pending;
+  if (b.pending) {
+    $("brain-pending-text").textContent = [...(b.pending.asks || []), b.pending.note]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  const sig = JSON.stringify(b.calls);
+  if (sig === brainSig) return;
+  brainSig = sig;
+  const items = (b.calls || []).map((call) => {
+    const li = el("li", call.status === "erro" ? "pending" : "", "");
+    const head = `${fmtTime(call.at)} · ${call.category} · ${CALL_STATUS[call.status] || call.status} · ${usd(call.cost_usd)}`;
+    const body = [
+      (call.triggers || []).join("; "),
+      (call.asks || []).join("; "),
+      call.window ? `janela: ${call.window}` : "",
+      call.note,
+      call.error,
+    ]
+      .filter(Boolean)
+      .join(" — ");
+    li.append(el("span", "name", head), el("span", "origin", body));
+    return li;
+  });
+  if (!items.length) items.push(el("li", "empty", "Nenhuma chamada ainda."));
+  $("brain-calls").replaceChildren(...items);
+}
+
+async function brainAction(path, body) {
+  showError("brain-error", "");
+  const res = await send(path, "POST", body);
+  if (!res) return false;
+  if (!res.ok) {
+    let msg = "Não foi possível falar com o cérebro. Tente de novo.";
+    try {
+      const data = await res.json();
+      if (typeof data.detail === "string" && data.detail !== "sem_cerebro") msg = data.detail;
+    } catch (err) {
+      // corpo sem JSON
+    }
+    showError("brain-error", msg);
+    return false;
+  }
+  marketSig = "";
+  brainSig = "";
+  await refreshMarket();
+  return true;
+}
+
 const LOT_STATES = { estoque: "em estoque", vendendo: "à venda", comprando: "recomprando" };
 const MATERIAL_NAMES = {
   "pedra-encantamento": "Pedra",
@@ -597,7 +684,11 @@ async function refreshMarket() {
     setToggle("routine-market", current.routines.market);
     setToggle("routine-dungeons", current.routines.dungeons);
     setToggle("routine-gold", !!current.routines.gold_profit);
+    setToggle("routine-brain", !!current.routines.brain);
+    setToggle("routine-brain-auto", !!current.routines.brain_auto);
     if (m.dungeons) renderDungeons(m.dungeons);
+    if (m.brain) renderBrain(m.brain);
+    else $("brain").hidden = true;
     const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
     const badge = $("market-state");
     badge.textContent = label;
@@ -822,6 +913,35 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-gold").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.gold_profit);
     setRoutine("gold_profit", on);
+  });
+  $("routine-brain").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.brain);
+    setRoutine("brain", on);
+  });
+  $("routine-brain-auto").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.brain_auto);
+    setRoutine("brain_auto", on);
+  });
+  $("brain-approve").addEventListener("click", () => {
+    if (brainPending !== null) brainAction(`/api/brain/advice/${brainPending}/approve`);
+  });
+  $("brain-reject").addEventListener("click", () => {
+    if (brainPending !== null) brainAction(`/api/brain/advice/${brainPending}/reject`);
+  });
+  $("brain-ask-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = $("brain-question");
+    const question = input.value.trim();
+    if (!question) return;
+    if (await brainAction("/api/brain/ask", { question })) {
+      input.value = "";
+      showError("brain-error", "");
+      $("brain-reason").textContent = "Pergunta enviada: a resposta chega em até 1 min nas últimas chamadas.";
+    }
+  });
+  $("brain-reset").addEventListener("click", () => {
+    const ok = window.confirm("Desfazer os ajustes do cérebro em vigor? O motor volta ao padrão.");
+    if (ok) brainAction("/api/brain/reset");
   });
   $("reload").addEventListener("click", async () => {
     await send("/api/reload", "POST");

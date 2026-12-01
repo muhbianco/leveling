@@ -141,6 +141,53 @@ CREATE TABLE IF NOT EXISTS dungeon_runs (
     stones INTEGER NOT NULL DEFAULT 0,
     loot TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    category TEXT NOT NULL,
+    triggers TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read INTEGER NOT NULL DEFAULT 0,
+    cache_write INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    request_id TEXT,
+    stop_reason TEXT,
+    error TEXT,
+    advice TEXT,
+    status TEXT NOT NULL,
+    decided_at REAL
+);
+CREATE INDEX IF NOT EXISTS llm_calls_at ON llm_calls (at);
+CREATE TABLE IF NOT EXISTS brain_knobs (
+    id INTEGER PRIMARY KEY,
+    call_id INTEGER,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    value REAL,
+    at REAL NOT NULL,
+    until REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS modal_rules (
+    id INTEGER PRIMARY KEY,
+    cls TEXT NOT NULL,
+    label TEXT NOT NULL,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    at REAL NOT NULL,
+    call_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS brain_questions (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    question TEXT NOT NULL,
+    call_id INTEGER,
+    answered_at REAL
+);
+CREATE TABLE IF NOT EXISTS brain_marks (key TEXT PRIMARY KEY, at REAL NOT NULL);
 """
 
 
@@ -229,6 +276,41 @@ class WalletPoint:
     # caía a cada chave entregue e a cada anúncio de Pedra, e subia quando vendia.
     keys: int | None = None  # chaves na bolsa (todas as "chave-*"; None = mochila não lida)
     listed_stones: int = 0  # Pedras nos anúncios do robô que ainda não venderam
+
+
+@dataclass(frozen=True, slots=True)
+class KnobRow:
+    """Um ajuste do cérebro (F5) em vigor até `until`: `kind` é o botão, `target` o lado ou o
+    lote quando o botão é por lado/lote, e `value` o valor (None = negado, no pivô)."""
+
+    kind: str
+    target: str
+    value: float | None
+    at: float
+    until: float
+    call_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LlmCall:
+    """Uma chamada ao Claude: o que custou e o que respondeu (plano, seção 7: registro)."""
+
+    at: float
+    category: str  # mercado | revisao | janela | pergunta
+    triggers: Sequence[dict[str, str]]
+    model: str
+    effort: str
+    input_tokens: int
+    output_tokens: int
+    cache_read: int
+    cache_write: int
+    latency_ms: int
+    cost_usd: float
+    request_id: str | None
+    stop_reason: str | None
+    error: str | None
+    advice: dict[str, Any] | None
+    status: str  # conselho | aplicado | recusado | vencido | nota | erro
 
 
 @dataclass(frozen=True, slots=True)
@@ -777,6 +859,172 @@ class Ledger:
             "SELECT COUNT(*) AS n, COALESCE(SUM(profit_gold), 0) AS gold FROM cycles"
         )[0]
         return {"cycles": int(row["n"]), "gold": int(row["gold"])}
+
+    def cycles_since(self, since: float, limit: int = 500) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT lot_id, diamonds, buy_unit, sell_unit, profit_gold, pivot, closed_at "
+            "FROM cycles WHERE closed_at >= ? ORDER BY closed_at DESC LIMIT ?",
+            (since, max(1, min(limit, 2000))),
+        )
+        return [dict(r) for r in rows]
+
+    def robot_fill_times(self, since: float) -> list[float]:
+        """Hora de cada fill de câmbio do robô desde `since` (gatilho de varredura do cérebro)."""
+        rows = self._query(
+            "SELECT at FROM fills WHERE robot = 1 AND kind = ? AND at >= ? ORDER BY at LIMIT 200",
+            (EXCHANGE_KIND, since),
+        )
+        return [float(r["at"]) for r in rows]
+
+    # --- cérebro (F5) ------------------------------------------------------------------------
+
+    def record_llm_call(self, call: LlmCall) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO llm_calls (at, category, triggers, model, effort, input_tokens, "
+                "output_tokens, cache_read, cache_write, latency_ms, cost_usd, request_id, "
+                "stop_reason, error, advice, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (call.at, call.category, _dumps(list(call.triggers)), call.model, call.effort,
+                 call.input_tokens, call.output_tokens, call.cache_read, call.cache_write,
+                 call.latency_ms, call.cost_usd, call.request_id, call.stop_reason, call.error,
+                 None if call.advice is None else _dumps(call.advice), call.status),
+            )  # fmt: skip
+            return int(cur.lastrowid or 0)
+
+    def llm_cost_since(self, since: float) -> float:
+        row = self._query(
+            "SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM llm_calls WHERE at >= ?", (since,)
+        )[0]
+        return float(row["usd"])
+
+    def llm_count_since(self, since: float, categories: Sequence[str] = ()) -> int:
+        if categories:
+            marks = ",".join("?" for _ in categories)
+            sql = f"SELECT COUNT(*) AS n FROM llm_calls WHERE at >= ? AND category IN ({marks})"  # noqa: S608 - só placeholders
+            row = self._query(sql, (since, *categories))[0]
+        else:
+            row = self._query("SELECT COUNT(*) AS n FROM llm_calls WHERE at >= ?", (since,))[0]
+        return int(row["n"])
+
+    def last_llm_at(self, categories: Sequence[str]) -> float | None:
+        marks = ",".join("?" for _ in categories)
+        sql = f"SELECT MAX(at) AS at FROM llm_calls WHERE category IN ({marks})"  # noqa: S608 - só placeholders
+        row = self._query(sql, tuple(categories))[0]
+        return None if row["at"] is None else float(row["at"])
+
+    def llm_calls(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT * FROM llm_calls ORDER BY id DESC LIMIT ?", (max(1, min(limit, 100)),)
+        )
+        return [_llm_row(r) for r in rows]
+
+    def llm_call(self, call_id: int) -> dict[str, Any] | None:
+        rows = self._query("SELECT * FROM llm_calls WHERE id = ?", (call_id,))
+        return _llm_row(rows[0]) if rows else None
+
+    def set_llm_status(self, call_id: int, status: str, at: float, only_from: str = "") -> bool:
+        """Muda o estado da chamada; com `only_from`, só se ela ainda estiver nele."""
+        with self._tx() as c:
+            if only_from:
+                cur = c.execute(
+                    "UPDATE llm_calls SET status = ?, decided_at = ? WHERE id = ? AND status = ?",
+                    (status, at, call_id, only_from),
+                )
+            else:
+                cur = c.execute(
+                    "UPDATE llm_calls SET status = ?, decided_at = ? WHERE id = ?",
+                    (status, at, call_id),
+                )
+            return cur.rowcount > 0
+
+    def expire_advice(self, before: float, at: float) -> int:
+        """Conselho sem resposta do dono desde `before` vence (o mercado já mudou)."""
+        with self._tx() as c:
+            cur = c.execute(
+                "UPDATE llm_calls SET status = 'vencido', decided_at = ? "
+                "WHERE status = 'conselho' AND at < ?",
+                (at, before),
+            )
+            return cur.rowcount
+
+    def add_knobs(self, rows: Sequence[KnobRow]) -> None:
+        with self._tx() as c:
+            c.executemany(
+                "INSERT INTO brain_knobs (call_id, kind, target, value, at, until) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(r.call_id, r.kind, r.target, r.value, r.at, r.until) for r in rows],
+            )
+
+    def knobs_since(self, since: float) -> list[KnobRow]:
+        """Ajustes que ainda valiam em `since` ou começaram depois (os em vigor e a medição)."""
+        rows = self._query(
+            "SELECT * FROM brain_knobs WHERE until > ? ORDER BY at, id LIMIT 2000", (since,)
+        )
+        return [
+            KnobRow(str(r["kind"]), str(r["target"]),
+                    None if r["value"] is None else float(r["value"]), float(r["at"]),
+                    float(r["until"]), None if r["call_id"] is None else int(r["call_id"]))
+            for r in rows
+        ]  # fmt: skip
+
+    def end_knobs(self, at: float) -> int:
+        """Desfaz os ajustes em vigor (o dono, pelo painel)."""
+        with self._tx() as c:
+            cur = c.execute("UPDATE brain_knobs SET until = ? WHERE until > ?", (at, at))
+            return cur.rowcount
+
+    def modal_rules(self) -> list[tuple[str, str, str, str]]:
+        rows = self._query("SELECT cls, label, name, title FROM modal_rules ORDER BY id LIMIT 200")
+        return [(str(r["cls"]), str(r["label"]), str(r["name"]), str(r["title"])) for r in rows]
+
+    def add_modal_rule(
+        self, cls: str, label: str, name: str, title: str, at: float, call_id: int | None
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO modal_rules (cls, label, name, title, at, call_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (cls, label, name, title, at, call_id),
+            )
+
+    def add_question(self, at: float, question: str) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO brain_questions (at, question) VALUES (?, ?)", (at, question)
+            )
+            return int(cur.lastrowid or 0)
+
+    def pending_question(self) -> tuple[int, str] | None:
+        rows = self._query(
+            "SELECT id, question FROM brain_questions WHERE answered_at IS NULL ORDER BY id LIMIT 1"
+        )
+        return (int(rows[0]["id"]), str(rows[0]["question"])) if rows else None
+
+    def answer_question(self, question_id: int, call_id: int | None, at: float) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE brain_questions SET call_id = ?, answered_at = ? WHERE id = ?",
+                (call_id, at, question_id),
+            )
+
+    def brain_marks(self) -> dict[str, float]:
+        rows = self._query("SELECT key, at FROM brain_marks LIMIT 500")
+        return {str(r["key"]): float(r["at"]) for r in rows}
+
+    def set_brain_marks(self, keys: Sequence[str], at: float) -> None:
+        with self._tx() as c:
+            c.executemany(
+                "INSERT OR REPLACE INTO brain_marks (key, at) VALUES (?, ?)",
+                [(key, at) for key in keys],
+            )
+
+
+def _llm_row(r: sqlite3.Row) -> dict[str, Any]:
+    item = dict(r)
+    item["triggers"] = json.loads(item["triggers"] or "[]")
+    item["advice"] = None if item["advice"] is None else json.loads(item["advice"])
+    return item
 
 
 def _lot(r: sqlite3.Row) -> Lot:

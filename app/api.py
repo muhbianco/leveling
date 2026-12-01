@@ -37,7 +37,14 @@ from app.auth import (
     Session,
 )
 from app.config import Settings
-from app.slots import ACCOUNT_ID_PATTERN, MAX_ACCOUNTS, SlotError, SlotManager, SlotRuntime
+from app.slots import (
+    ACCOUNT_ID_PATTERN,
+    MAX_ACCOUNTS,
+    BrainControl,
+    SlotError,
+    SlotManager,
+    SlotRuntime,
+)
 from app.takeover import TakeoverError, TakeoverService
 from app.vnc import bridge
 
@@ -119,6 +126,14 @@ class RoutinesIn(BaseModel):
     market: bool | None = None
     dungeons: bool | None = None
     gold_profit: bool | None = None
+    brain: bool | None = None
+    brain_auto: bool | None = None
+
+
+class BrainAskIn(BaseModel):
+    """Pergunta do dono ao cérebro (vai ao Claude com o estado do mercado)."""
+
+    question: str = Field(min_length=1, max_length=500)
 
 
 class RetakeIn(BaseModel):
@@ -424,10 +439,45 @@ def build_router(settings: Settings) -> APIRouter:
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
-        await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit)
+        await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit, body.brain,
+                                       body.brain_auto)  # fmt: skip
         payload = runtime.market.status()
         payload.update(await asyncio.to_thread(runtime.market.ledger_report))
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    def _brain(svc: Services, sess: Session) -> BrainControl:
+        runtime = _runtime(svc, sess)
+        brain = None if runtime.market is None else runtime.market.brain
+        if brain is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_cerebro")
+        return brain
+
+    @router.post("/api/brain/ask", status_code=status.HTTP_202_ACCEPTED)
+    async def brain_ask(body: BrainAskIn, svc: Svc, sess: WriteSession) -> Response:
+        """Pergunta ao cérebro; a resposta chega na nota da próxima chamada (painel e eventos)."""
+        await _brain(svc, sess).ask(body.question)
+        return Response(status_code=status.HTTP_202_ACCEPTED)
+
+    @router.post("/api/brain/advice/{call_id}/approve")
+    async def brain_approve(call_id: int, svc: Svc, sess: WriteSession) -> JSONResponse:
+        """Aplica um conselho que espera o ok do dono (modo conselho)."""
+        problem = await _brain(svc, sess).approve(call_id)
+        if problem is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=problem)
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/brain/advice/{call_id}/reject")
+    async def brain_reject(call_id: int, svc: Svc, sess: WriteSession) -> JSONResponse:
+        problem = await _brain(svc, sess).reject(call_id)
+        if problem is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=problem)
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/brain/reset")
+    async def brain_reset(svc: Svc, sess: WriteSession) -> JSONResponse:
+        """Desfaz os ajustes do cérebro em vigor: o motor volta ao padrão."""
+        ended = await _brain(svc, sess).reset()
+        return JSONResponse({"ended": ended}, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/screenshot")
     async def screenshot(svc: Svc, sess: ReadSession) -> Response:

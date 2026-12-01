@@ -18,11 +18,14 @@ from playwright.async_api import Playwright, async_playwright
 from app.access import AccessService
 from app.api import Services, build_router
 from app.auth import AuthService
+from app.brain.client import ClaudeAdvisor
+from app.brain.runner import BrainRunner, KnobBoard
 from app.config import Settings
 from app.display import Display
 from app.game import GameDriver
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
+from app.market.modals import ModalRules
 from app.market.runner import MarketRunner
 from app.oidc import OidcClient
 from app.routines.dungeons import DungeonRunner
@@ -104,12 +107,22 @@ def runtime_factory(
             flags = FlagStore(slot_dir / "routines.json")
             await asyncio.to_thread(flags.load)
             ui_lock = asyncio.Lock()
+            # Cérebro (F5): regras de janela e ajustes em vigor, os mesmos para as duas rotinas.
+            rules = ModalRules()
+            board = KnobBoard()
             dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock,
-                                     spot_path=slot_dir / "hunt-return.json")  # fmt: skip
+                                     spot_path=slot_dir / "hunt-return.json",
+                                     rules=rules)  # fmt: skip
             market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger, flags,
                                   ui_lock, paused_by=dungeons.pause_reason,
-                                  probe_path=slot_dir / "probe-forms-2.json")  # fmt: skip
-            routines = Routines(flags, market, dungeons, store)
+                                  probe_path=slot_dir / "probe-forms-2.json", rules=rules,
+                                  knobs=board.knobs)  # fmt: skip
+            key = cfg.anthropic_api_key.get_secret_value() if cfg.anthropic_api_key else ""
+            advisor = ClaudeAdvisor(key, cfg.brain_model, cfg.brain_effort) if key else None
+            brain = BrainRunner(ledger, feed, market, flags, store, rules, board, advisor,
+                                cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
+            await brain.load()
+            routines = Routines(flags, market, dungeons, store, brain)
             routines.start(record.id, _log_market_end)
             runtime.market = routines
             logger.info("slot %s routines %s (flags %s)", record.id, cfg.market_mode, flags.flags)

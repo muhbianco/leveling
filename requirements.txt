@@ -10,3 +10,5 @@ cryptography==50.0.1
 playwright==1.64.1
 # Decodes the game's own protocol (schema read from the game's bundle) for the market routine.
 protobuf==7.36.2
+# Market brain (F5): Claude through the official SDK (sends API version 2026-10-21).
+anthropic==2.13.0

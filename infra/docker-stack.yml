@@ -22,6 +22,10 @@
 #   MARKET_MODE        off (padrão) | shadow | live — rotinas de mercado e masmorras
 #   MARKET_EMAILS      slots com mercado (o e-mail Google do dono)
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
+#   ANTHROPIC_API_KEY  chave da API do Claude para o cérebro do mercado (F5); vazia = cérebro
+#                      parado. Entra pelo infra/set_brain_key.py na hel1 (o valor nunca passa
+#                      pelo Claude). Opcionais: BRAIN_MODEL, BRAIN_EFFORT, BRAIN_DAILY_USD (2,30),
+#                      BRAIN_MONTHLY_USD (70)
 # Segredos NÃO ficam no Env: /root/leveling-secrets/secrets.env (GAME_USERNAME, GAME_PASSWORD,
 # GOOGLE_CLIENT_SECRET, DATA_KEY, WUZAPI_BASE_URL, WUZAPI_SESSION_TOKEN), criado por
 # infra/install-secrets.sh (`--wuzapi` copia a sessão do MegaPromoOz) e montado read-only. O app
@@ -57,6 +61,9 @@ services:
       MARKET_MODE: ${MARKET_MODE:-off}
       MARKET_EMAILS: ${MARKET_EMAILS:-}
       MARKET_GAME_USERS: ${MARKET_GAME_USERS:-}
+      # Cérebro do mercado (F5, plano seção 7): o Claude pela API, só por gatilho, com teto de
+      # US$ 2,30/dia e US$ 70/mês. Sem a chave, o cérebro fica parado e diz por quê no painel.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # 3 pessoas: slots 1-2 saem pelo IP principal da hel1; o 3 manda o servidor do jogo pelo
       # serviço `egress` (abaixo), que sai pelo floating IP. O jogo conta 2 contas por IP.
       MAX_SLOTS: "3"

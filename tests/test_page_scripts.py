@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from app.market import ui
+from app.market import modals, ui
 from app.routines import dungeon_ui
 
 NODE = shutil.which("node")
@@ -100,23 +100,34 @@ def test_sell_item_finds_the_tile_with_the_quantity_in_front(tmp_path: Path) -> 
     )
 
 
-# DOM mínimo para os modais (o jogo monta `.slModal.<classe>` > h3, `.slModalBody`,
+# DOM mínimo para os modais (o jogo monta `.slModal.<classe>` > `h3.slModalTitle`, `.slModalBody`,
 # `.slModalActions` > `button.slBtn`, cP/K do app-core-*.js lido em 01/12). Cada clique vai para
 # `log`; o botão que fecha tira o modal da tela.
 _MODAL_DOM = """
 const log = [];
 const modals = [];
-function modal(id, cls, text, actions, body) {
+function modal(id, cls, text, actions, body, title) {
   const m = {id, open: true, innerText: text};
-  m.classList = {contains: (c) => cls.split(' ').includes(c)};
+  const classes = cls.split(' ');
+  m.classList = Object.assign([...classes], {contains: (c) => classes.includes(c)});
   m.getBoundingClientRect = () => ({width: m.open ? 400 : 0});
-  const btn = ([label, closes]) => ({innerText: label, disabled: false,
+  const actionsEl = {classList: {contains: (c) => c === 'slModalActions'}, parentElement: m};
+  const bodyEl = {classList: {contains: () => false}, parentElement: m};
+  const btn = (parent) => ([label, closes, primary]) => ({innerText: label, disabled: false,
+    parentElement: parent, getAttribute: () => null,
+    classList: {contains: (c) => c === 'slBtn-primary' && !!primary},
     getBoundingClientRect: () => ({width: m.open ? 80 : 0}),
     click: () => { log.push(id + ':' + label); if (closes) m.open = false; }});
-  m.actions = actions.map(btn);
-  m.body = body.map(btn);
+  m.actions = actions.map(btn(actionsEl));
+  m.body = body.map(btn(bodyEl));
+  const titleEl = title ? {textContent: title} : null;
+  m.querySelector = (sel) => {
+    if (sel === ':scope > .slModalTitle') return titleEl;
+    throw new Error('seletor inesperado no modal: ' + sel);
+  };
   m.querySelectorAll = (sel) => {
     if (sel === ':scope > .slModalActions > button') return m.actions;
+    if (sel === 'button') return [...m.body, ...m.actions];
     throw new Error('seletor inesperado no modal: ' + sel);
   };
   modals.push(m);
@@ -150,18 +161,26 @@ def _run_modal_dom(tmp_path: Path, setup: str, call: str) -> dict[str, Any]:
 
 
 _COLISEU_TWICE = """
-modal('a', 'slModal lcBackModal', coliseu, [['VER LOJA', true], ['CONTINUAR', true]],
+modal('a', 'slModal lcBackModal', coliseu, [['VER LOJA', true], ['CONTINUAR', true, true]],
       [['LIGAR', false]]);
-modal('b', 'slModal lcBackModal', coliseu, [['CONTINUAR', true]], []);
+modal('b', 'slModal lcBackModal', coliseu, [['CONTINUAR', true, true]], []);
 """
-_UNKNOWN = "modal('c', 'slModal outro', 'OUTRA COISA', [['CONTINUAR', true]], []);"
+_UNKNOWN = (
+    "modal('c', 'slModal outro', 'OUTRA COISA', [['CONTINUAR', true]], [['COMPRAR', false]]);"
+)
+
+
+def _prepare_arg(known: list[list[str]]) -> str:
+    return json.dumps({"benign": ui.BENIGN_MODALS, "system": list(ui.SYSTEM_WINDOWS),
+                       "own": list(ui.MARKET_WINDOWS), "popups": ui.POPUP_TITLES,
+                       "known": known})  # fmt: skip
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
 def test_close_modals_clicks_only_continue_on_the_coliseum_summary(tmp_path: Path) -> None:
     # 30/11 21:34: dois "De volta do Coliseu" empilhados pararam o mercado a noite toda. Fecha os
     # dois pelo "Continuar"; "Ver loja", o botão de ligar a liga e o modal desconhecido ficam.
-    known = json.dumps(ui.known_modals_arg())
+    known = json.dumps(modals.builtin_arg())
     setup = _COLISEU_TWICE + _UNKNOWN
     out = _run_modal_dom(tmp_path, setup, f"({ui.CLOSE_MODALS_JS})({{known: {known}}})")
     assert out["log"] == ["a:CONTINUAR", "b:CONTINUAR"]
@@ -172,12 +191,30 @@ def test_close_modals_clicks_only_continue_on_the_coliseum_summary(tmp_path: Pat
 def test_prepare_closes_the_coliseum_summary_and_still_stops_on_unknown_modals(
     tmp_path: Path,
 ) -> None:
-    arg = json.dumps({"benign": ui.BENIGN_MODALS, "system": list(ui.SYSTEM_WINDOWS),
-                      "own": list(ui.MARKET_WINDOWS), "popups": ui.POPUP_TITLES,
-                      "known": ui.known_modals_arg()})  # fmt: skip
+    arg = _prepare_arg(modals.builtin_arg())
     out = _run_modal_dom(tmp_path, _COLISEU_TWICE, f"({ui.PREPARE_JS})({arg})")
     assert out["r"] == {"ok": True, "closed": 0, "detail": ["fechou De volta do Coliseu"] * 2}
-    setup = _COLISEU_TWICE + _UNKNOWN
-    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({arg})")
+    out = _run_modal_dom(tmp_path, _COLISEU_TWICE + _UNKNOWN, f"({ui.PREPARE_JS})({arg})")
     assert out["log"] == ["a:CONTINUAR", "b:CONTINUAR"]
-    assert out["r"] == {"ok": False, "why": "modal", "detail": ["OUTRA COISA"]}
+    r = out["r"]
+    assert (r["ok"], r["why"], r["detail"]) == (False, "modal", ["OUTRA COISA"])
+    # O cérebro recebe o modal descrito: classes, título e onde cada botão está.
+    assert r["unknown"] == [{
+        "classes": ["outro"], "title": "", "text": "OUTRA COISA",
+        "buttons": [{"label": "COMPRAR", "place": "corpo", "primary": False},
+                    {"label": "CONTINUAR", "place": "acoes", "primary": False}],
+    }]  # fmt: skip
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_a_learned_rule_closes_a_modal_by_its_title(tmp_path: Path) -> None:
+    # Regra do cérebro para um modal sem classe própria: casa pelo título exato.
+    setup = """
+modal('d', 'slModal', 'NOVIDADE DA SEMANA Veja', [['ENTENDI', true]], [], 'Novidade da semana');
+modal('e', 'slModal', 'OUTRA NOVIDADE', [['ENTENDI', true]], [], 'Outra novidade');
+"""
+    learned = modals.ModalRules([modals.ModalRule("", "entendi", "Novidade", "Novidade da semana")])
+    arg = _prepare_arg(learned.as_arg())
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == ["d:ENTENDI"]
+    assert out["r"]["why"] == "modal" and out["r"]["unknown"][0]["title"] == "Outra novidade"

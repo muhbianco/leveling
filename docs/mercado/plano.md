@@ -762,6 +762,13 @@ motor volta ao padrão. Tudo é cortado nas faixas abaixo, e a trava confere de 
 
 O Claude nunca clica, nunca vê credencial e nunca posta ordem: só mexe nesses botões.
 
+7. **Janela desconhecida** (dono, 01/12, depois da noite parada pelo "De volta do Coliseu"):
+   - o Claude escolhe o botão que fecha a janela (ou nenhum);
+   - o código só aceita botão das ações do modal com rótulo de fechar, de uma lista fechada
+     (`app/market/modals.py`, `CLOSE_LABELS`);
+   - a regra (classe ou título + rótulo) fica no livro, e da 2ª vez a janela fecha sem chamar o
+     Claude. Quem clica continua sendo o robô, pela regra.
+
 ## 8. Dados
 
 - **`market.db` por slot**, no volume `leveling_data`:
@@ -1004,22 +1011,45 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
 
 ### F5 — Cérebro
 
-- **Escopo:**
-  - gatilhos e revisão diária (seção 7);
-  - botões com validade, pausa, teto de compra nova e pivô;
-  - relatório e pergunta no painel;
-  - custo do dia e do mês no painel;
-  - teto duro de US$ 2,30/dia e US$ 70/mês;
-  - trava de disparo de 60/h;
-  - `llm_calls` no livro.
+**Feita em 01/12/2026** (branch `mercado/fecha-coliseu`; o dono pediu "F5 inteira de uma vez").
+Código em `app/brain/`:
 
-  Até aqui o motor roda com a mistura padrão e com as regras de pivô fixas da seção 4b.
-- **Antes de ligar:**
-  - a chave `ANTHROPIC_API_KEY` entra no Env da stack pelo `portainer-stack-update.py`, na hel1,
-    sem passar pelo Claude;
-  - a 1ª semana roda em modo conselho: o Claude responde, o painel mostra, e o motor só aplica
-    depois do ok do dono;
-  - a medição compara o lucro dos ciclos com a sugestão aplicada e sem ela.
+- **Gatilhos** (`triggers.py`, os da seção 7) e a janela desconhecida. Os do mercado que caem a
+  menos de 20 min da última chamada esperam e vão juntos; no máximo 12 por dia. A pergunta do dono
+  e a janela não esperam (janela: até 6 por dia, a mesma só depois de 6 h).
+- **Chamada** (`client.py`):
+  - SDK `anthropic==2.13.0`, que manda a versão de API 2026-10-21;
+  - `messages.create` com `output_config.effort` e o esquema em `output_config.format`, validado
+    no código. O `parse` do SDK perde o uso quando a resposta vem cortada, e o custo dela tem de
+    entrar no teto;
+  - prazo de 300 s por tentativa e 900 s no total. O plano dizia 120 s, mas o `xhigh` pensa mais
+    que isso;
+  - 2 tentativas do SDK;
+  - sem `fallbacks`: a doc recomenda o parâmetro para o Fable 5.2, e a recusa é rara aqui.
+- **Botões com faixa e validade** (`advice.py`):
+  - cortes no código;
+  - o motor lê `engine.Knobs` (padrão = constantes de antes);
+  - o teto de compra nova entra no `fresh_ceiling` (o menor vale; a trava confere o mesmo);
+  - as chaves usam frações do preço da Pedra (no máximo 0,818).
+- **Modo conselho:** com a chave "Aplicar sozinho" desligada, o ajuste espera o "Aplicar" no
+  painel e vence em 6 h. "Desfazer ajustes" volta o motor ao padrão.
+- **Teto:** antes de cada chamada, o gasto medido do dia e do mês (fuso do Brasil) mais US$ 0,25
+  de reserva tem de caber em US$ 2,30 e US$ 70. A trava de disparo é de 60 por hora.
+- **Registro:** `llm_calls` no livro (modelo, tokens, cache, latência, custo, `request_id`,
+  `stop_reason`, resposta, estado), mais `brain_knobs`, `modal_rules`, `brain_questions` e
+  `brain_marks`. Só tabelas novas: o `SCHEMA_VERSION` segue 2, e o rollback de imagem abre o
+  arquivo.
+- **Painel:** chaves "Cérebro" e "Aplicar sozinho" no card Rotinas, com custo do dia e do mês,
+  conselho esperando, ajustes em vigor, janelas aprendidas, pergunta, últimas chamadas e a medição
+  (lucro por hora dos ciclos com ajuste em vigor e sem, 7 dias).
+
+**Para ligar:**
+1. A `ANTHROPIC_API_KEY` entra no Env da stack com `infra/set_brain_key.py --from <arquivo>` na
+   hel1. O dono cria o arquivo e o valor nunca passa pelo Claude.
+2. Depois do deploy, ligar "Cérebro" no painel. A 1ª semana fica em modo conselho ("Aplicar
+   sozinho" desligado).
+3. Validar a 1ª chamada real: custo e tokens no painel, `request_id` no log
+   (`brain call model=...`). Os testes simulam a API e não pegam erro de parâmetro.
 
 ### F6 — Operação
 

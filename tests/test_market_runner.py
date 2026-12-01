@@ -11,8 +11,9 @@ from typing import Any
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
+from app.brain.advice import BrainKnobs
 from app.config import Settings
-from app.market import ui
+from app.market import engine, ui
 from app.market.engine import Action, Kind
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger, LotState
@@ -831,3 +832,39 @@ async def test_gold_profit_does_not_take_key_gold_for_an_empty_bid_slot(
     assert bool(cancelled) is not gold_profit
     if gold_profit:
         assert [g.game_id for g in w.ledger.open_goods("pedido")] == [request.game_id]
+
+
+# --- cérebro (F5) ------------------------------------------------------------------------------
+
+UNKNOWN_MODAL = {
+    "classes": ["novoModal"], "title": "Novidade", "text": "NOVIDADE Confira",
+    "buttons": [{"label": "CONTINUAR", "place": "acoes", "primary": True}],
+}  # fmt: skip
+
+
+async def test_unknown_modal_is_kept_for_the_brain_and_cleared_when_gone(world: World) -> None:
+    world.browser.prepare = {"ok": False, "why": "modal", "detail": ["NOVIDADE Confira"],
+                             "unknown": [UNKNOWN_MODAL]}  # fmt: skip
+    await world.runner.tick()
+    assert world.browser.calls == ["prepare"]
+    first = world.runner.unknown_since
+    assert first == world.clock.now
+    assert [m.signature for m in world.runner.unknown_modals] == ["classe:novoModal"]
+    assert world.runner.unknown_modals[0].buttons[0].place == "acoes"
+    world.clock.now += 120
+    await world.runner.tick()
+    assert world.runner.unknown_since == first  # o mesmo modal: a hora do começo fica
+    world.browser.prepare = {"ok": True}
+    world.clock.now += 120
+    await world.runner.tick()
+    assert world.runner.unknown_modals == () and world.runner.unknown_since is None
+
+
+async def test_brain_knobs_reach_the_engine(world: World) -> None:
+    # Compra pausada pelo cérebro: o mesmo book do teste ao vivo posta só as vendas.
+    paused = engine.Knobs(paused=frozenset({Side.BID}))
+    world.runner._knobs = lambda _now: BrainKnobs(exchange=paused)
+    await world.runner.tick()
+    posts = [c for c in world.browser.calls if c.startswith("post:")]
+    assert posts and all(p.startswith("post:Diamante:") for p in posts)
+    assert any("cérebro: compra pausada" in n for n in world.runner.state.last_notes)

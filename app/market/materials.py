@@ -115,6 +115,10 @@ class Snapshot:
     # de compra sem ouro para ela.
     rebuy_shortfall: int = 0
     exchange_short: bool = False
+    # Cérebro (F5): fração do preço da Pedra para o teto da chave (nunca acima de 0,818, o piso
+    # garantido) e fração do teto para pescar sem rival. O padrão é o de sempre.
+    ceiling_share: float = KEY_CEILING_SHARE
+    fish_share: float = KEY_FISH_SHARE
 
     @property
     def hungry(self) -> bool:
@@ -160,15 +164,16 @@ def stone_price(offers: Sequence[Offer] | None) -> int | None:
     return max(STONE_FLOOR, min(valid) - 1)
 
 
-def key_ceiling(price: int) -> int:
-    """Teto da chave pelo piso garantido (1 Pedra por chave), com a taxa e 10% de margem."""
-    return math.floor(price * KEY_CEILING_SHARE)
+def key_ceiling(price: int, share: float = KEY_CEILING_SHARE) -> int:
+    """Teto da chave pelo piso garantido (1 Pedra por chave), com a taxa e 10% de margem. O
+    cérebro só baixa a fração (o teto da trava continua 0,818)."""
+    return math.floor(price * min(share, KEY_CEILING_SHARE))
 
 
-def key_unit(best: int | None, ceiling: int) -> int:
+def key_unit(best: int | None, ceiling: int, fish: float = KEY_FISH_SHARE) -> int:
     """1 acima do melhor pedido alheio, até o teto; sem rival, pesca a 70% do teto."""
     if best is None:
-        return math.floor(ceiling * KEY_FISH_SHARE)
+        return math.floor(ceiling * fish)
     return min(ceiling, best + 1)
 
 
@@ -201,7 +206,7 @@ def plan(s: Snapshot) -> Plan:
     if price is None:
         notes.append("chaves esperam a cotação da Pedra")
         return _done(actions, notes, price, None)
-    ceiling = key_ceiling(price)
+    ceiling = key_ceiling(price, s.ceiling_share)
     leaving: set[int] = set()
     for mine in s.requests:
         if mine.unit > ceiling:
@@ -277,7 +282,11 @@ def plan(s: Snapshot) -> Plan:
         return _done(actions, notes, price, ceiling)
     asked = {m.def_id for m in s.requests if m.ref not in leaving}
     candidates = sorted(
-        ((key_unit(s.key_bids.get(d), ceiling), d) for d in s.key_names if d not in asked),
+        (
+            (key_unit(s.key_bids.get(d), ceiling, s.fish_share), d)
+            for d in s.key_names
+            if d not in asked
+        ),
     )
     if not candidates:
         return _done(actions, notes, price, ceiling)
@@ -327,7 +336,7 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     allowed: list[Action] = []
     refused: list[Refusal] = []
     price = stone_price(s.offers)
-    ceiling = None if price is None else key_ceiling(price)
+    ceiling = None if price is None else key_ceiling(price, s.ceiling_share)
     robot = {m.ref for m in s.listings} | {m.ref for m in s.requests}
     owned = sum(s.keys.get(d, 0) for d in s.key_names) if s.keys is not None else None
     keys_total = None if owned is None else owned + sum(m.quantity for m in s.requests)

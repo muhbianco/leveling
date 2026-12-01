@@ -11,10 +11,12 @@ recompensas `.slHudPopup` com FECHAR.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.market.ui import BENIGN_MODALS, CLOSE_MODALS_JS, Page, known_modals_arg
+from app.market.modals import builtin_arg
+from app.market.ui import BENIGN_MODALS, CLOSE_MODALS_JS, Page
 
 STATE_JS = """({benign}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
@@ -315,8 +317,9 @@ def _result(raw: Any) -> Result:
 
 
 class DungeonUI:
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, rules: Callable[[], list[list[str]]] = builtin_arg) -> None:
         self._page = page
+        self._rules = rules
 
     async def state(self) -> HudState:
         raw = await self._page.evaluate(STATE_JS, {"benign": BENIGN_MODALS})
@@ -331,8 +334,8 @@ class DungeonUI:
         )
 
     async def close_modals(self) -> Result:
-        """Fecha os modais só informativos de KNOWN_MODALS (o "De volta do Coliseu")."""
-        return _result(await self._page.evaluate(CLOSE_MODALS_JS, {"known": known_modals_arg()}))
+        """Fecha os modais com regra (os do código, como o "De volta do Coliseu", e os do cérebro)."""
+        return _result(await self._page.evaluate(CLOSE_MODALS_JS, {"known": self._rules()}))
 
     async def hunt_spot(self) -> tuple[Result, HuntSpot | None]:
         raw = await self._page.evaluate(HUNT_SPOT_JS)

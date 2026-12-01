@@ -34,6 +34,7 @@ from typing import Any, Protocol
 
 from playwright.async_api import Error as PlaywrightError
 
+from app.brain.advice import BrainKnobs
 from app.config import Settings
 from app.market import engine, guard, materials, model
 from app.market.feed import MarketFeed
@@ -47,6 +48,7 @@ from app.market.ledger import (
     OrderStatus,
     WalletPoint,
 )
+from app.market.modals import ModalInfo, ModalRules
 from app.market.model import (
     Bought,
     BuyOrder,
@@ -147,6 +149,8 @@ class MarketRunner:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         probe_path: Path | None = None,
+        rules: ModalRules | None = None,
+        knobs: Callable[[float], BrainKnobs] | None = None,
     ) -> None:
         self._settings = settings
         # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
@@ -163,7 +167,12 @@ class MarketRunner:
         self._paused_by = paused_by
         self._clock = clock
         self._sleep = sleep
-        self._ui = MarketUI(browser)
+        self._ui = MarketUI(browser, (rules or ModalRules()).as_arg)
+        # Ajustes do cérebro em vigor (F5): botões do motor e das chaves; sem cérebro, o padrão.
+        self._knobs = knobs or (lambda _now: BrainKnobs())
+        # Modal desconhecido parando as olhadas agora (o cérebro lê) e desde quando.
+        self.unknown_modals: tuple[ModalInfo, ...] = ()
+        self.unknown_since: float | None = None
         self.state = RunnerState(interval_s=settings.market_min_interval_s)
         self._playing_since: float | None = None
         self._fetched_bundle = False
@@ -375,6 +384,12 @@ class MarketRunner:
     async def _prepare(self) -> bool:
         """G10 antes de qualquer clique (correio incluso): AFK, modal ou janela = não mexe."""
         step = await self._do("preparar a tela", self._ui.prepare)
+        if step.why == "modal" and step.modals:
+            if not self.unknown_modals:
+                self.unknown_since = self._clock()
+            self.unknown_modals = step.modals
+        elif step.ok:
+            self.unknown_modals, self.unknown_since = (), None
         if step.ok:
             # Janelas que o robô não usa (progresso offline, evento): cada uma fechada vira evento;
             # a que não fechou aparece com o pedaço do HTML uma vez, não a cada olhada.
@@ -540,6 +555,11 @@ class MarketRunner:
         config = view.config
         # O que o robô fez na última hora, pelo livro (sobrevive a deploy e reinício).
         hour = await asyncio.to_thread(self.ledger.recent_activity, now - HOUR_S)
+        # Ajustes do cérebro em vigor (F5): botões do motor e o teto de compra nova (o menor dos
+        # dois tetos vale; a trava confere o mesmo teto).
+        bk = self._knobs(now)
+        average = int(statistics.mean(sells)) - 1 if sells else None
+        ceilings = [c for c in (average, bk.fresh_ceiling) if c is not None]
         snap = engine.Snapshot(
             now=now,
             wallet=wallet,
@@ -549,7 +569,7 @@ class MarketRunner:
             robot_orders=tuple(_robot(o) for o in orders),
             deposit=(config.diamond_deposit if config and config.diamond_deposit else 1),
             listing_headroom=max(0, view.listing_limit - view.listing_active),
-            fresh_ceiling=int(statistics.mean(sells)) - 1 if sells else None,
+            fresh_ceiling=min(ceilings) if ceilings else None,
             trend=engine.trend(points, now),
             pivots_today=pivots,
             friends=self._settings.market_friend_set,
@@ -557,9 +577,13 @@ class MarketRunner:
             actions_last_hour=hour.actions,
             cancels_last_hour=hour.cancels,
             gold_profit=self._flags.flags.gold_profit,
+            knobs=bk.exchange,
         )
         proposed = engine.plan(snap)
         allowed, refused = guard.check(proposed, snap)
+        if bk.any:
+            notes = ["cérebro: " + "; ".join(self._knob_notes(bk)), *proposed.notes]
+            proposed = engine.Plan(proposed.actions, tuple(notes), proposed.flags)
         for lot in lots:
             stuck = proposed.flags.get(lot.id)
             if stuck and lot.flag_since is None:
@@ -837,6 +861,7 @@ class MarketRunner:
             await self._event("Mercado: materiais: " + "; ".join(done))
 
     async def _materials_read(self, now: float, stones: int | None) -> materials.Snapshot | None:
+        bk = self._knobs(now)
         view = self.feed.view
         stone_page = await self._vitrine(model.STONE_NAME)
         offers: tuple[materials.Offer, ...] | None = None
@@ -917,6 +942,8 @@ class MarketRunner:
             key_offers=key_offers,
             rebuy_shortfall=max(0, reserved - max(0, working)),
             exchange_short=exchange_short,
+            ceiling_share=bk.key_ceiling_share,
+            fish_share=bk.key_fish_share,
         )
 
     async def _vitrine(self, name: str) -> tuple[model.Listing, ...] | None:
@@ -1115,6 +1142,24 @@ class MarketRunner:
             "decisions": self.ledger.decisions(10),
             "fills": self.ledger.fills(20),
         }  # fmt: skip
+
+    @staticmethod
+    def _knob_notes(bk: BrainKnobs) -> list[str]:
+        k = bk.exchange
+        out: list[str] = []
+        defaults = engine.Knobs()
+        for name, value, base in (("metade na alta", k.hold_share, defaults.hold_share),
+                                  ("degrau", k.ladder_step, defaults.ladder_step),
+                                  ("isca", k.bait_spread, defaults.bait_spread),
+                                  ("volta ao topo", k.step_back, defaults.step_back)):  # fmt: skip
+            if value != base:
+                out.append(f"{name} {value:.1%}")
+        out.extend(f"{side.value} pausada" for side in sorted(k.paused))
+        if bk.fresh_ceiling is not None:
+            out.append(f"teto de compra nova {_br(bk.fresh_ceiling)}")
+        for lot, loss in sorted(k.pivots.items()):
+            out.append(f"pivô do lote {lot} " + ("negado" if loss is None else f"até {loss:.1%}"))
+        return out
 
     async def _set(self, state: str, reason: str) -> None:
         s = self.state

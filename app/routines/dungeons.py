@@ -37,6 +37,7 @@ from app.config import Settings
 from app.market import model
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
+from app.market.modals import ModalRules
 from app.policy import Phase
 from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Node
 from app.routines.flags import FlagStore
@@ -147,6 +148,7 @@ class DungeonRunner:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         spot_path: Path | None = None,
+        rules: ModalRules | None = None,
     ) -> None:
         self._settings = settings
         self._spot_path = spot_path
@@ -154,7 +156,8 @@ class DungeonRunner:
         self._spot_loaded = False
         self._return_fails = 0
         self._spent_from_town = False
-        self._ui = DungeonUI(browser)
+        # Regras de modal (as do código e as que o cérebro aprendeu), as mesmas do mercado.
+        self._ui = DungeonUI(browser, (rules or ModalRules()).as_arg)
         self._slot = slot
         self._store = store
         self._feed = feed

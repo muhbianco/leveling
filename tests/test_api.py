@@ -872,12 +872,37 @@ def test_screenshot_without_browser(client: TestClient, google: FakeGoogle) -> N
 
 
 @dataclass
+class FakeBrain:
+    asked: list[str] = field(default_factory=list)
+    decided: list[tuple[str, int]] = field(default_factory=list)
+    resets: int = 0
+
+    async def ask(self, question: str) -> None:
+        self.asked.append(question)
+
+    async def approve(self, call_id: int) -> str | None:
+        self.decided.append(("aplicar", call_id))
+        return None if call_id == 7 else "conselho não está mais esperando"
+
+    async def reject(self, call_id: int) -> str | None:
+        self.decided.append(("recusar", call_id))
+        return None
+
+    async def reset(self) -> int:
+        self.resets += 1
+        return 2
+
+
+NO_FLAGS = {"market": False, "dungeons": False, "gold_profit": False, "brain": False,
+            "brain_auto": False}  # fmt: skip
+
+
+@dataclass
 class FakeMarket:
     closed: bool = False
     stopped: bool = False
-    flags: dict[str, bool] = field(
-        default_factory=lambda: {"market": False, "dungeons": False, "gold_profit": False}
-    )
+    flags: dict[str, bool] = field(default_factory=lambda: dict(NO_FLAGS))
+    brain: FakeBrain | None = None
 
     def status(self) -> dict[str, Any]:
         return {"mode": "live", "state": "ativo", "plan": [{"kind": "postar"}],
@@ -887,14 +912,18 @@ class FakeMarket:
         return {"lots": [{"id": 1, "diamonds": 50}], "decisions": []}
 
     async def set_flags(
-        self, market: bool | None, dungeons: bool | None, gold_profit: bool | None = None
+        self,
+        market: bool | None,
+        dungeons: bool | None,
+        gold_profit: bool | None = None,
+        brain: bool | None = None,
+        brain_auto: bool | None = None,
     ) -> None:
-        if market is not None:
-            self.flags["market"] = market
-        if dungeons is not None:
-            self.flags["dungeons"] = dungeons
-        if gold_profit is not None:
-            self.flags["gold_profit"] = gold_profit
+        for key, value in (("market", market), ("dungeons", dungeons),
+                           ("gold_profit", gold_profit), ("brain", brain),
+                           ("brain_auto", brain_auto)):  # fmt: skip
+            if value is not None:
+                self.flags[key] = value
 
     async def stop(self) -> None:
         self.stopped = True
@@ -936,11 +965,14 @@ def test_routine_flags_are_set_by_the_owner_only(
     assert client.post("/api/routines", json=payload).status_code in (401, 403)
     res = client.post("/api/routines", json=payload, headers=write(csrf))
     assert res.status_code == 200
-    assert res.json()["flags"] == {"market": False, "dungeons": True, "gold_profit": False}
+    assert res.json()["flags"] == {**NO_FLAGS, "dungeons": True}
     res = client.post("/api/routines", json={"market": True}, headers=write(csrf))
-    assert res.json()["flags"] == {"market": True, "dungeons": True, "gold_profit": False}
+    assert res.json()["flags"] == {**NO_FLAGS, "market": True, "dungeons": True}
     res = client.post("/api/routines", json={"gold_profit": True}, headers=write(csrf))
-    assert res.json()["flags"] == {"market": True, "dungeons": True, "gold_profit": True}
+    assert res.json()["flags"] == {**NO_FLAGS, "market": True, "dungeons": True,
+                                   "gold_profit": True}  # fmt: skip
+    res = client.post("/api/routines", json={"brain": True}, headers=write(csrf))
+    assert res.json()["flags"]["brain"] is True and res.json()["flags"]["brain_auto"] is False
     bad = client.post("/api/routines", json={"market": "talvez"}, headers=write(csrf))
     assert bad.status_code == 422
     # Outro jogador não liga as rotinas do dono.
@@ -949,6 +981,40 @@ def test_routine_flags_are_set_by_the_owner_only(
     res = other.post("/api/routines", json={"market": False}, headers=write(other_csrf))
     assert res.status_code == 404
     assert market.flags["market"] is True
+
+
+def test_brain_endpoints_need_the_owner_and_report_conflicts(
+    client: TestClient, other: TestClient, google: FakeGoogle, world: World
+) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    runtime.market = FakeMarket()  # mercado sem cérebro: 404
+    ask = {"question": "Por que parou de comprar?"}
+    assert client.post("/api/brain/ask", json=ask, headers=write(csrf)).status_code == 404
+    brain = FakeBrain()
+    runtime.market = FakeMarket(brain=brain)
+    assert client.post("/api/brain/ask", json=ask).status_code in (401, 403)
+    assert client.post("/api/brain/ask", json=ask, headers=write(csrf)).status_code == 202
+    assert brain.asked == ["Por que parou de comprar?"]
+    too_long = {"question": "x" * 501}
+    assert client.post("/api/brain/ask", json=too_long, headers=write(csrf)).status_code == 422
+    empty = {"question": ""}
+    assert client.post("/api/brain/ask", json=empty, headers=write(csrf)).status_code == 422
+    assert client.post("/api/brain/advice/7/approve", headers=write(csrf)).status_code == 200
+    stale = client.post("/api/brain/advice/8/approve", headers=write(csrf))
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "conselho não está mais esperando"
+    assert client.post("/api/brain/advice/9/reject", headers=write(csrf)).status_code == 200
+    assert brain.decided == [("aplicar", 7), ("aplicar", 8), ("recusar", 9)]
+    res = client.post("/api/brain/reset", headers=write(csrf))
+    assert res.status_code == 200 and res.json() == {"ended": 2} and brain.resets == 1
+    # Outro jogador não fala com o cérebro do dono.
+    other_csrf = login(other, google, PLAYER)
+    create_instance(other, other_csrf, username="outro")
+    assert other.post("/api/brain/reset", headers=write(other_csrf)).status_code == 404
+    assert brain.resets == 1
 
 
 def test_logout_ends_session(client: TestClient, google: FakeGoogle) -> None:
