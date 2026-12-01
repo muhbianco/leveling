@@ -6,7 +6,8 @@ e as marcas de quando cada gatilho disparou por último.
 | Topo acessível (venda ou compra) andou mais de 5% em 1 h | 2 h |
 | 3 ou mais fills nossos em 10 min (despejo ou varredura) | 1 h |
 | Isca no book (lance a menos de 1% da menor venda) | 2 h |
-| Lote travado: compra há 12 h, venda há 72 h | 12 h por lote |
+| Lote travado: compra há 6 h, venda há 24 h (quando o pivô dele pode valer) | 12 h por lote |
+| Giro parado: nenhuma ordem do robô encheu em 6 h, com o robô olhando o tempo todo | 6 h |
 | Revisão diária às 09:00 BRT (pedras e chaves junto) | 1 por dia |
 | Janela desconhecida parando o robô (01/12) | 6 h por janela |
 """
@@ -14,6 +15,7 @@ e as marcas de quando cada gatilho disparou por último.
 from __future__ import annotations
 
 import calendar
+import itertools
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -31,11 +33,19 @@ FILLS_WINDOW_S = 10 * 60.0
 FILLS_WAIT_S = 1 * HOUR_S
 BAIT_SPREAD = engine.BAIT_SPREAD
 BAIT_WAIT_S = 2 * HOUR_S
-STUCK_BUY_S = 12 * HOUR_S
-STUCK_SELL_S = 72 * HOUR_S
+# Revisão de 01/12: o lote vai ao cérebro quando o pivô decidido por ele pode valer no motor
+# (engine.BRAIN_PIVOT_*), não 3 dias depois.
+STUCK_BUY_S = engine.BRAIN_PIVOT_BUY_AFTER_S
+STUCK_SELL_S = engine.BRAIN_PIVOT_SELL_AFTER_S
 STUCK_WAIT_S = 12 * HOUR_S
 REVIEW_HOUR = 9
 WINDOW_WAIT_S = 6 * HOUR_S
+# Giro parado (revisão de 01/12, dono: "a ideia do cérebro é principalmente manter o lucro
+# girando"): 6 h sem fill do robô com o robô olhando o mercado (um preço gravado por olhada, sem
+# buraco maior que 30 min; masmorra, keeper fora e reconexão não contam).
+STALL_S = 6 * HOUR_S
+STALL_WAIT_S = 6 * HOUR_S
+STALL_GAP_S = 30 * 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +111,20 @@ def bait(book: Sequence[ExchangeOrder]) -> Trigger | None:
     return None
 
 
+def stalled(
+    points: Sequence[PricePoint], fill_times: Iterable[float], now: float
+) -> Trigger | None:
+    """Nenhuma ordem do robô encheu nas últimas 6 h, e o robô olhou o mercado o tempo todo."""
+    if any(now - t <= STALL_S for t in fill_times):
+        return None
+    seen = sorted(p.at for p in points if now - STALL_S - STALL_GAP_S <= p.at <= now)
+    if not seen or seen[0] > now - STALL_S + STALL_GAP_S or now - seen[-1] > STALL_GAP_S:
+        return None
+    if any(b - a > STALL_GAP_S for a, b in itertools.pairwise(seen)):
+        return None
+    return Trigger("giro", "giro", f"nenhuma ordem do robô encheu em {STALL_S / HOUR_S:.0f} h")
+
+
 def stuck_lots(lots: Iterable[Lot], now: float) -> list[Trigger]:
     out: list[Trigger] = []
     for lot in lots:
@@ -146,11 +170,18 @@ def market_triggers(
     book: Sequence[ExchangeOrder],
     lots: Sequence[Lot],
     marks: Mapping[str, float],
+    last_fills: Sequence[float] | None = None,
 ) -> list[Trigger]:
-    """Os gatilhos do mercado já fora da espera de cada um (a revisão diária vem à parte)."""
+    """Os gatilhos do mercado já fora da espera de cada um (a revisão diária vem à parte).
+    `points` cobre as últimas 6 h e meia; `last_fills`, os fills do robô das últimas 6 h (giro
+    parado; sem ele, vale `fill_times`)."""
     out: list[Trigger] = []
-    waits = {"preco": PRICE_MOVE_WAIT_S, "fills": FILLS_WAIT_S, "isca": BAIT_WAIT_S}
-    for found in (price_move(points, now), fills_burst(fill_times, now), bait(book)):
+    waits = {"preco": PRICE_MOVE_WAIT_S, "fills": FILLS_WAIT_S, "isca": BAIT_WAIT_S,
+             "giro": STALL_WAIT_S}  # fmt: skip
+    last = fill_times if last_fills is None else last_fills
+    found_all = (price_move(points, now), fills_burst(fill_times, now), bait(book),
+                 stalled(points, last, now))  # fmt: skip
+    for found in found_all:
         if found is not None and _cooled(marks, found.key, waits[found.key], now):
             out.append(found)
     out.extend(t for t in stuck_lots(lots, now) if _cooled(marks, t.key, STUCK_WAIT_S, now))

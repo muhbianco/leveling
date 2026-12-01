@@ -218,11 +218,12 @@ class BrainRunner:
     def _market_found(
         self, marks: Mapping[str, float], now: float, book_now: Sequence[ExchangeOrder]
     ) -> list[trg.Trigger]:
-        points = self._ledger.prices(now - 2 * HOUR_S)
+        points = self._ledger.prices(now - trg.STALL_S - trg.STALL_GAP_S)
         fills = self._ledger.robot_fill_times(now - trg.FILLS_WINDOW_S)
+        last = self._ledger.robot_fill_times(now - trg.STALL_S)
         robot = {o.listing_id for o in self._ledger.open_orders()}
         book = [o for o in book_now if o.id not in robot]
-        return trg.market_triggers(now, points, fills, book, self._ledger.lots(), marks)
+        return trg.market_triggers(now, points, fills, book, self._ledger.lots(), marks, last)
 
     @staticmethod
     def _choose(
@@ -322,7 +323,8 @@ class BrainRunner:
             await self._window_rule(window, advice, call_id, done)
         lots = {lot.id: lot for lot in await asyncio.to_thread(self._ledger.lots)}
         mid = await asyncio.to_thread(self._mid, tuple(self._feed.view.book))
-        rows, cut = adv.to_rows(advice, done, mid, lots, call_id)
+        recent = await asyncio.to_thread(self._ledger.knobs_since, done - adv.DAY_S)
+        rows, cut = adv.to_rows(advice, done, mid, lots, call_id, recent)
         cost = f"US$ {result.cost_usd:.2f}"
         if rows and self._flags.flags.brain_auto:
             async with self._lock:
@@ -429,7 +431,8 @@ class BrainRunner:
             advice = adv.Advice.model_validate(call["advice"])
             lots = {lot.id: lot for lot in await asyncio.to_thread(self._ledger.lots)}
             mid = await asyncio.to_thread(self._mid, tuple(self._feed.view.book))
-            rows, cut = adv.to_rows(advice, now, mid, lots, call_id)
+            recent = await asyncio.to_thread(self._ledger.knobs_since, now - adv.DAY_S)
+            rows, cut = adv.to_rows(advice, now, mid, lots, call_id, recent)
             if not await asyncio.to_thread(
                 self._ledger.set_llm_status, call_id, "aplicado", now, "conselho"
             ):

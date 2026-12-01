@@ -738,9 +738,14 @@ Pedido de 29/11.
   | Topo acessível (venda ou compra) andou mais de 5% em 1 h | 2 h | 5 |
   | 3 ou mais fills nossos em 10 min (despejo ou varredura) | 1 h | 4 |
   | Isca no book (lance a menos de 1% da venda) | 2 h | 1 |
-  | Lote travado: compra há 12 h, venda há 72 h (pivô) | 12 h por lote | 1 |
+  | Lote travado: compra há 6 h, venda há 24 h (revisão de 01/12; antes 12 h e 72 h) | 12 h por lote | 1 |
+  | Giro parado: nenhuma ordem do robô encheu em 6 h, com o robô olhando o tempo todo (01/12) | 6 h | — |
   | Revisão diária às 09:00 BRT (e, no F3/F4, pedras e chaves) | 24 h | — |
   | Pergunta do dono no painel | — | — |
+
+  O giro parado é o gatilho do objetivo principal (dono, 01/12: "a ideia do cérebro é
+  principalmente manter o lucro girando"). Conta só com o robô olhando: um preço gravado por
+  olhada, sem buraco maior que 30 min nas 6 h (masmorra, keeper fora e reconexão não disparam).
 
   Juntando os que caíram perto, foram ~8 chamadas em 8 h. Era o 1º dia, com o robô ainda se
   ajeitando no book. Num dia assim, o teto de 12 corta o resto.
@@ -769,10 +774,16 @@ motor volta ao padrão. Tudo é cortado nas faixas abaixo, e a trava confere de 
    - degrau da escada (1% a 5%);
    - linha da isca (0,5% a 3%);
    - volta para perto do topo (0,5% a 3%).
-2. **Pausa de um lado:** compra ou venda, por até 12 h (despejo, queda forte).
+2. **Pausa de um lado:** compra ou venda, por até 12 h (despejo, queda forte). Revisão de 01/12:
+   no máximo 12 h somadas por lado em 24 h. Renovar a cada chamada segurava as recompras (ou as
+   vendas) sem fim, contra o giro; o que passa disso é cortado ou descartado.
 3. **Teto de compra nova:** por algumas horas, dentro da faixa de ±15% da trava.
 4. **Pivô:** para o lote travado, aceita ou não e com que perda, dentro dos tetos da seção 4b (venda
-   ≤ 5%, recompra ≤ 3%).
+   ≤ 5%, recompra ≤ 3%). O cérebro dispensa a tendência e as 72 h/12 h da regra fixa, mas o motor
+   só pivota lote travado há 24 h (venda) ou 6 h (recompra) (revisão de 01/12: o lote fica marcado
+   assim que o mercado passa do custo, e um que caiu há minutos não vende com perda). O pedido
+   vale 12 h e é cortado se o lote não chega lá nesse prazo; negar o pivô vale sempre. O gatilho
+   de lote travado usa as mesmas horas.
 5. **Chaves (F3/F4):** teto e escada pela média e mediana de 30 dias, na revisão diária.
 6. **Nota no painel:** por que mudou, em até 500 caracteres; responde também as perguntas do dono.
 

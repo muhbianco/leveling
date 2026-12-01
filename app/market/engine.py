@@ -109,6 +109,10 @@ PIVOT_SELL_PER_DAY = 1
 PIVOT_BUY_LOSS = 0.03
 PIVOT_BUY_AFTER_S = 12 * 3600.0
 PIVOT_BUY_PER_DAY = 2
+# Pivô decidido pelo cérebro (revisão de 01/12): ele dispensa a tendência e as 72 h/12 h da regra
+# fixa, mas não um lote que caiu há minutos. Travado há pelo menos 24 h (venda) ou 6 h (recompra).
+BRAIN_PIVOT_SELL_AFTER_S = 24 * 3600.0
+BRAIN_PIVOT_BUY_AFTER_S = 6 * 3600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -884,10 +888,11 @@ def _pivot_loss(snap: Snapshot, lot: Lot, cap: float) -> float:
 
 def _sell_pivot_ok(snap: Snapshot, lot: Lot, done_today: int) -> bool:
     if lot.id in snap.knobs.pivots:
-        # O cérebro decidiu este lote (seção 7, item 4): None = sem pivô; com perda, pivota assim
-        # que o lote estiver travado (a tendência foi o que ele pesou), no limite do dia.
+        # O cérebro decidiu este lote (seção 7, item 4): None = sem pivô; com perda, pivota quando
+        # o lote está travado há 24 h (a tendência foi o que ele pesou), no limite do dia.
         return (snap.knobs.pivots[lot.id] is not None and done_today < PIVOT_SELL_PER_DAY
-                and lot.flag_since is not None)  # fmt: skip
+                and lot.flag_since is not None
+                and snap.now - lot.flag_since >= BRAIN_PIVOT_SELL_AFTER_S)  # fmt: skip
     t = snap.trend
     return (
         done_today < PIVOT_SELL_PER_DAY
@@ -905,6 +910,7 @@ def _buy_pivot_ok(snap: Snapshot, lot: Lot, competitive: int, done_today: int) -
             snap.knobs.pivots[lot.id] is not None
             and done_today < PIVOT_BUY_PER_DAY
             and lot.flag_since is not None
+            and snap.now - lot.flag_since >= BRAIN_PIVOT_BUY_AFTER_S
             and competitive <= math.floor(sale * (1 + _pivot_loss(snap, lot, PIVOT_BUY_LOSS)))
         )
     t = snap.trend

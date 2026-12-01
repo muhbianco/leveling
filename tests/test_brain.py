@@ -21,7 +21,7 @@ from app.brain.client import SCHEMA, CallResult, ClaudeAdvisor, cost_usd
 from app.brain.runner import ADVICE_TTL_S, MERGE_S, REVIEW_WAIT_S, BrainRunner, KnobBoard
 from app.market import engine
 from app.market.feed import MarketFeed
-from app.market.ledger import Ledger, LlmCall, Lot, LotState, PricePoint
+from app.market.ledger import KnobRow, Ledger, LlmCall, Lot, LotState, PricePoint
 from app.market.modals import ModalButton, ModalInfo, ModalRule, ModalRules, rule_for
 from app.market.model import ACTIVE, ExchangeOrder, Side
 from app.market.runner import RunnerState
@@ -87,6 +87,48 @@ def test_pivot_needs_a_stuck_lot_and_keeps_the_loss_cap() -> None:
     assert {r.target: r.value for r in rows} == {"1": 0.05, "3": 0.03}
     assert any("lote 2: lote não está travado" in c for c in cut)
     assert any("lote 9: lote não existe" in c for c in cut)
+
+
+def test_brain_pivot_is_cut_when_the_lot_cannot_get_ripe_in_time() -> None:
+    # Revisão de 01/12: o motor só pivota venda travada há 24 h (recompra, 6 h). O ajuste vale
+    # 12 h: serve para o lote que chega lá nesse prazo; antes disso é cedo para decidir.
+    lots = {
+        1: lot(1, flag_since=NOW - 5 * HOUR),
+        2: lot(2, flag_since=NOW - 14 * HOUR),
+        3: lot(3, state=LotState.BUYING, cost=None, sale=780_000, flag_since=NOW - HOUR),
+    }
+    advice = make_advice(pivos=[{"lote": i, "aceita": True, "perda_max": 0.02} for i in (1, 2, 3)])
+    rows, cut = adv.to_rows(advice, NOW, None, lots)
+    assert sorted(r.target for r in rows) == ["2", "3"]
+    assert any("lote 1: travado há 5 h (o motor pivota com 24 h)" in c for c in cut)
+    # Negar o pivô vale a qualquer hora.
+    deny = make_advice(pivos=[{"lote": 1, "aceita": False, "perda_max": 0}])
+    assert [r.value for r in adv.to_rows(deny, NOW, None, lots)[0]] == [None]
+
+
+def test_pause_is_capped_at_twelve_hours_per_side_a_day() -> None:
+    # Revisão de 01/12: renovar a pausa a cada chamada segurava as recompras sem fim. Somadas, no
+    # máximo 12 h por lado em 24 h (pausas sobrepostas contam uma vez).
+    past = [KnobRow("pausa", "compra", None, NOW - 10 * HOUR, NOW - 3 * HOUR, 1),
+            KnobRow("pausa", "compra", None, NOW - 8 * HOUR, NOW - HOUR, 2),
+            KnobRow("pausa", "venda", None, NOW - 30 * HOUR, NOW - 20 * HOUR, 3)]  # fmt: skip
+    assert adv.paused_hours(past, "compra", NOW) == pytest.approx(9.0)
+    assert adv.paused_hours(past, "venda", NOW) == pytest.approx(4.0)  # só o que cai nas 24 h
+    rows, cut = adv.to_rows(make_advice(pausa={"lado": "compra", "horas": 12}), NOW, None, {},
+                            recent=past)  # fmt: skip
+    assert [(r.kind, r.until - r.at) for r in rows] == [("pausa", 3 * HOUR)]
+    assert any("cortada para 3 h" in c for c in cut)
+    full = [
+        *past,
+        KnobRow("pausa", "compra", None, NOW - HOUR, NOW, 4),
+        KnobRow("pausa", "compra", None, NOW - 20 * HOUR, NOW - 18 * HOUR, 5),
+    ]
+    rows, cut = adv.to_rows(make_advice(pausa={"lado": "compra", "horas": 2}), NOW, None, {},
+                            recent=full)  # fmt: skip
+    assert rows == [] and any("descartada" in c for c in cut)
+    rows, _ = adv.to_rows(make_advice(pausa={"lado": "venda", "horas": 12}), NOW, None, {},
+                          recent=full)  # fmt: skip
+    assert [(r.target, r.until - r.at) for r in rows] == [("venda", 8 * HOUR)]
 
 
 def test_knobs_take_the_newest_row_and_drop_expired_ones() -> None:
@@ -172,6 +214,32 @@ def test_market_triggers_respect_each_wait() -> None:
     marks = {"fills": NOW - 30 * 60, "isca": NOW - 3 * HOUR, "lote:1": NOW - HOUR}
     again = trg.market_triggers(NOW, [], fills, book(750_000, 745_000), lots, marks)
     assert sorted(t.key for t in again) == ["isca", "lote:2"]
+
+
+def watching(
+    hours: float = 6.5, step_min: int = 10, gap_at: float | None = None
+) -> list[PricePoint]:
+    out: list[PricePoint] = []
+    t = NOW - hours * HOUR
+    while t <= NOW:
+        if gap_at is None or not (gap_at <= t < gap_at + 40 * 60):
+            out.append(PricePoint(t, 760_000, 660_000))
+        t += step_min * 60
+    return out
+
+
+def test_stall_fires_after_six_hours_without_fills_while_watching() -> None:
+    # Revisão de 01/12 (dono: "a ideia do cérebro é principalmente manter o lucro girando").
+    found = trg.stalled(watching(), [], NOW)
+    assert found is not None and found.key == "giro"
+    assert trg.stalled(watching(), [NOW - 2 * HOUR], NOW) is None  # encheu
+    assert trg.stalled(watching(hours=3), [], NOW) is None  # olhando há pouco (reinício)
+    assert trg.stalled(watching(gap_at=NOW - 3 * HOUR), [], NOW) is None  # masmorra / fora
+    assert trg.stalled(watching()[:-4], [], NOW) is None  # sem leitura recente
+    # Na lista do mercado, com a espera de 6 h.
+    keys = [t.key for t in trg.market_triggers(NOW, watching(), [], [], [], {}, [])]
+    assert keys == ["giro"]
+    assert trg.market_triggers(NOW, watching(), [], [], [], {"giro": NOW - HOUR}, []) == []
 
 
 def test_daily_review_once_after_nine() -> None:
@@ -506,6 +574,18 @@ async def test_market_triggers_wait_the_merge_window(make: Any) -> None:
     assert len(w.advisor.prompts) == 2
     fired = w.ledger.llm_calls(1)[0]["triggers"]
     assert [t["key"] for t in fired] == [f"lote:{lots[1].id}"]
+
+
+async def test_stalled_turnover_calls_the_brain(make: Any) -> None:
+    w = make([make_advice()])
+    await w.flags.set(market=True)
+    for p in watching():
+        w.ledger.record_prices(w.clock.now - (NOW - p.at), p.best_ask, p.best_bid)
+    await w.runner.tick()
+    assert len(w.advisor.prompts) == 1
+    fired = w.ledger.llm_calls(1)[0]["triggers"]
+    assert [t["kind"] for t in fired] == ["giro"]
+    assert '"kind":"giro"' in w.advisor.prompts[0]
 
 
 async def test_review_waits_for_a_materials_read_after_nine(make: Any) -> None:

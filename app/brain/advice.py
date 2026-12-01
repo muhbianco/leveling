@@ -28,6 +28,10 @@ RANGES: Mapping[str, tuple[float, float]] = {
 }
 KNOB_HOURS = (1, 24)
 PAUSE_HOURS = (1, 12)
+# Pausa somada de um lado nas últimas 24 h (revisão de 01/12): renovar a cada chamada segurava as
+# recompras (ou as vendas) por tempo indefinido, contra o giro.
+PAUSE_DAY_MAX_H = 12
+DAY_S = 24 * HOUR_S
 CEILING_HOURS = (1, 12)
 PIVOT_HOURS = 12
 KEY_CEILING_RANGE = (0.50, materials.KEY_CEILING_SHARE)
@@ -112,14 +116,33 @@ def _hours(value: int, bounds: tuple[int, int]) -> int:
     return int(_clamp(value, (bounds[0], bounds[1])))
 
 
+def paused_hours(recent: Sequence[KnobRow], side: str, now: float) -> float:
+    """Horas em que `side` esteve pausado nas últimas 24 h (pausas sobrepostas contam uma vez)."""
+    spans = sorted(
+        (max(r.at, now - DAY_S), min(r.until, now))
+        for r in recent
+        if r.kind == "pausa" and r.target == side
+    )
+    total = 0.0
+    end = now - DAY_S
+    for start, stop in spans:
+        start = max(start, end)
+        if stop > start:
+            total += stop - start
+            end = stop
+    return total / HOUR_S
+
+
 def to_rows(
     advice: Advice,
     now: float,
     mid: float | None,
     lots: Mapping[int, Lot],
     call_id: int | None = None,
+    recent: Sequence[KnobRow] = (),
 ) -> tuple[list[KnobRow], list[str]]:
-    """Os ajustes da resposta, já cortados nas faixas, e o que foi cortado ou descartado."""
+    """Os ajustes da resposta, já cortados nas faixas, e o que foi cortado ou descartado.
+    `recent`: os ajustes das últimas 24 h (para o teto da pausa)."""
     rows: list[KnobRow] = []
     cut: list[str] = []
 
@@ -135,7 +158,18 @@ def to_rows(
             cut.append(f"{a.botao} {a.valor} cortado para {value}")
         add(a.botao, "", value, _hours(a.horas, KNOB_HOURS))
     if advice.pausa is not None:
-        add("pausa", advice.pausa.lado, None, _hours(advice.pausa.horas, PAUSE_HOURS))
+        side = advice.pausa.lado
+        used = paused_hours(recent, side, now)
+        left = math.floor(PAUSE_DAY_MAX_H - used + 1e-9)
+        hours = _hours(advice.pausa.horas, PAUSE_HOURS)
+        if left < PAUSE_HOURS[0]:
+            cut.append(f"pausa de {side} descartada: {used:.0f} h pausada nas últimas 24 h "
+                       f"(teto {PAUSE_DAY_MAX_H} h)")  # fmt: skip
+        else:
+            if hours > left:
+                cut.append(f"pausa de {side} cortada para {left} h ({used:.0f} h nas últimas 24 h)")
+                hours = left
+            add("pausa", side, None, hours)
     if advice.teto_compra is not None:
         if mid is None:
             cut.append("teto de compra sem meio do book: descartado")
@@ -156,6 +190,14 @@ def to_rows(
             continue
         if not p.aceita:
             add("pivo", str(p.lote), None, PIVOT_HOURS)
+            continue
+        need = (engine.BRAIN_PIVOT_BUY_AFTER_S if lot.state is LotState.BUYING
+                else engine.BRAIN_PIVOT_SELL_AFTER_S)  # fmt: skip
+        # O motor só pivota com o lote travado há `need`; o ajuste vale 12 h, então serve para o
+        # lote que chega lá dentro da validade. Antes disso, é cedo demais para decidir.
+        if now - lot.flag_since + PIVOT_HOURS * HOUR_S < need:
+            cut.append(f"pivô do lote {p.lote}: travado há {(now - lot.flag_since) / HOUR_S:.0f} h "
+                       f"(o motor pivota com {need / HOUR_S:.0f} h)")  # fmt: skip
             continue
         cap = engine.PIVOT_BUY_LOSS if lot.state is LotState.BUYING else engine.PIVOT_SELL_LOSS
         loss = _clamp(p.perda_max if math.isfinite(p.perda_max) else 0.0, (0.0, cap))

@@ -903,7 +903,7 @@ def test_brain_moves_the_hold_share_and_the_ladder_step() -> None:
 
 
 def test_brain_decides_the_pivot_of_a_stuck_lot() -> None:
-    stuck = lot(3, 10, 750_000, flag_since=NOW - 10 * 3600)
+    stuck = lot(3, 10, 750_000, flag_since=NOW - 30 * 3600)
     s = snap(simple_book(), [stuck], trend=Trend(0.05, 0))  # em alta: a regra fixa segura
     held = next(a for a in engine.plan(s).actions if a.lot_id == 3)
     assert not held.pivot and held.unit == 750_001
@@ -919,6 +919,17 @@ def test_brain_decides_the_pivot_of_a_stuck_lot() -> None:
     denied = next(a for a in engine.plan(with_knobs(stuck_old, pivots={3: None})).actions
                   if a.lot_id == 3)  # fmt: skip
     assert not denied.pivot and denied.unit == 750_001
+
+
+def test_brain_pivot_waits_for_the_lot_to_be_stuck_long_enough() -> None:
+    # Revisão de 01/12: o pivô do cérebro dispensa a tendência e as 72 h, mas não um lote que caiu
+    # há pouco: venda travada há 24 h, recompra há 6 h.
+    fresh = lot(3, 10, 750_000, flag_since=NOW - 10 * 3600)
+    s = with_knobs(snap(simple_book(), [fresh], trend=Trend(0.05, 0)), pivots={3: 0.05})
+    early = next(a for a in engine.plan(s).actions if a.lot_id == 3)
+    assert not early.pivot and early.unit == 750_001
+    ripe = replace(s, lots=(replace(fresh, flag_since=NOW - engine.BRAIN_PIVOT_SELL_AFTER_S),))
+    assert next(a for a in engine.plan(ripe).actions if a.lot_id == 3).pivot
 
 
 def test_brain_bait_line_is_used_by_the_quote() -> None:
