@@ -9,6 +9,8 @@
   um prazo total de 900 s. A chamada roda na tarefa do cérebro, nunca no laço do mercado.
 - O prompt de sistema leva `cache_control` (5 min): paga quando as chamadas vêm em sequência.
 - Nada de segredo no prompt: só o estado do mercado e os apelidos públicos do book.
+- A chave vem do arquivo de segredos, relido a cada chamada (`key_source`): trocar a chave não pede
+  restart, e ela nunca passa pelo Env do processo (o Portainer e o docker inspect mostram o Env).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -64,6 +67,10 @@ class Advisor(Protocol):
     @property
     def effort(self) -> str: ...
 
+    def has_key(self) -> bool:
+        """Lê o arquivo de segredos: chamar fora do laço (`asyncio.to_thread`)."""
+        ...
+
     async def advise(self, system: str, prompt: str) -> CallResult: ...
 
 
@@ -74,14 +81,30 @@ def cost_usd(model: str, input_tokens: int, output_tokens: int, read: int, write
 
 
 class ClaudeAdvisor:
-    def __init__(self, api_key: str, model: str, effort: Effort) -> None:
+    def __init__(self, key_source: Callable[[], str], model: str, effort: Effort) -> None:
         if model not in PRICES:
             raise ValueError(f"modelo sem preço conhecido: {model}")
         self.model = model
         self.effort: Effort = effort
+        self._key_source = key_source
+        self._key = ""
+        self._client: AsyncAnthropic | None = None
+
+    def has_key(self) -> bool:
+        return bool(self._key_source())
+
+    async def _client_for(self, key: str) -> AsyncAnthropic:
+        """O cliente da chave atual; a chave trocada no arquivo ganha cliente novo."""
+        if self._client is not None and key == self._key:
+            return self._client
+        old = self._client
         self._client = AsyncAnthropic(
-            api_key=api_key, timeout=ATTEMPT_TIMEOUT_S, max_retries=MAX_RETRIES
+            api_key=key, timeout=ATTEMPT_TIMEOUT_S, max_retries=MAX_RETRIES
         )
+        self._key = key
+        if old is not None:
+            await old.close()
+        return self._client
 
     async def advise(self, system: str, prompt: str) -> CallResult:
         started = time.monotonic()
@@ -92,9 +115,13 @@ class ClaudeAdvisor:
                 None, error, self.model, self.effort, latency_ms=latency, request_id=request_id
             )
 
+        key = await asyncio.to_thread(self._key_source)
+        if not key:
+            return failed("sem a chave da API (ANTHROPIC_API_KEY no secrets.env)")
+        client = await self._client_for(key)
         try:
             async with asyncio.timeout(DEADLINE_S):
-                message = await self._client.messages.create(
+                message = await client.messages.create(
                     model=self.model,
                     max_tokens=MAX_TOKENS,
                     system=[

@@ -20,7 +20,7 @@ from app.api import Services, build_router
 from app.auth import AuthService
 from app.brain.client import ClaudeAdvisor
 from app.brain.runner import BrainRunner, KnobBoard
-from app.config import Settings
+from app.config import Settings, read_secrets
 from app.display import Display
 from app.game import GameDriver
 from app.market.feed import MarketFeed
@@ -117,8 +117,10 @@ def runtime_factory(
                                   ui_lock, paused_by=dungeons.pause_reason,
                                   probe_path=slot_dir / "probe-forms-2.json", rules=rules,
                                   knobs=board.knobs)  # fmt: skip
-            key = cfg.anthropic_api_key.get_secret_value() if cfg.anthropic_api_key else ""
-            advisor = ClaudeAdvisor(key, cfg.brain_model, cfg.brain_effort) if key else None
+            # A chave vem do arquivo de segredos, relido a cada uso (nunca do Env da stack).
+            secrets_file = cfg.secrets_file
+            advisor = ClaudeAdvisor(lambda: read_secrets(secrets_file).anthropic_api_key,
+                                    cfg.brain_model, cfg.brain_effort)  # fmt: skip
             brain = BrainRunner(ledger, feed, market, flags, store, rules, board, advisor,
                                 cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
             await brain.load()

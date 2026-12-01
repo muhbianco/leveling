@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_ISSUER = "https://accounts.google.com"
@@ -26,6 +26,7 @@ SECRET_KEYS = (
     "DATA_KEY",
     "WUZAPI_BASE_URL",
     "WUZAPI_SESSION_TOKEN",
+    "ANTHROPIC_API_KEY",
 )
 
 logger = logging.getLogger(__name__)
@@ -106,8 +107,8 @@ class Settings(BaseSettings):
     market_max_interval_s: float = Field(default=900.0, ge=60, le=3600)
 
     # Cérebro do mercado (F5, plano seção 7): o Claude pela API, só por gatilho. Sem a chave o
-    # cérebro fica parado e diz por quê no painel. A chave vem do Env da stack (nunca do git).
-    anthropic_api_key: SecretStr | None = None
+    # cérebro fica parado e diz por quê no painel. A chave vem do arquivo de segredos
+    # (`Secrets.anthropic_api_key`), nunca do Env: o Env aparece no Portainer e no docker inspect.
     brain_model: Literal["claude-opus-5-5", "claude-sonnet-5-5"] = "claude-opus-5-5"
     brain_effort: Literal["low", "medium", "high", "xhigh", "max"] = "xhigh"
     # Teto duro pelo custo medido (dono, 29/11): US$ 2,30 por dia e US$ 70 por mês (fuso do Brasil).
@@ -242,6 +243,8 @@ class Secrets:
     # WuzAPI (sessão do MegaPromoOz, a mesma do sesi-vagas): manda o pedido de acesso ao dono.
     wuzapi_base_url: str = ""
     wuzapi_session_token: str = field(default="", repr=False)
+    # Chave da API do Claude para o cérebro do mercado (F5); vazia = cérebro parado.
+    anthropic_api_key: str = field(default="", repr=False)
 
     @property
     def has_game_credentials(self) -> bool:
@@ -281,4 +284,5 @@ def read_secrets(path: Path) -> Secrets:
         version=version,
         wuzapi_base_url=values["WUZAPI_BASE_URL"].strip(),
         wuzapi_session_token=values["WUZAPI_SESSION_TOKEN"].strip(),
+        anthropic_api_key=values["ANTHROPIC_API_KEY"].strip(),
     )

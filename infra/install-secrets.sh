@@ -6,6 +6,7 @@
 #   install-secrets.sh --ensure-data-key  não pergunta nada: só gera a DATA_KEY se faltar
 #   install-secrets.sh --wuzapi           não pergunta nada: copia URL e token da SESSÃO da WuzAPI
 #                                         do MegaPromoOz (o token de admin não sai de lá)
+#   install-secrets.sh --anthropic        pergunta só a ANTHROPIC_API_KEY (sem eco)
 #
 #   GAME_USERNAME         caçador do dono (vazio = o dono cadastra pelo painel, como os jogadores)
 #   GAME_PASSWORD         senha do jogo do dono
@@ -14,14 +15,17 @@
 #                         NUNCA trocar: as senhas já guardadas deixam de abrir (o painel pede de novo)
 #   WUZAPI_BASE_URL       WuzAPI interna (rede chatbot-net), para o pedido de acesso no WhatsApp
 #   WUZAPI_SESSION_TOKEN  token da sessão do MegaPromoOz (a mesma que o sesi-vagas usa)
+#   ANTHROPIC_API_KEY     chave da API do Claude do cérebro do mercado (F5); vazia = cérebro parado.
+#                         Fica aqui, não no Env da stack: o Env aparece no Portainer e no inspect
 set -euo pipefail
 
 DIR=/root/leveling-secrets
 OUT=$DIR/secrets.env
 APP_UID=1001  # usuário do container (Dockerfile)
 WUZAPI=${WUZAPI_ENV:-/root/.megapromooz-wuzapi.env}
-ASKED=(GAME_USERNAME GAME_PASSWORD GOOGLE_CLIENT_SECRET)
+ASKED=(GAME_USERNAME GAME_PASSWORD GOOGLE_CLIENT_SECRET ANTHROPIC_API_KEY)
 COPIED=(WUZAPI_BASE_URL WUZAPI_SESSION_TOKEN)
+# Toda chave do arquivo tem de estar aqui: o arquivo é regravado só com elas.
 KEYS=("${ASKED[@]}" DATA_KEY "${COPIED[@]}")
 
 MODE=ask
@@ -29,7 +33,8 @@ case "${1:-}" in
   "") ;;
   --ensure-data-key) MODE=ensure ;;
   --wuzapi) MODE=wuzapi ;;
-  *) echo "uso: $0 [--ensure-data-key | --wuzapi]" >&2; exit 2 ;;
+  --anthropic) MODE=anthropic; ASKED=(ANTHROPIC_API_KEY) ;;
+  *) echo "uso: $0 [--ensure-data-key | --wuzapi | --anthropic]" >&2; exit 2 ;;
 esac
 
 current() {  # chave -> valor atual do arquivo, sem ecoar
@@ -44,7 +49,7 @@ for key in "${KEYS[@]}"; do
   values[$key]=$(current "$key")
 done
 
-if [ "$MODE" = ask ]; then
+if [ "$MODE" = ask ] || [ "$MODE" = anthropic ]; then
   for key in "${ASKED[@]}"; do
     hint=""
     [ -n "${values[$key]}" ] && hint=" (Enter mantém o atual)"
@@ -76,6 +81,10 @@ if [ -z "${values[DATA_KEY]}" ]; then
 fi
 
 [ -n "${values[GOOGLE_CLIENT_SECRET]}" ] || echo "aviso: GOOGLE_CLIENT_SECRET vazio — o login do painel não funciona"
+if [ -n "${values[ANTHROPIC_API_KEY]}" ] && [[ "${values[ANTHROPIC_API_KEY]}" != sk-ant-* ]]; then
+  echo "ABORT: ANTHROPIC_API_KEY não começa com sk-ant-"; exit 1
+fi
+[ -n "${values[ANTHROPIC_API_KEY]}" ] || echo "aviso: ANTHROPIC_API_KEY vazia — o cérebro do mercado fica parado"
 
 install -d -m 700 -o "$APP_UID" -g "$APP_UID" "$DIR"
 tmp=$(mktemp "$DIR/.secrets.XXXXXX")

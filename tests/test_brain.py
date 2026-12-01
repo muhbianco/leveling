@@ -223,11 +223,30 @@ def message(text: str, stop: str = "end_turn") -> SimpleNamespace:
                            stop_reason=stop, _request_id="req_1")  # fmt: skip
 
 
-def advisor_with(reply: Any) -> tuple[ClaudeAdvisor, FakeMessages]:
-    advisor = ClaudeAdvisor("chave-de-teste", "claude-opus-5-5", "xhigh")
+def advisor_with(reply: Any, key: str = "chave-de-teste") -> tuple[ClaudeAdvisor, FakeMessages]:
+    advisor = ClaudeAdvisor(lambda: key, "claude-opus-5-5", "xhigh")
     fake = FakeMessages(reply)
+    advisor._key = "chave-de-teste"
     advisor._client = SimpleNamespace(messages=fake)  # type: ignore[assignment]
     return advisor, fake
+
+
+async def test_advisor_without_the_key_in_the_file_does_not_call() -> None:
+    advisor, fake = advisor_with(message("{}"), key="")
+    result = await advisor.advise("s", "e")
+    assert result.advice is None and "secrets.env" in (result.error or "")
+    assert fake.kwargs == {} and not advisor.has_key()
+
+
+async def test_advisor_rereads_the_key_and_swaps_the_client() -> None:
+    # A chave vem do arquivo a cada chamada: trocar no secrets.env não pede restart.
+    keys = ["sk-ant-um"]
+    advisor = ClaudeAdvisor(lambda: keys[0], "claude-opus-5-5", "xhigh")
+    first = await advisor._client_for("sk-ant-um")
+    assert await advisor._client_for("sk-ant-um") is first
+    second = await advisor._client_for("sk-ant-dois")
+    assert second is not first
+    await second.close()
 
 
 async def test_advise_sends_effort_schema_and_cache_and_parses() -> None:
@@ -292,6 +311,10 @@ class FakeAdvisor:
     prompts: list[str] = field(default_factory=list)
     model: str = "claude-opus-5-5"
     effort: str = "xhigh"
+    key: bool = True
+
+    def has_key(self) -> bool:
+        return self.key
 
     async def advise(self, system: str, prompt: str) -> CallResult:
         self.prompts.append(prompt)
@@ -369,6 +392,18 @@ async def test_off_or_without_key_does_not_call(make: Any) -> None:
     w2 = make(with_key=False)
     await w2.runner.tick()
     assert "ANTHROPIC_API_KEY" in w2.runner.state.reason
+
+
+async def test_key_missing_from_the_file_stops_the_brain_until_it_comes(make: Any) -> None:
+    w = make()
+    w.advisor.key = False
+    await w.runner.tick()
+    assert w.runner.state.state == "parado" and "secrets.env" in w.runner.state.reason
+    assert w.runner.status()["model"] is None
+    w.advisor.key = True  # o dono rodou o install-secrets.sh --anthropic: sem restart
+    await w.runner.tick()
+    assert w.runner.state.state == "esperando"
+    assert w.runner.status()["model"] == "claude-opus-5-5"
 
 
 async def test_question_goes_with_the_market_state_and_is_answered(make: Any) -> None:
@@ -605,6 +640,9 @@ async def test_owner_actions_do_not_wait_for_a_call_in_flight(make: Any) -> None
     class SlowAdvisor:
         model: str = "claude-opus-5-5"
         effort: str = "xhigh"
+
+        def has_key(self) -> bool:
+            return True
 
         async def advise(self, system: str, prompt: str) -> CallResult:
             await gate.wait()

@@ -17,6 +17,7 @@ import logging
 from pathlib import Path
 
 from app.config import Settings
+from app.procenv import child_env
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ class Display:
                 *argv,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=child_env(),  # o Env do keeper não vai para o X nem para o VNC (app.procenv)
             )
             self._procs[name] = proc
             code = await proc.wait()

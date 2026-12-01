@@ -16,7 +16,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import re
 import shutil
 import time
@@ -30,6 +29,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.config import Settings
 from app.policy import SIGNAL_STALE_SECONDS, BlockMatcher, Observation, Screen, locale_texts
+from app.procenv import child_env
 from app.state import write_json_atomic
 
 logger = logging.getLogger(__name__)
@@ -239,20 +239,19 @@ class GameDriver:
         args = [*CHROMIUM_ARGS, f"--window-size={width},{height}"]
         if self._proxy_pac:
             args.append(f"--proxy-pac-url={self._proxy_pac}")
+        # Ambiente fechado (app.procenv): o Chromium abre página de terceiro e não herda o Env do
+        # keeper. No Linux o idioma da interface vem do LANGUAGE (o --lang não vale): pt-BR como a
+        # página, então o Chromium não oferece o Tradutor por cima do jogo.
+        env: dict[str, str | float | bool] = {
+            **child_env({"DISPLAY": self._display, "LANGUAGE": "pt_BR:pt", "LANG": "pt_BR.UTF-8"})
+        }
         ctx = await self._pw.chromium.launch_persistent_context(
             user_data_dir=str(profile),
             headless=False,
             no_viewport=True,
             locale="pt-BR",
             args=args,
-            # No Linux o idioma da interface vem do LANGUAGE (o --lang não vale): pt-BR como a
-            # página, então o Chromium não oferece o Tradutor por cima do jogo.
-            env={
-                **os.environ,
-                "DISPLAY": self._display,
-                "LANGUAGE": "pt_BR:pt",
-                "LANG": "pt_BR.UTF-8",
-            },
+            env=env,
             handle_sigint=False,
             handle_sigterm=False,
             handle_sighup=False,

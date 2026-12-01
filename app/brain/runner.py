@@ -158,8 +158,8 @@ class BrainRunner:
         if not self._flags.flags.brain:
             await self._set("desligado", "cérebro desligado no painel")
             return TICK_S
-        if self._advisor is None:
-            await self._set("parado", "sem a chave da API (ANTHROPIC_API_KEY no Env da stack)")
+        if self._advisor is None or not await asyncio.to_thread(self._advisor.has_key):
+            await self._set("parado", "sem a chave da API (ANTHROPIC_API_KEY no secrets.env)")
             return TICK_S
         await self._step(now)
         return TICK_S
@@ -481,12 +481,14 @@ class BrainRunner:
         pending = next((c for c in calls if c["status"] == "conselho"), None)
         day = self._ledger.llm_cost_since(trg.brt_day_start(now))
         month = self._ledger.llm_cost_since(trg.brt_month_start(now))
+        advisor = self._advisor if self._advisor is not None and self._advisor.has_key() else None
         return {
             "state": s.state,
             "reason": s.reason,
             "since": s.since,
-            "model": None if self._advisor is None else self._advisor.model,
-            "effort": None if self._advisor is None else self._advisor.effort,
+            # Sem chave no arquivo, o painel mostra o cérebro sem modelo (como antes da chave).
+            "model": None if advisor is None else advisor.model,
+            "effort": None if advisor is None else advisor.effort,
             "cost": {
                 "day": round(day, 4),
                 "month": round(month, 4),

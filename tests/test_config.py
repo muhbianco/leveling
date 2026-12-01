@@ -61,3 +61,14 @@ def test_wuzapi_comes_from_the_secrets_file(tmp_path: Path) -> None:
     secrets = read_secrets(path)
     assert (secrets.wuzapi_base_url, secrets.wuzapi_session_token) == ("http://w:8080", "tok")
     assert "tok" not in repr(secrets)
+
+
+def test_brain_key_comes_from_the_secrets_file_not_settings(tmp_path: Path) -> None:
+    # 01/12: a chave esteve no Env da stack (visível no Portainer e no docker inspect, herdada
+    # pelo Chromium). O lugar dela é o arquivo montado read-only, como os outros segredos.
+    path = tmp_path / "secrets.env"
+    path.write_text("ANTHROPIC_API_KEY= sk-ant-teste \n", encoding="utf-8")
+    secrets = read_secrets(path)
+    assert secrets.anthropic_api_key == "sk-ant-teste"
+    assert "sk-ant" not in repr(secrets)
+    assert "anthropic_api_key" not in Settings.model_fields

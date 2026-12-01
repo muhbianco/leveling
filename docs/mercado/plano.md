@@ -377,10 +377,11 @@ app/market/
   disparo; não é teto de gasto).
 - **Segredo:** `ANTHROPIC_API_KEY` no arquivo de segredos do keeper, relido a cada uso como os
   outros.
-  - É a mesma chave da api-agents e do study-bot.
-  - Um script **na hel1** copia o valor do Env do serviço da api-agents para o arquivo do keeper,
-    como o `install-secrets.sh --wuzapi` faz com a WuzAPI (um `--anthropic` novo).
+  - O `install-secrets.sh --anthropic` pede a chave sem eco. A api-agents tem a chave inline no
+    YAML, não no Env, e não há de onde copiá-la.
   - O valor nunca passa pelo Claude nem aparece em log.
+  - Os processos filhos (Chromium, Xvfb, VNC) recebem só uma lista fechada do ambiente
+    (`app/procenv.py`).
 - **Dependências novas:**
   - `protobuf`: decodificar o protocolo do jogo com o esquema dele;
   - `anthropic`: SDK oficial, a mesma versão da api-agents;
@@ -1060,8 +1061,12 @@ regra de tela, decidida no código.
 - As masmorras esperam a luta acabar. Sair, entrar ou voltar no meio dela mexeria no Coliseu.
 
 **Para ligar:**
-1. A `ANTHROPIC_API_KEY` entra no Env da stack com `infra/set_brain_key.py --from <arquivo>` na
-   hel1. O dono cria o arquivo e o valor nunca passa pelo Claude.
+1. A `ANTHROPIC_API_KEY` entra no arquivo de segredos com `infra/install-secrets.sh --anthropic`
+   na hel1. O script pede a chave sem eco, e o valor nunca passa pelo Claude. O keeper relê o
+   arquivo a cada uso, então não precisa reiniciar.
+   - **Nunca no Env da stack.** O Env aparece no Portainer e no `docker inspect`, e antes do
+     `app/procenv.py` o Chromium herdava a variável.
+   - Em 01/12 ela ficou no Env por algumas horas, até o dono avisar.
 2. Depois do deploy, ligar "Cérebro" no painel. A 1ª semana fica em modo conselho ("Aplicar
    sozinho" desligado).
 3. Validar a 1ª chamada real: custo e tokens no painel, `request_id` no log
