@@ -388,3 +388,117 @@ def test_market_window_closes_by_x_then_by_escape_in_a_fight(tmp_path: Path) -> 
     out = _close_market(tmp_path, "state.xWorks = false; state.escCloses = false;")
     assert out["log"] == ["x", "tecla:Escape", "fecha_menu"]
     assert out["r"] == {"ok": False, "why": "janela_aberta"}
+
+
+# Compra de chave pela vitrine (01/12 10:40 ao vivo): o COMPRAR redesenha o MESMO modal com
+# "Voltar" e "Confirmar compra" (bundle público de 01/12: market.actions.buy, common.back,
+# market.detail.confirm_purchase; o confirmar também é `.mkComprar`, elemento novo). O total sai
+# por extenso (Intl pt-BR). O script antigo procurava a confirmação noutro modal e deixava a janela
+# aberta, parando o mercado.
+_BUY_DOM = """
+const log = [];
+const state = {confirmTotal: '3.200.000'};
+const box = (on) => ({width: on ? 100 : 0});
+globalThis.Event = class { constructor(type) { this.type = type; } };
+globalThis.KeyboardEvent = class {
+  constructor(type, init) { this.type = type; this.key = init.key; }
+};
+globalThis.window = {dispatchEvent: (e) => { log.push('tecla:' + e.key); }};
+const times = ' 100.000 \\u00d7 ';
+class FakeInput {
+  constructor(max) { this.max = String(max); this._v = String(max); }
+  dispatchEvent() { return true; }
+}
+Object.defineProperty(FakeInput.prototype, 'value', {
+  get() { return this._v; }, set(v) { this._v = String(v); }, configurable: true,
+});
+globalThis.HTMLInputElement = FakeInput;
+const modals = [];
+function button(label, cls, onClick) {
+  const b = {innerText: label, disabled: false, isConnected: true, cls,
+             getBoundingClientRect: () => box(b.isConnected),
+             click: () => { log.push(label); onClick(); }};
+  return b;
+}
+function detail() {
+  const qty = new FakeInput(73);
+  const m = {open: true, step: 'form', buttons: [], classes: ['slModal', 'mkModalCard']};
+  const header = 'CHAVE DO OGRO TIRANO Épico · Tesouro · 73 unidades vendido por jshenrique 17h';
+  const total = () => (100000 * Number(qty.value)).toLocaleString('pt-BR');
+  Object.defineProperty(m, 'innerText', {get: () => m.step === 'form'
+    ? header + ' TOTAL ' + total() + times + qty.value
+    : header + ' Total ' + state.confirmTotal + times + qty.value});
+  Object.defineProperty(m, 'isConnected', {get: () => m.open});
+  m.getBoundingClientRect = () => box(m.open);
+  const render = () => {
+    m.buttons.forEach((b) => { b.isConnected = false; });
+    if (m.step === 'form') {
+      m.buttons = [button('Fechar', '', () => { m.open = false; }),
+                   button('COMPRAR', 'mkComprar', () => { m.step = 'confirm'; render(); })];
+    } else {
+      m.buttons = [button('Voltar', '', () => { m.step = 'form'; render(); }),
+                   button('Confirmar compra', 'mkComprar', () => { m.open = false; })];
+    }
+  };
+  render();
+  m.querySelector = (sel) => {
+    if (sel === 'input.mkQtdCompra') return qty;
+    if (sel === 'button.mkComprar') return m.buttons.find((b) => b.cls === 'mkComprar') || null;
+    if (sel === '.slModalClose') return null;
+    throw new Error('seletor inesperado no modal: ' + sel);
+  };
+  m.querySelectorAll = (sel) => {
+    if (sel === 'button') return m.buttons;
+    throw new Error('seletor inesperado no modal: ' + sel);
+  };
+  modals.push(m);
+}
+const part = (text) => ({innerText: text});
+const card = {getBoundingClientRect: () => box(true), click: () => { log.push('card'); detail(); },
+  querySelector: (sel) => ({'.mkCardNome': part('Chave do Ogro Tirano \\u00d773'),
+    '.mkCardPreco': part('100.000 cada'), '.mkCardPe': part('jshenrique 17h')})[sel]};
+const win = {querySelectorAll: (sel) => {
+  if (sel === 'button.mkCard') return [card];
+  throw new Error('seletor inesperado na janela: ' + sel);
+}};
+globalThis.document = {
+  querySelector: (sel) => (sel === '.slWin.slPanel-market' ? win : null),
+  querySelectorAll: (sel) => {
+    if (sel === '.slModal' || sel === '.slModal.mkModalCard') return modals.filter((m) => m.open);
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _buy(tmp_path: Path, setup: str) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "buy.js"
+    arg = json.dumps({"name": "Chave do Ogro Tirano", "seller": "jshenrique", "quote": "100.000",
+                      "quantity": 32, "total": "3.200.000", "until": 4102444800000})  # fmt: skip
+    source.write_text(
+        _BUY_DOM + setup + f"\n({ui.BUY_LISTING_JS})({arg}).then((r) => console.log("
+        "JSON.stringify({r, log, open: modals.filter((m) => m.open).length})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_key_purchase_confirms_in_the_same_modal_only_with_the_right_total(tmp_path: Path) -> None:
+    out = _buy(tmp_path, "")
+    assert out["log"] == ["card", "COMPRAR", "Confirmar compra"]
+    assert out["r"] == {"ok": True, "detail": ["confirmou"]} and out["open"] == 0
+    # O jogo abreviando o total ("3,2M") também cita a conta.
+    out = _buy(tmp_path, "state.confirmTotal = '3,2M';")
+    assert out["log"][-1] == "Confirmar compra" and out["open"] == 0
+    # Conta diferente da pedida: volta, fecha e nunca confirma; a janela não fica aberta.
+    out = _buy(tmp_path, "state.confirmTotal = '3.300.000';")
+    assert out["log"] == ["card", "COMPRAR", "Voltar", "Fechar"]
+    assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
+    assert out["r"]["detail"][-1] == "fechou" and out["open"] == 0

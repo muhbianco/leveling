@@ -182,6 +182,8 @@ PREPARE_JS = (
 # ela continua aberta (dono, 01/12: "quando eu entro em pvp o menu some, então precisa apertar esc
 # pra fechar as janelas"), manda o Esc do jogo (evento sintético, como os cliques). Se o Esc abriu o
 # menu geral (`.slGm`) em vez de fechar, o clique no fundo fecha o menu. Devolve x | esc | aberta.
+# Espera até 3 s por passo: com a CPU do keeper no teto (01/12, 3 slots jogando), 1,5 s mandava o
+# Esc com a janela ainda fechando pelo ✕, e o Esc abria o menu geral à toa.
 _CLOSE_WIN = """
   const closeWin = async (w) => {
     const open = () => !!w && w.isConnected !== false && vis(w);
@@ -192,9 +194,9 @@ _CLOSE_WIN = """
     if (!open()) return 'x';
     const x = w.querySelector('.slWinClose');
     if (x) x.click();
-    if (await gone(10)) return 'x';
+    if (await gone(20)) return 'x';
     window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
-    const closed = await gone(10);
+    const closed = await gone(20);
     const gm = [...document.querySelectorAll('.slGm')].find((g) => !g.hidden && vis(g));
     if (gm) gm.click();
     return closed ? 'esc' : 'aberta';
@@ -655,6 +657,10 @@ BUY_LISTING_JS = """async ({name, seller, quote, quantity, total, until}) => {
   // confirmação, com "Voltar"; o script antigo procurava outro modal, não achou, e a janela ficou
   // aberta parando o mercado). Confirma só se o passo cita o item e a conta (total, ou quantidade
   // e preço). Qualquer outra coisa: Voltar e Fechar, nunca deixa a janela aberta.
+  // Conferido no bundle público de 01/12 (panel-*.js) e nos textos /locales/pt-BR: o COMPRAR
+  // ("market.actions.buy") só redesenha o mesmo modal com "Voltar" ("common.back") e "Confirmar
+  // compra" ("market.detail.confirm_purchase", também `.mkComprar`, elemento novo); a dica do jogo
+  // é "Você revisa o valor antes de confirmar". O total sai por extenso (Intl pt-BR, "3.200.000").
   const labels = (root) => [...root.querySelectorAll('button')].filter(vis).map(txt);
   const byLabel = (root, re) => [...root.querySelectorAll('button')].filter(vis)
     .find((x) => re.test(txt(x)) && !x.disabled);
@@ -694,7 +700,7 @@ BUY_LISTING_JS = """async ({name, seller, quote, quantity, total, until}) => {
     if (sum < div) continue;
     for (const d of [0, 1, 2]) {
       const v = (sum / div).toFixed(d);
-      if (Number(v) * div === sum) short.push(v.replace('.', ',') + suf, v + suf);
+      if (Math.round(Number(v) * div) === sum) short.push(v.replace('.', ',') + suf, v + suf);
     }
     break;
   }
