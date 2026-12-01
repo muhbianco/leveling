@@ -973,8 +973,17 @@ class MarketRunner:
         if not step.ok:
             logger.info("vitrine %s: busca falhou (%s)", name, step.why)
             return None
-        if not await self._wait(functools.partial(_page_after, view, asked)):
-            logger.info("vitrine %s: a página não chegou", name)
+        # Só vale a página DA BUSCA: limpar filtros, Ouro e "Menor preço" trazem antes a página do
+        # mercado inteiro. Em 01/12 17:08 (logo depois do reinício, CPU cheia) ela chegou por
+        # último: "0 em ouro de outros, 24 na página de 5010", e a regra fixa pôs Pedra a 350.000
+        # e cancelou dois pedidos de chave "acima do teto de 180.000".
+        if not await self._wait(functools.partial(_page_for, view, asked, name)):
+            if _page_after(view, asked):
+                others = sorted({x.name for x in view.page if not _is_for(x, name)})[:3]
+                logger.info("vitrine %s: página sem o filtro da busca (%s na página de %s; %s)",
+                            name, len(view.page), view.page_total, ", ".join(others))  # fmt: skip
+            else:
+                logger.info("vitrine %s: a página não chegou", name)
             return None
         if step.why != "ordenado" and view.page_total > len(view.page):
             logger.info("vitrine sem ordem para %s: %s de %s", name, len(view.page),
@@ -1323,6 +1332,18 @@ def _summary(allowed: list[engine.Action], refused: list[guard.Refusal]) -> str:
 def _page_after(view: Any, at: float) -> bool:
     """A busca da vitrine voltou depois de `at`?"""
     return bool(view.page_at >= at)
+
+
+def _is_for(listing: Any, name: str) -> bool:
+    """O anúncio é do item buscado? A busca do jogo é por trecho do nome ("Pedra de Encantamento"
+    também traz a "Pedra de Encantamento Bruta"), então compara por trecho."""
+    return name.casefold() in str(listing.name or "").casefold()
+
+
+def _page_for(view: Any, at: float, name: str) -> bool:
+    """Chegou, depois de `at`, a página da busca de `name`: todos os anúncios com o nome buscado
+    (vazia vale: a busca não achou nada). A página do mercado inteiro não vale."""
+    return _page_after(view, at) and all(_is_for(x, name) for x in view.page)
 
 
 def _after(view: Any, at: float) -> bool:

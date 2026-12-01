@@ -14,6 +14,7 @@ from playwright.async_api import Error as PlaywrightError
 from app.brain.advice import BrainKnobs
 from app.config import Settings
 from app.market import engine, ui
+from app.market import runner as runner_mod
 from app.market.engine import Action, Kind
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger, LotState
@@ -62,6 +63,9 @@ class FakeBrowser:
     sorted_vitrine: bool = True
     # Busca da vitrine que não volta (01/12: sem saber se há Pedra, nada de regra fixa).
     vitrine_ok: bool = True
+    # A página do mercado inteiro (fixture `market_page`, 24 de 5794) chega DEPOIS da busca
+    # filtrada (01/12 17:08, logo depois do reinício).
+    stray_last: bool = False
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     my_orders: list[dict[str, Any]] = field(default_factory=list)
     # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
@@ -128,6 +132,8 @@ class FakeBrowser:
                 rows = self.vitrine.get(arg["name"], [])
                 page = {"listings": rows, "total": len(rows) + (0 if self.sorted_vitrine else 30)}
                 self.feed.on_frame(encode({"market_response": {"page": page}}))
+                if self.stray_last:
+                    self.feed.on_frame(frame("market_page"))
             return {"ok": True, "why": "ordenado" if self.sorted_vitrine else "sem_ordem"}
         if script == ui.BUY_LISTING_JS:
             self.calls.append(f"comprar:{arg['name']}:{arg['seller']}:{arg['quote']}:"
@@ -727,6 +733,60 @@ async def test_materials_never_buy_keys_when_the_vitrine_search_fails(
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
     assert "chaves esperam a cotação da Pedra" in w.runner.status()["materials_notes"]
     assert "vitrine Pedra de Encantamento: busca falhou (sem_busca)" in caplog.messages
+
+
+async def test_materials_ignore_a_vitrine_page_without_the_search_filter(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    # 01/12 17:08: a página do mercado inteiro chegou depois da busca filtrada e foi lida como
+    # "nenhuma Pedra em ouro": regra fixa, Pedra a 350.000 e dois pedidos de chave cancelados.
+    # Agora a leitura falha: nada de regra fixa, de anúncio nem de cancelamento.
+    w = world
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    w.browser.stray_last = True
+    w.browser.order_rows = {"Chave do Ogro Tirano": [key_order("Chave do Ogro Tirano", 175_000,
+                                                               200, "maraad")]}  # fmt: skip
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    with caplog.at_level("INFO", logger="app.market.runner"):
+        await w.runner.tick()
+    assert "vitrine:Pedra de Encantamento" in w.browser.calls
+    acted = ("anunciar:", "pedir:", "comprar:", "cancelar:")
+    assert not [c for c in w.browser.calls if c.startswith(acted)]
+    notes = w.runner.status()["materials_notes"]
+    assert "chaves esperam a cotação da Pedra" in notes
+    assert not any("regra fixa" in n for n in notes)
+    assert any(m.startswith("vitrine Pedra de Encantamento: página sem o filtro da busca "
+                            "(24 na página de 5794;") for m in caplog.messages)  # fmt: skip
+    # A busca filtrada por último (o normal) segue valendo.
+    w.browser.stray_last = False
+    w.browser.calls.clear()
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    assert [c for c in w.browser.calls if c.startswith("anunciar:")] == [
+        "anunciar:Pedra de Encantamento:254.999"
+    ]
+
+
+def test_a_search_page_is_one_with_only_the_item_searched() -> None:
+    # A busca do jogo é por trecho: a Pedra Bruta vem junto e não invalida a página.
+    @dataclass
+    class Row:
+        name: str
+
+    @dataclass
+    class View:
+        page: list[Row]
+        page_at: float = 10.0
+
+    assert runner_mod._page_for(View([Row("Pedra de Encantamento"),
+                                      Row("Pedra de Encantamento Bruta")]), 5.0,
+                                "Pedra de Encantamento")  # fmt: skip
+    assert runner_mod._page_for(View([]), 5.0, "Pedra de Encantamento")  # nada à venda
+    assert not runner_mod._page_for(View([Row("Pedra de Encantamento"), Row("Botas de Assassino")]),
+                                    5.0, "Pedra de Encantamento")  # fmt: skip
+    assert not runner_mod._page_for(View([], page_at=1.0), 5.0, "Pedra de Encantamento")
 
 
 def key_listing(name: str, unit: int, quantity: int, seller: str) -> dict[str, Any]:
