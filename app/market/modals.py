@@ -1,8 +1,9 @@
 """Modais do jogo que param as rotinas (G10) e os que o robô sabe fechar.
 
-Regra = o modal (classe própria do `.slModal` ou, sem ela, o título `h3.slModalTitle`) + o rótulo
-exato de um botão em `.slModalActions`. As do código ficam em `BUILTIN_RULES`; as do cérebro (F5,
-01/12) entram pelo `ModalRules.add` depois de passar no `rule_for`, e ficam no livro.
+Regra = o modal (classe própria do `.slModal` e o título `h3.slModalTitle` quando ele tem um; sem
+classe, só o título) + o rótulo exato de um botão em `.slModalActions`. As do código ficam em
+`BUILTIN_RULES`; as do cérebro (F5, 01/12) entram pelo `ModalRules.add` depois de passar no
+`rule_for`, e ficam no livro.
 
 O cérebro escolhe o botão, o código filtra (dono, 01/12: "Escolhe, código filtra"): só botão das
 ações do modal com rótulo de fechar (`CLOSE_LABELS`, lista fechada). Comprar, abrir, aceitar,
@@ -78,9 +79,11 @@ class ModalInfo:
 
     @property
     def signature(self) -> str:
-        """Identidade estável do modal para esperas e regras: a classe própria ou o título."""
+        """Identidade estável do modal para esperas e regras: a classe própria (com o título, se
+        tiver) ou o título."""
         if self.classes:
-            return "classe:" + self.classes[0]
+            tail = "|titulo:" + self.title if self.title else ""
+            return "classe:" + self.classes[0] + tail
         return "titulo:" + self.title if self.title else "texto:" + self.text[:60]
 
     def to_prompt(self) -> dict[str, Any]:
@@ -136,8 +139,10 @@ def rule_for(info: ModalInfo, index: int | None, name: str) -> ModalRule | str:
     if not info.classes and not info.title:
         return "modal sem classe nem título para reconhecer da próxima vez"
     nice = _norm(name)[:40] or info.title[:40] or "janela"
+    # A regra aprendida guarda o título junto da classe: a classe pode ser comum a vários modais
+    # (aviso, confirmação), e o "ok" escolhido num não vale para o outro (revisão de 01/12).
     if info.classes:
-        return ModalRule(info.classes[0], label, nice)
+        return ModalRule(info.classes[0], label, nice, info.title)
     return ModalRule("", label, nice, info.title)
 
 

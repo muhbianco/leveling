@@ -220,6 +220,24 @@ modal('e', 'slModal', 'OUTRA NOVIDADE', [['ENTENDI', true]], [], 'Outra novidade
     assert out["r"]["why"] == "modal" and out["r"]["unknown"][0]["title"] == "Outra novidade"
 
 
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_a_learned_class_rule_stays_on_its_own_title(tmp_path: Path) -> None:
+    # Revisão de 01/12: a classe do modal pode ser comum a vários avisos. O "ok" que o cérebro
+    # aprendeu no aviso de evento não confirma a outra janela da mesma classe.
+    setup = """
+modal('f', 'slModal slAviso', 'EVENTO Começou', [['OK', true]], [], 'Evento');
+modal('g', 'slModal slAviso', 'TROCAR DE CLASSE?', [['OK', true]], [], 'Trocar de classe');
+"""
+    info = modals.ModalInfo(("slAviso",), "Evento", "EVENTO Começou",
+                            (modals.ModalButton("OK", "acoes", True),))  # fmt: skip
+    rule = modals.rule_for(info, 0, "Evento")
+    assert isinstance(rule, modals.ModalRule) and rule.title == "Evento"
+    arg = _prepare_arg(modals.ModalRules([rule]).as_arg())
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == ["f:OK"]
+    assert out["r"]["why"] == "modal" and out["r"]["unknown"][0]["title"] == "Trocar de classe"
+
+
 # DOM mínimo do HUD (main-*.js lido em 01/12): dock `button.slHudDockBtn[data-cat]` + gaveta
 # `button.slHudDrawerItem`; na luta do Coliseu o CSS esconde o menu do HUD (largura 0) e o menu
 # geral `.slGm` abre pelo botão `button.slHudQbMenu` ou pelo Esc, com `button.slGmItem[data-id]`.
@@ -300,3 +318,73 @@ def test_market_opens_by_the_game_menu_during_a_coliseum_fight(tmp_path: Path) -
     out = _open_market(tmp_path, "state.arena = true; state.marketItem = false;")
     assert out["log"] == ["menu", "fecha_menu"]
     assert out["r"] == {"ok": False, "why": "sem_item_menu"}
+
+
+# Fechar janela (revisão de 01/12, dono: "quando eu entro em pvp o menu some, então precisa
+# apertar esc pra fechar as janelas"): pelo ✕; se ela continua aberta, o Esc do jogo; se o Esc
+# abriu o menu geral em vez de fechar, o clique no fundo fecha o menu.
+_WIN_DOM = """
+const log = [];
+const state = {xWorks: true, escCloses: true, open: true, gm: false};
+const box = (w) => ({width: w});
+const marketWin = {
+  isConnected: true,
+  getBoundingClientRect: () => box(state.open ? 600 : 0),
+  querySelector: (sel) => {
+    if (sel !== '.slWinClose') throw new Error('seletor inesperado: ' + sel);
+    return {click: () => { log.push('x'); if (state.xWorks) state.open = false; }};
+  },
+};
+const gm = {
+  get hidden() { return !state.gm; },
+  getBoundingClientRect: () => box(state.gm ? 900 : 0),
+  click: () => { log.push('fecha_menu'); state.gm = false; },
+};
+globalThis.KeyboardEvent = class {
+  constructor(type, init) { this.type = type; this.key = init.key; }
+};
+globalThis.window = {dispatchEvent: (e) => {
+  log.push('tecla:' + e.key);
+  if (e.key !== 'Escape') return;
+  if (state.escCloses) state.open = false; else state.gm = true;
+}};
+globalThis.document = {
+  querySelector: (sel) => {
+    if (sel === '.slWin.slPanel-market') return marketWin;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel === '.slGm') return [gm];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _close_market(tmp_path: Path, setup: str) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "win.js"
+    call = f"({ui.CLOSE_MARKET_JS})()"
+    source.write_text(
+        _WIN_DOM + setup + f"\n{call}.then((r) => console.log(JSON.stringify({{r, log}})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=30, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_market_window_closes_by_x_then_by_escape_in_a_fight(tmp_path: Path) -> None:
+    out = _close_market(tmp_path, "")
+    assert (out["log"], out["r"]) == (["x"], {"ok": True, "detail": ["x"]})
+    # Luta do Coliseu: o ✕ não fecha; o Esc fecha.
+    out = _close_market(tmp_path, "state.xWorks = false;")
+    assert (out["log"], out["r"]) == (["x", "tecla:Escape"], {"ok": True, "detail": ["esc"]})
+    # O Esc abriu o menu geral em vez de fechar: fecha o menu e diz que a janela ficou.
+    out = _close_market(tmp_path, "state.xWorks = false; state.escCloses = false;")
+    assert out["log"] == ["x", "tecla:Escape", "fecha_menu"]
+    assert out["r"] == {"ok": False, "why": "janela_aberta"}

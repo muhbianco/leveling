@@ -125,6 +125,9 @@ def test_rule_for_accepts_only_a_close_button_of_the_actions() -> None:
     assert "não é botão de ação" in str(rule_for(info, 2, "x"))  # no corpo
     assert "não existe" in str(rule_for(info, 5, "x"))
     assert "preferiu não clicar" in str(rule_for(info, None, "x"))
+    # Com classe e título, a regra guarda os dois (a classe pode ser comum a vários avisos).
+    pinned = rule_for(coliseum_like(("novoModal",), "Novidade da semana"), 1, "Novidade")
+    assert pinned == ModalRule("novoModal", "continuar", "Novidade", "Novidade da semana")
     by_title = rule_for(coliseum_like((), "Novidade da semana"), 1, "")
     assert by_title == ModalRule("", "continuar", "Novidade da semana", "Novidade da semana")
     assert "sem classe nem título" in str(rule_for(coliseum_like((), ""), 1, "x"))

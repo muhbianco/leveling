@@ -45,7 +45,10 @@ MARKET_WINDOWS = ("slPanel-market", "slPanel-mail")
 _CLOSE_KNOWN_MODALS = """
   const modalTitle = (m) => ((m.querySelector(':scope > .slModalTitle') || {}).textContent || '')
     .replace(/\\s+/g, ' ').trim();
-  const ruleOf = (m) => known.find((k) => (k[0] ? m.classList.contains(k[0])
+  // Regra pela classe vale só para o mesmo título quando ela guardou um (01/12: classe de modal
+  // pode ser comum a vários avisos, e um "ok" aprendido num não pode confirmar outro).
+  const ruleOf = (m) => known.find((k) => (k[0]
+    ? m.classList.contains(k[0]) && (!k[3] || modalTitle(m) === k[3])
     : !!k[3] && modalTitle(m) === k[3]));
   const closedModals = [];
   for (let round = 0; round < 5; round += 1) {
@@ -175,6 +178,29 @@ PREPARE_JS = (
 }"""
 )
 
+# Fecha a janela `w` do jogo (trecho comum; precisa de `vis` e `sl`). Pelo ✕ (`.slWinClose`); se
+# ela continua aberta (dono, 01/12: "quando eu entro em pvp o menu some, então precisa apertar esc
+# pra fechar as janelas"), manda o Esc do jogo (evento sintético, como os cliques). Se o Esc abriu o
+# menu geral (`.slGm`) em vez de fechar, o clique no fundo fecha o menu. Devolve x | esc | aberta.
+_CLOSE_WIN = """
+  const closeWin = async (w) => {
+    const open = () => !!w && w.isConnected !== false && vis(w);
+    const gone = async (tries) => {
+      for (let i = 0; i < tries && open(); i += 1) await sl(150);
+      return !open();
+    };
+    if (!open()) return 'x';
+    const x = w.querySelector('.slWinClose');
+    if (x) x.click();
+    if (await gone(10)) return 'x';
+    window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+    const closed = await gone(10);
+    const gm = [...document.querySelectorAll('.slGm')].find((g) => !g.hidden && vis(g));
+    if (gm) gm.click();
+    return closed ? 'esc' : 'aberta';
+  };
+"""
+
 # Abre o painel `id` do jogo (`.slWin.slPanel-<id>`), trecho comum: precisa de `vis`, `sl` e `until`.
 # Normal: dock (`button.slHudDockBtn[data-cat]`) e gaveta (`button.slHudDrawerItem`, pelo rótulo).
 # Na luta do Coliseu (`html.twBattle`, o CSS do jogo põe `.slHudMenu{display:none}`) o dock some e o
@@ -251,13 +277,17 @@ SHOW_TAB_JS = """async ({name, until}) => {
   return {ok: true};
 }"""
 
-CLOSE_MARKET_JS = """async () => {
-  const w = document.querySelector('.slWin.slPanel-market');
+CLOSE_MARKET_JS = (
+    """async () => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;"""
+    + _CLOSE_WIN
+    + """  const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: true};
-  const x = w.querySelector('.slWinClose');
-  if (x) x.click();
-  return {ok: true};
+  const how = await closeWin(w);
+  return how === 'aberta' ? {ok: false, why: 'janela_aberta'} : {ok: true, detail: [how]};
 }"""
+)
 
 # --- ações (portadas do rt.js da trade 1, que rodou de 21 a 29/11) -------------------------------
 
@@ -349,6 +379,7 @@ CLAIM_MAIL_JS = (
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;"""
     + _OPEN_PANEL
+    + _CLOSE_WIN
     + """  const opened = await openPanel('mail', 'social', /^Correio/i);
   if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_correio' : opened.why};
   const w = document.querySelector('.slWin.slPanel-mail');
@@ -357,8 +388,7 @@ CLAIM_MAIL_JS = (
   // "REIVINDICAR TUDO" fica desabilitado até lá (29/11): espera a lista, dentro do prazo.
   while (/Abrindo o Correio|Carregando/i.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(300);
   if (/Abrindo o Correio|Carregando/i.test(w.innerText.slice(0, 600))) {
-    const x0 = w.querySelector('.slWinClose');
-    if (x0) x0.click();
+    await closeWin(w);
     return {ok: false, why: 'correio_lento'};
   }
   // O jogo põe texto em maiúsculas por CSS e o innerText já vem assim: comparar sem caixa.
@@ -387,10 +417,10 @@ CLAIM_MAIL_JS = (
   const seen = mode === 'preso'
     ? ['botões: ' + [...new Set(buttons().map(label))].slice(0, 12).join(' | '), 'pendentes: ' + before.slice(0, 160)]
     : [];
-  const x = w.querySelector('.slWinClose');
-  if (x) x.click();
-  await sl(300);
-  return {ok: true, why: mode, detail: [before === after ? 'igual' : 'mudou', ...seen]};
+  const shut = await closeWin(w);
+  return {ok: true, why: mode,
+          detail: [before === after ? 'igual' : 'mudou', ...seen,
+                   ...(shut === 'x' ? [] : ['fechou: ' + shut])]};
 }"""
 )
 

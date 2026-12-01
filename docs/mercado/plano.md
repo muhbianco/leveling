@@ -774,6 +774,9 @@ O Claude nunca clica, nunca vê credencial e nunca posta ordem: só mexe nesses 
      (`app/market/modals.py`, `CLOSE_LABELS`);
    - a regra (classe ou título + rótulo) fica no livro, e da 2ª vez a janela fecha sem chamar o
      Claude. Quem clica continua sendo o robô, pela regra.
+   - Revisão de 01/12: a regra pela classe guarda também o título, quando o modal tem um. A
+     classe pode ser comum a vários avisos, e o "ok" aprendido num não confirma o outro (a outra
+     janela da mesma classe vai ao Claude como desconhecida).
 
 ## 8. Dados
 
@@ -1058,6 +1061,10 @@ regra de tela, decidida no código.
   Primeiro pelo clique no botão "Menu" do HUD (`button.slHudQbMenu`), que chama a mesma função
   do Esc. Sem o botão, vai o Esc sintético, como os cliques.
 - O evento avisa uma vez por luta.
+- Fechar (revisão de 01/12, dono: "quando eu entro em pvp o menu some, então precisa apertar esc
+  pra fechar as janelas"): Mercado e Correio fecham pelo ✕ e o robô confere que fecharam. Se a
+  janela continua aberta, vai o Esc do jogo. Se o Esc abriu o menu geral em vez de fechar, o
+  clique no fundo fecha o menu e o passo diz "janela_aberta".
 - As masmorras esperam a luta acabar. Sair, entrar ou voltar no meio dela mexeria no Coliseu.
 
 **Para ligar:**

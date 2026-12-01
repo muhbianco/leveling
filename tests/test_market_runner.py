@@ -851,7 +851,8 @@ async def test_unknown_modal_is_kept_for_the_brain_and_cleared_when_gone(world: 
     assert world.browser.calls == ["prepare"]
     first = world.runner.unknown_since
     assert first == world.clock.now
-    assert [m.signature for m in world.runner.unknown_modals] == ["classe:novoModal"]
+    signatures = [m.signature for m in world.runner.unknown_modals]
+    assert signatures == ["classe:novoModal|titulo:Novidade"]
     assert world.runner.unknown_modals[0].buttons[0].place == "acoes"
     world.clock.now += 120
     await world.runner.tick()
