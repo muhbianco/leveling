@@ -250,6 +250,28 @@ def test_the_shadow_sheet_closes_by_its_own_close_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_robots_own_request_form_left_open_closes_by_cancel(tmp_path: Path) -> None:
+    # 01/12 21:20: a conexão caiu no "pedir 50 Chave do Minotauro" e o formulário ficou aberto.
+    # Fecha pelo "Cancelar" (só chama o close()); o publicar nunca é tocado. Outro formulário com a
+    # mesma classe e outro título (vender a um pedido) continua parando, sem clique.
+    form = """
+modal('f', 'slModal mkModalCard', 'NOVO PEDIDO DE COMPRA Chave do Minotauro Conexão perdida',
+      [['CANCELAR', true], ['PUBLICAR PEDIDO', false, true]], [], 'Novo pedido de compra');
+"""
+    arg = _prepare_arg(modals.builtin_arg())
+    out = _run_modal_dom(tmp_path, form, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == ["f:CANCELAR"]
+    assert out["r"] == {"ok": True, "closed": 0, "detail": ["fechou Novo pedido de compra"]}
+    other = """
+modal('v', 'slModal mkModalCard', 'VENDER AO PEDIDO Chave do Ogro',
+      [['CANCELAR', true], ['VENDER', false, true]], [], 'Vender ao pedido');
+"""
+    out = _run_modal_dom(tmp_path, other, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == []
+    assert (out["r"]["ok"], out["r"]["why"]) == (False, "modal")
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
 def test_the_tutorial_shadow_hint_panel_closes_but_a_player_window_still_stops(
     tmp_path: Path,
 ) -> None:

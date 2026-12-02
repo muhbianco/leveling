@@ -67,9 +67,18 @@ class ModalRule:
 # Treinar, Equipar e Adicionar ao time (mexem na conta) e o único fechar é o
 # `button.slFechar.slShModalClose` filho da caixa `.slModal.slShModal.slShSheetModal`, que só chama
 # o `close()` do modal.
+# Formulários do mercado que o próprio robô abre (create-*.js, lido em 01/12): `ne(título,
+# 'mkModalCard')`, com "Cancelar" (`variant: secondary`, `onClick: () => i.close()`) e o botão que
+# publica (`.mkComprar`). A classe é comum aos formulários, por isso a regra vai pelo título. Em
+# 01/12 21:20 BRT a conexão caiu no meio do "pedir 50 Chave do Minotauro": o formulário ficou
+# aberto com "Conexão perdida", o cérebro recusou o "Cancelar" (fora de `CLOSE_LABELS`, que vale
+# para modal desconhecido) e o mercado parou. Pedido publicado ou não, o "Meus pedidos" da olhada
+# seguinte diz.
 BUILTIN_RULES: tuple[ModalRule, ...] = (
     ModalRule("lcBackModal", "continuar", "De volta do Coliseu"),
     ModalRule("slShSheetModal", "✕", "Ficha de sombra", place=PLACE_CLOSE),
+    ModalRule("mkModalCard", "cancelar", "Novo pedido de compra", "Novo pedido de compra"),
+    ModalRule("mkModalCard", "cancelar", "Anunciar no mercado", "Anunciar no mercado"),
 )
 
 

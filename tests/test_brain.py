@@ -193,9 +193,14 @@ def test_rules_keep_the_first_per_modal_and_the_builtin_coliseum() -> None:
     assert not rules.add(ModalRule("a", "fechar", "A de novo"))
     assert not rules.add(ModalRule("lcBackModal", "fechar", "Coliseu"))  # a do código vale
     assert rules.add(ModalRule("", "ok", "B", "Título B"))
-    assert [r.cls for r in rules.rules()] == ["lcBackModal", "slShSheetModal", "a", ""]
+    assert [r.cls for r in rules.rules()] == [
+        "lcBackModal", "slShSheetModal", "mkModalCard", "mkModalCard", "a", "",
+    ]  # fmt: skip
     assert rules.as_arg()[-1] == ["", "ok", "B", "Título B", "acoes"]
     assert rules.as_arg()[1] == ["slShSheetModal", "✕", "Ficha de sombra", "", "fechar"]
+    # Os formulários do robô dividem a classe: a regra aprendida para outro título ainda entra.
+    assert rules.add(ModalRule("mkModalCard", "ok", "Outro", "Outro formulário"))
+    assert not rules.add(ModalRule("mkModalCard", "ok", "x", "Novo pedido de compra"))
 
 
 # --- gatilhos ----------------------------------------------------------------------------------
