@@ -140,8 +140,22 @@ function modal(id, cls, text, actions, body, title, own) {
   };
   modals.push(m);
 }
+// Janelas `.slWin.<painel>` com o ✕ `.slWinClose`: o clique vai para `log` e fecha a janela.
+const wins = [];
+function win(id, cls, text) {
+  const w = {id, open: true, innerText: text};
+  const classes = ['slWin', ...cls.split(' ')];
+  w.classList = Object.assign([...classes], {contains: (c) => classes.includes(c)});
+  w.getBoundingClientRect = () => ({width: w.open ? 600 : 0});
+  w.querySelector = (sel) => {
+    if (sel !== '.slWinClose') throw new Error('seletor inesperado na janela: ' + sel);
+    return {click: () => { log.push(id + ':fechar'); w.open = false; }};
+  };
+  wins.push(w);
+}
 const none = (sel) => {
-  if (sel === '*' || sel === '.slWin' || sel === '.twAfk,.dbkAfk') return [];
+  if (sel === '.slWin') return wins.filter((w) => w.open);
+  if (sel === '*' || sel === '.twAfk,.dbkAfk') return [];
   throw new Error('seletor inesperado: ' + sel);
 };
 globalThis.window = {innerWidth: 1280, innerHeight: 720};
@@ -233,6 +247,24 @@ def test_the_shadow_sheet_closes_by_its_own_close_only(tmp_path: Path) -> None:
     known = json.dumps(modals.builtin_arg())
     out = _run_modal_dom(tmp_path, _SHADOW_SHEET, f"({ui.CLOSE_MODALS_JS})({{known: {known}}})")
     assert out["log"] == ["s:✕@caixa"]  # as masmorras fecham do mesmo jeito
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_tutorial_shadow_hint_panel_closes_but_a_player_window_still_stops(
+    tmp_path: Path,
+) -> None:
+    # 01/12 17:37: a dica do tutorial abriu a ficha e o painel Sombras juntos; a ficha fechou pela
+    # regra e o painel ("janela aberto no jogo: EXÉRCITO DAS SOMBRAS") parou o mercado até 19:16.
+    setup = _SHADOW_SHEET + "win('p', 'slPanel-shadows', 'EXÉRCITO DAS SOMBRAS');"
+    arg = _prepare_arg(modals.builtin_arg())
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({arg})")
+    assert out["log"] == ["s:✕@caixa", "p:fechar"]
+    assert out["r"] == {"ok": True, "closed": 1, "detail": ["fechou Ficha de sombra"]}
+    # Janela que o jogador abriu (inventário) continua parando o mercado, sem clique.
+    out = _run_modal_dom(tmp_path, "win('i', 'slPanel-inventory', 'INVENTÁRIO');",
+                         f"({ui.PREPARE_JS})({arg})")  # fmt: skip
+    assert out["log"] == []
+    assert out["r"] == {"ok": False, "why": "janela", "detail": ["INVENTÁRIO"]}
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")

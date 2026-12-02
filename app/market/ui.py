@@ -34,8 +34,12 @@ BENIGN_MODALS = r"CONVITE PARA A DUNGEON|LIVE DO LEVELING IDLE|CHAVE LIBERADA|TE
 # acima. Fecha pelo ✕/"Fechar"/"Decidir depois" da própria janela; fechar o progresso offline não
 # descarta o bônus (o jogo diz isso na janela).
 POPUP_TITLES = r"ESTAVA FORA|EVENTO DE GUILDA|" + BENIGN_MODALS
-# Janelas que o próprio jogo abre (o Jornal abre no login): podem ser fechadas.
-SYSTEM_WINDOWS = ("slPanel-news",)
+# Janelas que o próprio jogo abre (o Jornal abre no login): podem ser fechadas. O painel Sombras
+# ("Exército das Sombras") abre sozinho com as dicas do tutorial (`openPanel('shadows')` com a ficha
+# junto, tutorial-*.js: hint_collection/potential/sealed/affinity/training, uma vez por personagem):
+# em 01/12 17:37 BRT a ficha fechou pela regra e o painel parou o mercado até 19:16. Se o dono abrir
+# o painel pela tela remota, ele fecha na olhada seguinte (dono, 01/12: "Sim, base 0").
+SYSTEM_WINDOWS = ("slPanel-news", "slPanel-shadows")
 # Janelas do próprio mercado: não contam como "janela do usuário".
 MARKET_WINDOWS = ("slPanel-market", "slPanel-mail")
 # Modais que o robô sabe fechar: as regras (app/market/modals.py) chegam como `known`, uma lista de
