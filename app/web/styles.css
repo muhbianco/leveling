@@ -10,6 +10,8 @@
   --bad: #c0362c;
   --off: #6b6878;
   --busy: #2d6cdf;
+  --gold: #b07d00;
+  --crystal: #1689c4;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -25,6 +27,8 @@
     --bad: #ff6b5e;
     --off: #a39fb3;
     --busy: #6aa0ff;
+    --gold: #f0c24b;
+    --crystal: #5cc8ff;
   }
 }
 
@@ -71,6 +75,37 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .toggle.on { border-color: var(--accent); }
 .toggle.on .knob { background: var(--accent); }
 .toggle.on .knob::after { transform: translateX(22px); }
+.toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Moeda do lucro (02/12): a bolinha corre para o lado que lucra e a seta aponta para ele. */
+.toggle.direction { gap: 10px; }
+.toggle.direction .ends { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.toggle.direction .end { color: var(--muted); font-weight: 500; transition: color 0.15s; }
+.toggle.direction .track {
+  width: 64px; height: 30px; border-radius: 999px; background: var(--line); position: relative; flex: none;
+  transition: background 0.15s;
+}
+.toggle.direction .arrow {
+  position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--card); display: grid; place-items: center; font-size: 0.7rem; line-height: 1;
+  transition: transform 0.15s;
+}
+.toggle.direction.gold { border-color: var(--gold); }
+.toggle.direction.gold .track { background: var(--gold); }
+.toggle.direction.gold .end-gold { color: var(--gold); font-weight: 700; }
+.toggle.direction.gold .arrow::before { content: "\25C0\FE0E"; color: var(--gold); }
+.toggle.direction.crystal { border-color: var(--crystal); }
+.toggle.direction.crystal .track { background: var(--crystal); }
+.toggle.direction.crystal .end-crystal { color: var(--crystal); font-weight: 700; }
+.toggle.direction.crystal .arrow { transform: translateX(34px); }
+.toggle.direction.crystal .arrow::before { content: "\25B6\FE0E"; color: var(--crystal); }
+.toggle.direction .label, .toggle.direction .end { white-space: nowrap; }
+@media (max-width: 420px) {
+  .toggle.direction { padding: 14px 12px; gap: 8px; }
+  .toggle.direction .ends { gap: 8px; }
+  .toggle.direction .track { width: 56px; }
+  .toggle.direction.crystal .arrow { transform: translateX(26px); }
+}
 
 .phase { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
 .badge {

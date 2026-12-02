@@ -29,7 +29,7 @@ from app.config import Settings
 from app.main import create_app
 from app.oidc import OidcClient
 from app.policy import BlockKind, Observation, Screen
-from app.routines.manager import RoutineUnavailable
+from app.routines.manager import KeeperOff, RoutineUnavailable
 from app.routines.turn import DungeonBusy
 from app.slots import (
     AccountStore,
@@ -907,6 +907,7 @@ class FakeMarket:
     brain: FakeBrain | None = None
     has_market: bool = True
     busy: int | None = None  # instância com a vez das masmorras
+    keeper_off: bool = False  # keeper desligado: rotina não liga (02/12)
 
     def cpu_tier(self) -> str | None:
         return "rotina" if self.flags["market"] else None
@@ -930,6 +931,8 @@ class FakeMarket:
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
             raise RoutineUnavailable
+        if self.keeper_off and any(v is True for v in (market, dungeons, brain, brain_auto)):
+            raise KeeperOff
         if dungeons and self.busy is not None:
             raise DungeonBusy(self.busy)
         for key, value in (("market", market), ("dungeons", dungeons),
@@ -994,6 +997,25 @@ def test_routine_flags_are_set_by_the_owner_only(
     res = other.post("/api/routines", json={"market": False}, headers=write(other_csrf))
     assert res.status_code == 404
     assert market.flags["market"] is True
+
+
+def test_routines_do_not_switch_on_with_the_keeper_off(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # Dono, 02/12: desligou o keeper, tudo desliga junto; religar rotina pede o keeper ligado.
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket(keeper_off=True)
+    runtime.market = market
+    res = client.post("/api/routines", json={"market": True}, headers=write(csrf))
+    assert res.status_code == 409 and res.json() == {"detail": "keeper_desligado"}
+    assert market.flags == NO_FLAGS
+    # A moeda do lucro e o desligar valem com o keeper desligado.
+    res = client.post("/api/routines", json={"gold_profit": True, "market": False},
+                      headers=write(csrf))  # fmt: skip
+    assert res.status_code == 200 and res.json()["flags"]["gold_profit"] is True
 
 
 def test_dungeon_switch_answers_whose_turn_it_is(

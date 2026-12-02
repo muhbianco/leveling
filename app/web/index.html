@@ -71,9 +71,14 @@
           <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
             <span class="knob"></span><span class="label">Masmorras</span>
           </button>
-          <button type="button" id="routine-gold" class="toggle market-only" aria-pressed="false"
-                  title="A sobra de cada volta fica em ouro: sem compra nova de cristal">
-            <span class="knob"></span><span class="label">Lucro em ouro</span>
+          <!-- Não é rotina, é a moeda do lucro: a seta aponta para ela (dono, 02/12). -->
+          <button type="button" id="routine-gold" class="toggle direction market-only">
+            <span class="label">Lucro em</span>
+            <span class="ends">
+              <span class="end end-gold">Ouro</span>
+              <span class="track" aria-hidden="true"><span class="arrow"></span></span>
+              <span class="end end-crystal">Diamante</span>
+            </span>
           </button>
           <button type="button" id="routine-brain" class="toggle market-only" aria-pressed="false"
                   title="O Claude pela API, só por gatilho, com teto de custo">
@@ -84,6 +89,8 @@
             <span class="knob"></span><span class="label">Aplicar sozinho</span>
           </button>
         </div>
+        <p class="hint" id="routines-off" hidden>Keeper desligado: as rotinas desligaram junto.
+          Ligue o keeper para ligar de novo as que quiser.</p>
         <p class="error" id="routines-error" hidden></p>
         <p class="reason" id="dungeon-turn" hidden></p>
         <h2>Masmorras <span class="badge" id="dungeon-state">…</span></h2>

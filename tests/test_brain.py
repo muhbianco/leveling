@@ -656,6 +656,7 @@ async def test_panel_switch_wakes_the_brain(make: Any, monkeypatch: pytest.Monke
     w = make()
     woke: list[int] = []
     monkeypatch.setattr(w.runner, "wake", lambda: woke.append(1))
+    await w.store.set_power(True)  # rotina só liga com o keeper ligado (02/12)
     routines = Routines(w.flags, cast(Any, w.market), cast(Any, None), w.store, w.runner,
                         slot_id=1, ledger=w.ledger)  # fmt: skip
     await routines.set_flags(None, None, brain=False)

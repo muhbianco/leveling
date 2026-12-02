@@ -8,6 +8,7 @@ Desde 01/12 toda vaga tem a rotina de masmorras; mercado e cérebro só na vaga 
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Literal
 
 from app.brain.runner import BrainRunner
@@ -18,11 +19,17 @@ from app.routines.flags import Flags, FlagStore
 from app.routines.turn import DungeonTurn
 from app.state import StateStore
 
+logger = logging.getLogger(__name__)
+
 CpuTier = Literal["rotina", "masmorra"]
 
 
 class RoutineUnavailable(Exception):
     """Chave de mercado, lucro em ouro ou cérebro numa vaga sem mercado."""
+
+
+class KeeperOff(Exception):
+    """Ligar rotina com o keeper desligado (dono, 02/12: desligou o keeper, tudo desliga junto)."""
 
 
 class Routines:
@@ -48,10 +55,42 @@ class Routines:
         self._turn.register(slot_id, flags)
         self._store = store
         self.tasks: list[asyncio.Task[None]] = []
+        store.on_power_off(self.keeper_off)
 
     @property
     def has_market(self) -> bool:
         return self.market is not None
+
+    async def keeper_off(self) -> None:
+        """Dono, 02/12: "quando eu desligar o jogo, tudo precisa desligar junto". O keeper
+        desligado (pelo painel, por erro ou porque a conta entrou em outro aparelho) desliga
+        mercado, masmorras, cérebro e o aplicar sozinho; religar cada um é do dono. A moeda do
+        lucro (ouro ou cristal) é escolha, não rotina: fica como está. Também no boot, para o
+        arquivo que ficou com rotina ligada e o keeper desligado (o de antes desta regra)."""
+        before = self.flags.flags
+        names = [name for name, on in (("mercado", before.market), ("masmorras", before.dungeons),
+                                       ("cérebro", before.brain),
+                                       ("aplicar sozinho", before.brain_auto)) if on]  # fmt: skip
+        try:
+            # Sempre pelo lock das chaves, mesmo com tudo desligado na leitura acima: uma rotina
+            # sendo gravada como ligada agora termina antes, e esta desliga depois. Sem mudança, o
+            # FlagStore não grava.
+            await self.flags.set(market=False, dungeons=False, brain=False, brain_auto=False)
+        except OSError as exc:
+            # Sem gravar, as chaves seguem ligadas na memória; nada roda com o jogo fechado.
+            logger.warning("slot %s: routines not switched off: %s", self.slot_id,
+                           type(exc).__name__)  # fmt: skip
+            return
+        if not names:
+            return
+        if self.brain is not None:
+            self.brain.wake()
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " e " + names[-1]
+        await self._store.add_event("desligado", f"Rotinas desligadas junto com o keeper: {listed}")
+
+    def _refuse_if_off(self, switching_on: bool) -> None:
+        if switching_on and not self._store.power.desired_on:
+            raise KeeperOff
 
     def start(self, on_end: Any) -> None:
         runners: list[tuple[str, Any]] = [("dungeons", self.dungeons)]
@@ -114,12 +153,15 @@ class Routines:
         brain: bool | None = None,
         brain_auto: bool | None = None,
     ) -> None:
-        """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele) ou `DungeonBusy`
-        (masmorra com a vez de outra vaga) sem mudar nada."""
+        """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele), `KeeperOff` (ligar
+        rotina com o keeper desligado) ou `DungeonBusy` (masmorra com a vez de outra vaga) sem
+        mudar nada. Desligar rotina e escolher a moeda do lucro valem sempre."""
         if self.market is None and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
             raise RoutineUnavailable
+        switching_on = any(v is True for v in (market, dungeons, brain, brain_auto))
+        self._refuse_if_off(switching_on)
         before = self.flags.flags
         if dungeons and not before.dungeons:
             async with self._turn.claim(self.slot_id):
@@ -136,6 +178,9 @@ class Routines:
         brain: bool | None,
         brain_auto: bool | None,
     ) -> Flags:
+        # De novo depois da vez das masmorras (que espera): o keeper pode ter desligado nesse meio.
+        # Desligando depois daqui, `keeper_off` entra no lock das chaves atrás desta gravação.
+        self._refuse_if_off(any(v is True for v in (market, dungeons, brain, brain_auto)))
         return await self.flags.set(market=market, dungeons=dungeons, gold_profit=gold_profit,
                                     brain=brain, brain_auto=brain_auto)  # fmt: skip
 

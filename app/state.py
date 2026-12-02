@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -53,6 +54,7 @@ class StateStore:
         self._lock = asyncio.Lock()
         self._power = PowerState(False, OffReason.MANUAL, "", utcnow_iso())
         self._events: deque[Event] = deque(maxlen=MAX_EVENTS)
+        self._off_listeners: list[Callable[[], Awaitable[None]]] = []
 
     @property
     def power(self) -> PowerState:
@@ -117,7 +119,16 @@ class StateStore:
                 kind = "desligado"
             self._events.append(Event(utcnow_iso(), kind, message or text))
             await self._save()
-            return True
+        if not on:
+            # Fora do lock: quem ouve grava evento aqui (dono, 02/12: desligou, tudo desliga).
+            for listener in self._off_listeners:
+                await listener()
+        return True
+
+    def on_power_off(self, listener: Callable[[], Awaitable[None]]) -> None:
+        """`listener` roda a cada desligada (painel, erro ou a conta em outro aparelho), também
+        quando só muda o motivo: precisa aguentar ser chamado de novo."""
+        self._off_listeners.append(listener)
 
     async def add_event(self, kind: str, message: str) -> None:
         async with self._lock:

@@ -37,7 +37,7 @@ from app.auth import (
     Session,
 )
 from app.config import Settings
-from app.routines.manager import RoutineUnavailable
+from app.routines.manager import KeeperOff, RoutineUnavailable
 from app.routines.turn import DungeonBusy
 from app.slots import (
     ACCOUNT_ID_PATTERN,
@@ -439,7 +439,8 @@ def build_router(settings: Settings) -> APIRouter:
     @router.post("/api/routines")
     async def routines(body: RoutinesIn, svc: Svc, sess: WriteSession) -> JSONResponse:
         """Liga/desliga as rotinas do slot da sessão. Vaga sem mercado: só masmorras. Masmorra
-        com a vez de outra vaga: 409 `masmorra_em_uso` com a instância (uma por vez, 01/12)."""
+        com a vez de outra vaga: 409 `masmorra_em_uso` com a instância (uma por vez, 01/12).
+        Ligar rotina com o keeper desligado: 409 `keeper_desligado` (desligou, tudo desliga)."""
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
@@ -448,6 +449,8 @@ def build_router(settings: Settings) -> APIRouter:
                                            body.brain, body.brain_auto)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
+        except KeeperOff:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="keeper_desligado") from None
         except DungeonBusy as exc:
             return JSONResponse(
                 {"detail": "masmorra_em_uso", "instance": exc.holder},

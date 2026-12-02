@@ -1,22 +1,24 @@
 """Uma vaga por vez nas masmorras (dono, 01/12): "a chave que ligar primeiro, bloqueia o outro
-slot"; e a CPU de rotina vai para quem tem a vez."""
+slot"; a CPU de rotina vai para quem tem a vez; e o keeper desligado desliga as rotinas (02/12)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+import app.routines.flags as flags_module
 from app.market.ledger import Ledger
-from app.routines.flags import FlagStore
-from app.routines.manager import Routines, RoutineUnavailable
+from app.routines.flags import Flags, FlagStore
+from app.routines.manager import KeeperOff, Routines, RoutineUnavailable
 from app.routines.turn import DungeonBusy, DungeonTurn
-from app.state import StateStore
+from app.state import OffReason, StateStore
 
 
 @dataclass
@@ -52,15 +54,20 @@ def world(tmp_path: Path) -> Iterator[Any]:
     turn = DungeonTurn()
     ledgers: list[Ledger] = []
 
-    def slot(slot_id: int, market: bool = False) -> Routines:
+    async def slot(
+        slot_id: int, market: bool = False, on: bool = True, store: StateStore | None = None
+    ) -> Routines:
         base = tmp_path / str(slot_id)
         base.mkdir()
         flags = FlagStore(base / "routines.json")
         flags.load()
         ledger = Ledger.open(base / "market.db")
         ledgers.append(ledger)
+        store = store or StateStore(base / "state.json")
+        if on:
+            await store.set_power(True)  # rotina só liga com o keeper ligado (02/12)
         return Routines(flags, cast(Any, FakeMarket()) if market else None,
-                        cast(Any, FakeDungeons()), StateStore(base / "state.json"),
+                        cast(Any, FakeDungeons()), store,
                         slot_id=slot_id, ledger=ledger, turn=turn)  # fmt: skip
 
     yield turn, slot
@@ -70,7 +77,7 @@ def world(tmp_path: Path) -> Iterator[Any]:
 
 async def test_first_switch_on_blocks_the_other_slots(world: Any) -> None:
     turn, slot = world
-    one, two, three = slot(1, market=True), slot(2), slot(3)
+    one, two, three = await slot(1, market=True), await slot(2), await slot(3)
     await two.set_flags(None, True)
     assert turn.holder() == 2
     with pytest.raises(DungeonBusy) as busy:
@@ -89,7 +96,7 @@ async def test_first_switch_on_blocks_the_other_slots(world: Any) -> None:
 
 async def test_two_clicks_at_the_same_time_switch_only_one_on(world: Any) -> None:
     _turn, slot = world
-    two, three = slot(2), slot(3)
+    two, three = await slot(2), await slot(3)
     results = await asyncio.gather(
         two.set_flags(None, True), three.set_flags(None, True), return_exceptions=True
     )
@@ -122,7 +129,7 @@ async def test_two_switches_left_on_the_older_one_has_the_turn(tmp_path: Path) -
 
 async def test_slot_without_market_only_has_the_dungeon_switch(world: Any) -> None:
     _turn, slot = world
-    two = slot(2)
+    two = await slot(2)
     for kwargs in ({"market": True}, {"gold_profit": False}, {"brain": True},
                    {"brain_auto": True}):  # fmt: skip
         with pytest.raises(RoutineUnavailable):
@@ -141,7 +148,7 @@ async def test_cpu_keeps_the_market_slot_above_the_other_dungeon(world: Any) -> 
     # Dono, 01/12: "embora o Acais possa ligar a masmorra, o mercado e o cérebro vão ficar ligados
     # na minha conta. cuidado com as prioridades de cpu".
     _turn, slot = world
-    one, two, three = slot(1, market=True), slot(2), slot(3)
+    one, two, three = await slot(1, market=True), await slot(2), await slot(3)
     assert [r.cpu_tier() for r in (one, two, three)] == [None, None, None]
     await one.set_flags(True, None)
     await two.set_flags(None, True)
@@ -161,9 +168,97 @@ async def test_cpu_keeps_the_market_slot_above_the_other_dungeon(world: Any) -> 
 
 async def test_stopping_a_slot_gives_the_turn_back(world: Any) -> None:
     turn, slot = world
-    two, three = slot(2), slot(3)
+    two, three = await slot(2), await slot(3)
     await two.set_flags(None, True)
     await two.stop()  # instância removida ou trocada: sai da conta da vez
     assert turn.holder() is None
     await three.set_flags(None, True)
     assert turn.holder() == 3
+
+
+async def test_switching_the_keeper_off_switches_every_routine_off(
+    world: Any, tmp_path: Path
+) -> None:
+    # Dono, 02/12: "quando eu desligar o jogo, tudo precisa desligar junto".
+    _turn, slot = world
+    store = StateStore(tmp_path / "state-1.json")
+    one = await slot(1, market=True, store=store)
+    await one.set_flags(True, True, gold_profit=True, brain=True)
+    await store.set_power(False)  # pelo painel
+    flags = one.flags.flags
+    assert not (flags.market or flags.dungeons or flags.brain or flags.brain_auto)
+    assert flags.gold_profit  # a moeda do lucro é escolha, não rotina: fica
+    assert store.events(1)[0].message == (
+        "Rotinas desligadas junto com o keeper: mercado, masmorras e cérebro"
+    )
+    again = FlagStore(tmp_path / "1" / "routines.json")
+    again.load()
+    assert not again.flags.market and not again.flags.dungeons and again.flags.gold_profit
+    # Só muda o motivo, já com tudo desligado: nenhum evento a mais.
+    await store.set_power(False, OffReason.ERROR, "teste")
+    assert store.events(1)[0].kind == "erro"
+    # A conta entrou em outro aparelho (o keeper sai sozinho): desliga junto também.
+    await store.set_power(True)
+    await one.set_flags(None, True)
+    await store.set_power(False, OffReason.REPLACED, "outro aparelho")
+    assert not one.flags.flags.dungeons
+    assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: masmorras"
+
+
+async def test_a_routine_does_not_switch_on_with_the_keeper_off(world: Any) -> None:
+    turn, slot = world
+    one = await slot(1, market=True, on=False)
+    for args, kwargs in (((True, None), {}), ((None, True), {}),
+                         ((None, None), {"brain": True}),
+                         ((None, None), {"brain_auto": True})):  # fmt: skip
+        with pytest.raises(KeeperOff):
+            await one.set_flags(*args, **kwargs)
+    assert one.flags.flags == Flags() and turn.holder() is None
+    # Desligar e escolher a moeda do lucro valem sempre.
+    await one.set_flags(False, False, gold_profit=True)
+    assert one.flags.flags.gold_profit
+
+
+async def test_the_boot_switches_off_what_an_old_file_left_on(tmp_path: Path) -> None:
+    # Arquivo de antes de 02/12: keeper desligado e rotinas ligadas (o painel do dono, 02/12).
+    path = tmp_path / "routines.json"
+    path.write_text(json.dumps({"market": True, "dungeons": True, "brain": True}), "utf-8")
+    flags = FlagStore(path)
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        routines = Routines(flags, cast(Any, FakeMarket()), cast(Any, FakeDungeons()), store,
+                            slot_id=1, ledger=ledger)  # fmt: skip
+        await routines.keeper_off()  # o que o boot faz com o keeper desligado
+        assert flags.flags == replace(Flags(), changed_at=flags.flags.changed_at,
+                                      dungeons_at=flags.flags.dungeons_at)  # fmt: skip
+        await routines.keeper_off()  # de novo: nada a fazer, nenhum evento a mais
+        assert len(store.events(10)) == 1
+    finally:
+        ledger.close()
+
+
+async def test_a_routine_being_switched_on_while_the_keeper_goes_off_ends_off(
+    world: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A chave "ligada" está gravando quando o keeper desliga (erro ou outro aparelho): a desligada
+    # entra no lock das chaves atrás dela e não lê o estado de antes.
+    _turn, slot = world
+    store = StateStore(tmp_path / "state-1.json")
+    one = await slot(1, market=True, store=store)
+    gate = threading.Event()
+    real = flags_module.write_json_atomic
+
+    def slow(path: Path, data: Any) -> None:
+        gate.wait(2)
+        real(path, data)
+
+    monkeypatch.setattr(flags_module, "write_json_atomic", slow)
+    switching = asyncio.create_task(one.set_flags(None, True))
+    await asyncio.sleep(0.05)
+    off = asyncio.create_task(store.set_power(False, OffReason.REPLACED, "outro aparelho"))
+    await asyncio.sleep(0.05)
+    gate.set()
+    await asyncio.gather(switching, off)
+    assert not one.flags.flags.dungeons

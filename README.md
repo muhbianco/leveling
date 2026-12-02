@@ -190,10 +190,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     das 4 masmorras de Pedra compradas até 200 com o ouro que sobra.
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
-  - **Lucro em ouro** (30/11): a sobra de cada volta fica em ouro. O ouro de giro não abre compra
-    nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem iguais.
-    Desligada é lucro em cristal (02/12): a recompra gasta todo o ouro que a venda rendeu, o
-    cristal a mais vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
+  - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
+    moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
+    compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
+    iguais. Diamante (02/12): a recompra gasta todo o ouro que a venda rendeu, o cristal a mais
+    vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
+- **Keeper desligado, rotinas desligadas** (dono, 02/12: "quando eu desligar o jogo, tudo precisa
+  desligar junto"): desligar o keeper (pelo painel, por erro ou porque a conta entrou em outro
+  aparelho) desliga mercado, masmorras, cérebro e aplicar sozinho, com um evento; a moeda do lucro
+  fica. Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
+  travadas). No boot, um `routines.json` com rotina ligada e o keeper desligado também desliga.
 - **As duas não disputam a tela:** um lock único da página; enquanto a rotina de masmorras gasta
   chave, o mercado fica pausado e volta quando acabam as chaves.
 - **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela

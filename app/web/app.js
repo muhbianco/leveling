@@ -541,24 +541,55 @@ function setToggle(id, on) {
   btn.classList.toggle("on", on);
 }
 
+// Moeda do lucro (02/12): a bolinha corre para o lado que lucra e a seta aponta para ele.
+function setProfitSide(gold) {
+  const btn = $("routine-gold");
+  btn.classList.toggle("gold", gold);
+  btn.classList.toggle("crystal", !gold);
+  btn.setAttribute(
+    "aria-label",
+    gold ? "Lucro em ouro. Tocar para lucrar em diamante" : "Lucro em diamante. Tocar para lucrar em ouro",
+  );
+  btn.title = gold
+    ? "A recompra traz o mesmo cristal que vendeu: a sobra de cada volta fica em ouro"
+    : "A recompra gasta todo o ouro da venda: a sobra de cada volta fica em diamante";
+}
+
+const ROUTINE_SWITCHES = ["routine-market", "routine-dungeons", "routine-brain", "routine-brain-auto"];
+
+// Keeper desligado = rotinas desligadas (02/12). Ligada por engano ainda dá para desligar.
+function lockRoutines(keeperOn) {
+  for (const id of ROUTINE_SWITCHES) {
+    const btn = $(id);
+    btn.disabled = !keeperOn && !btn.classList.contains("on");
+  }
+  $("routines-off").hidden = keeperOn;
+}
+
 async function setRoutine(key, on) {
   showError("routines-error", "");
   const res = await send("/api/routines", "POST", { [key]: on });
   if (!res) return;
   if (res.status === 409) {
-    // Só uma instância faz masmorra por vez: a que ligou primeiro tem a vez.
-    let instance = null;
+    let body = {};
     try {
-      instance = (await res.json()).instance;
+      body = await res.json();
     } catch {
-      instance = null;
+      body = {};
     }
-    showError(
-      "routines-error",
-      instance
-        ? `A masmorra está ligada na instância ${instance}. Só uma por vez: espere ela desligar.`
-        : "A masmorra está ligada em outra instância. Só uma por vez.",
-    );
+    if (body.detail === "keeper_desligado") {
+      // Desligou o keeper, tudo desligou junto (02/12): rotina só liga com ele ligado.
+      showError("routines-error", "Ligue o keeper primeiro: com ele desligado as rotinas ficam desligadas.");
+    } else {
+      // Só uma instância faz masmorra por vez: a que ligou primeiro tem a vez.
+      const instance = body.instance || null;
+      showError(
+        "routines-error",
+        instance
+          ? `A masmorra está ligada na instância ${instance}. Só uma por vez: espere ela desligar.`
+          : "A masmorra está ligada em outra instância. Só uma por vez.",
+      );
+    }
     marketSig = "";
     await refreshMarket();
     return;
@@ -701,9 +732,10 @@ async function refreshMarket() {
     current.routines = m.flags || { market: false, dungeons: false, gold_profit: false };
     setToggle("routine-market", current.routines.market);
     setToggle("routine-dungeons", current.routines.dungeons);
-    setToggle("routine-gold", !!current.routines.gold_profit);
+    setProfitSide(!!current.routines.gold_profit);
     setToggle("routine-brain", !!current.routines.brain);
     setToggle("routine-brain-auto", !!current.routines.brain_auto);
+    lockRoutines(!!current.desired_on);
     // Vaga sem mercado (01/12): só a chave de masmorras.
     const hasMarket = m.has_market !== false;
     for (const btn of card.querySelectorAll(".market-only")) btn.hidden = !hasMarket;
@@ -930,6 +962,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const res = await send("/api/power", "POST", { on: !current.desired_on });
     if (res && res.ok) render(await res.json());
     await refreshEvents();
+    marketSig = "";
+    await refreshMarket(); // desligou: as rotinas desligaram junto no servidor
   });
   $("routine-market").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.market);

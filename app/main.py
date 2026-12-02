@@ -148,6 +148,10 @@ def runtime_factory(
                 await brain.load()
             routines = Routines(flags, market, dungeons, store, brain, slot_id=record.id,
                                 ledger=ledger, turn=turn)  # fmt: skip
+            if not store.power.desired_on:
+                # Desligou antes de as rotinas ouvirem (o supervisor já roda) ou o arquivo é de
+                # antes de 02/12 (keeper desligado com rotina ligada): tudo desliga junto.
+                await routines.keeper_off()
             routines.start(_log_market_end)
             runtime.market = routines
             logger.info("slot %s routines %s market=%s (flags %s)", record.id, cfg.market_mode,
