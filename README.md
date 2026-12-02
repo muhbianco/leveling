@@ -192,7 +192,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     herói para a caçada do grupo e desliga a própria chave (30/11).
   - **Lucro em ouro** (30/11): a sobra de cada volta fica em ouro. O ouro de giro não abre compra
     nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem iguais.
-    Desligada, a sobra volta a virar cristal (compra nova com o ouro acima da base).
+    Desligada é lucro em cristal (02/12): a recompra gasta todo o ouro que a venda rendeu, o
+    cristal a mais vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
 - **As duas não disputam a tela:** um lock único da página; enquanto a rotina de masmorras gasta
   chave, o mercado fica pausado e volta quando acabam as chaves.
 - **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela

@@ -39,6 +39,8 @@ KNOWN_MAX = 500  # uma página de "Minhas vendas" cabe com folga
 # Lotes herdados da trade 1 (decisão P10 de 29/11): os 4 asks cancelados naquela manhã voltam ao
 # giro com o custo que já tinham. Usado só na primeira importação, se houver cristal para eles.
 SEED_LOTS: tuple[tuple[int, int], ...] = ((50, 659_999), (20, 673_996), (10, 673_001), (5, 675_701))
+# Lucro em cristal (02/12): o cristal que a recompra traz além do lote vendido junta num lote só.
+PROFIT_ORIGIN = "lucro em cristal"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -52,7 +54,8 @@ CREATE TABLE IF NOT EXISTS lots (
     origin TEXT NOT NULL,
     flag_since REAL,
     opened_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    credit_gold INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS orders (
     listing_id INTEGER PRIMARY KEY,
@@ -231,6 +234,9 @@ class Lot:
     flag_since: float | None
     opened_at: float
     updated_at: float
+    # Lucro em cristal (02/12): ouro do lote que a última recompra não gastou (menos de 1💎); entra
+    # no ouro da recompra seguinte.
+    credit_gold: int = 0
 
 
 GOOD_LISTING = "anuncio"  # anúncio de Pedra na vitrine (id do anúncio)
@@ -382,6 +388,11 @@ class Ledger:
             columns = {r["name"] for r in c.execute("PRAGMA table_info(modal_rules)").fetchall()}
             if "place" not in columns:
                 c.execute("ALTER TABLE modal_rules ADD COLUMN place TEXT NOT NULL DEFAULT 'acoes'")
+            # Lucro em cristal (02/12): o troco da recompra que não pagou 1💎 fica no lote. Só
+            # expande; o keeper anterior não lê a coluna (e no rollback o troco volta a ser ouro).
+            columns = {r["name"] for r in c.execute("PRAGMA table_info(lots)").fetchall()}
+            if "credit_gold" not in columns:
+                c.execute("ALTER TABLE lots ADD COLUMN credit_gold INTEGER NOT NULL DEFAULT 0")
             _fills_in_parts(c)
             c.execute("CREATE INDEX IF NOT EXISTS fills_listing ON fills (listing_id)")
             c.execute(
@@ -598,9 +609,12 @@ class Ledger:
             )  # fmt: skip
             return target
 
-    def record_sold(self, listing_id: int, at: float) -> str | None:
-        """A contraparte levou a ordem. Venda: fecha o ciclo (lucro em ouro) e o lote espera a
-        recompra. Compra: o lote volta ao estoque com o custo novo. None se não é ordem aberta."""
+    def record_sold(self, listing_id: int, at: float, crystal_profit: bool = False) -> str | None:
+        """A contraparte levou a ordem. Venda: fecha o ciclo (lucro medido em ouro contra o custo) e
+        o lote espera a recompra. Compra: o lote volta ao estoque com o custo novo e o tamanho que
+        tinha; o cristal a mais da recompra com o ouro da venda vai para o lote "lucro em cristal"
+        e, com `crystal_profit`, o ouro que ela não gastou fica de crédito no lote (sem ele, vira
+        ouro de giro). None se não é ordem aberta."""
         with self._tx() as c:
             row = c.execute("SELECT * FROM orders WHERE listing_id = ? AND status = ?",
                             (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
@@ -627,12 +641,48 @@ class Ledger:
                     (LotState.BUYING.value, unit, at, lot["id"]),
                 )
             else:
+                kept = min(order.diamonds, int(lot["diamonds"]))
+                credit = 0
+                if crystal_profit and lot["sale_unit"] is not None:
+                    budget = int(lot["sale_unit"]) * int(lot["diamonds"]) + int(lot["credit_gold"])
+                    credit = max(0, budget - order.gold)
                 c.execute(
-                    "UPDATE lots SET state = ?, cost_unit = ?, listing_id = NULL, "
-                    "flag_since = NULL, updated_at = ? WHERE id = ?",
-                    (LotState.STOCK.value, unit, at, lot["id"]),
+                    "UPDATE lots SET state = ?, diamonds = ?, cost_unit = ?, credit_gold = ?, "
+                    "listing_id = NULL, flag_since = NULL, updated_at = ? WHERE id = ?",
+                    (LotState.STOCK.value, kept, unit, credit, at, lot["id"]),
                 )
+                if order.diamonds > kept:
+                    self._add_profit_crystal(c, order.diamonds - kept, unit, at)
             return order.side
+
+    def _add_profit_crystal(self, c: sqlite3.Connection, diamonds: int, unit: int,
+                            at: float) -> None:  # fmt: skip
+        """Junta o cristal de lucro no lote "lucro em cristal" em estoque (custo médio, arredondado
+        para cima: o piso da venda nunca fica abaixo do que custou); sem ele, abre um."""
+        row = c.execute(
+            "SELECT id, diamonds, cost_unit FROM lots WHERE origin = ? AND state = ? "
+            "ORDER BY id LIMIT 1",
+            (PROFIT_ORIGIN, LotState.STOCK.value),
+        ).fetchone()
+        if row is None:
+            self._insert_lot(c, diamonds, LotState.STOCK, unit, PROFIT_ORIGIN, at)
+            return
+        have = int(row["diamonds"])
+        cost = int(row["cost_unit"] or unit)
+        total = have + diamonds
+        mean = -(-(have * cost + diamonds * unit) // total)
+        c.execute("UPDATE lots SET diamonds = ?, cost_unit = ?, updated_at = ? WHERE id = ?",
+                  (total, mean, at, row["id"]))  # fmt: skip
+
+    def rebuy_gain(self, listing_id: int) -> int:
+        """💎 que a recompra (já fechada) trouxe além do lote: o lucro em cristal dela."""
+        rows = self._query(
+            "SELECT o.diamonds - l.diamonds AS gain FROM orders o JOIN lots l ON l.id = o.lot_id "
+            "WHERE o.listing_id = ? AND o.side = 'compra' AND o.status = ? "
+            "AND l.sale_unit IS NOT NULL",
+            (listing_id, OrderStatus.SOLD.value),
+        )
+        return max(0, int(rows[0]["gain"])) if rows else 0
 
     def record_closed(self, listing_id: int, at: float) -> bool:
         """Cancelada ou vencida: o lote volta (venda -> estoque; recompra -> esperando; compra
@@ -1057,6 +1107,7 @@ def _lot(r: sqlite3.Row) -> Lot:
         flag_since=None if r["flag_since"] is None else float(r["flag_since"]),
         opened_at=float(r["opened_at"]),
         updated_at=float(r["updated_at"]),
+        credit_gold=int(r["credit_gold"] or 0),
     )
 
 

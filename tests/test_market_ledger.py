@@ -132,6 +132,46 @@ def test_sale_closes_a_cycle_and_the_rebuy_restocks(book: Ledger) -> None:
     assert book.record_sold(8, at=6.0) is None  # o push repetido não conta duas vezes
 
 
+def _lot_by(book: Ledger, lot_id: int) -> Lot:
+    return next(lot for lot in book.lots() if lot.id == lot_id)
+
+
+def test_crystal_profit_rebuy_keeps_the_lot_and_banks_the_extra_crystal(book: Ledger) -> None:
+    # Dono, 02/12: "eu vendo cristal caro e compro barato. O lucro fica em cristal."
+    ten = next(lot for lot in _stock(book) if lot.diamonds == 10)
+    book.record_post(7, "venda", 10, 7_999_990, ten.id, 0, 1, False, at=2.0)
+    book.record_sold(7, at=3.0, crystal_profit=True)
+    # A recompra gasta o que a venda rendeu: 11💎 a 720.001 (7.920.011), troco de 79.979.
+    book.record_post(8, "compra", 11, 7_920_011, ten.id, 0, 1, False, at=4.0)
+    assert book.record_sold(8, at=5.0, crystal_profit=True) == "compra"
+    lot = _lot_by(book, ten.id)
+    assert (lot.state, lot.diamonds, lot.cost_unit, lot.credit_gold) == (
+        LotState.STOCK, 10, 720_001, 79_979)  # fmt: skip
+    (profit,) = [lot for lot in book.lots() if lot.origin == ledger_mod.PROFIT_ORIGIN]
+    assert (profit.diamonds, profit.cost_unit, profit.state) == (1, 720_001, LotState.STOCK)
+    assert book.rebuy_gain(8) == 1
+    # Segunda volta: o troco entra no ouro da recompra (8.079.979 a 730.000 = 11💎) e o lucro
+    # junta no mesmo lote, com o custo médio arredondado para cima.
+    book.record_post(9, "venda", 10, 8_000_000, ten.id, 0, 1, False, at=6.0)
+    book.record_sold(9, at=7.0, crystal_profit=True)
+    book.record_post(10, "compra", 11, 8_030_000, ten.id, 0, 1, False, at=8.0)
+    book.record_sold(10, at=9.0, crystal_profit=True)
+    assert (_lot_by(book, ten.id).diamonds, _lot_by(book, ten.id).credit_gold) == (10, 49_979)
+    assert (_lot_by(book, profit.id).diamonds, _lot_by(book, profit.id).cost_unit) == (2, 725_001)
+
+
+def test_gold_profit_rebuy_leaves_the_spare_in_gold(book: Ledger) -> None:
+    ten = next(lot for lot in _stock(book) if lot.diamonds == 10)
+    book.record_post(7, "venda", 10, 7_999_990, ten.id, 0, 1, False, at=2.0)
+    book.record_sold(7, at=3.0)
+    book.record_post(8, "compra", 10, 7_200_010, ten.id, 0, 1, False, at=4.0)
+    book.record_sold(8, at=5.0)
+    lot = _lot_by(book, ten.id)
+    assert (lot.diamonds, lot.cost_unit, lot.credit_gold) == (10, 720_001, 0)
+    assert not [lot for lot in book.lots() if lot.origin == ledger_mod.PROFIT_ORIGIN]
+    assert book.rebuy_gain(8) == 0
+
+
 def test_closed_orders_return_their_lot(book: Ledger) -> None:
     five = next(lot for lot in _stock(book) if lot.diamonds == 5)
     book.record_post(11, "venda", 5, 3_500_000, five.id, 0, 1, False, at=2.0)
@@ -258,10 +298,13 @@ def test_an_old_book_is_migrated_without_losing_fills(tmp_path: Path) -> None:
         "INSERT INTO goods (kind, game_id, def_id, quantity, unit_price, status, created_ms, "
         "expires_ms) VALUES ('anuncio', 531058, 'pedra-encantamento', 7, 259999, 'aberta', 1, 2)"
     )
+    c.execute("ALTER TABLE lots DROP COLUMN credit_gold")  # lotes de antes de 02/12
     c.close()
     book = Ledger.open(path)
     try:
         assert book.meta("schema_version") == "2"  # sem subir: o keeper anterior ainda abre
+        book.import_initial(at=1.0, working_diamonds=10, mid_unit=700_000)
+        assert [lot.credit_gold for lot in book.lots()] == [0]
         rows = book.fills()
         assert [(r["id"], r["listing_id"], r["robot"]) for r in rows] == [(7, 531_058, 1)]
         # Sem o UNIQUE: outra parte do mesmo anúncio entra.

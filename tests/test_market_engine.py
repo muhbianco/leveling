@@ -414,9 +414,11 @@ def test_at_most_three_repositions_per_look() -> None:
 def test_rebuy_slots_go_to_the_bigger_lots_first() -> None:
     sizes = [5, 10, 50, 15, 10, 50, 5]
     lots = [lot(20 + i, d, 659_999, LotState.BUYING, sale=799_999) for i, d in enumerate(sizes)]
-    proposed = engine.plan(snap(rebuy_book(655_000), lots, wallet=RICH, trend=FLAT))
-    bids = [a.diamonds for a in proposed.actions if a.side is Side.BID]
-    assert bids == [50, 50, 15, 10, 10, 5]
+    s = snap(rebuy_book(655_000), lots, wallet=RICH, trend=FLAT)
+    gold = replace(s, gold_profit=True)
+    assert [a.diamonds for a in engine.plan(gold).actions] == [50, 50, 15, 10, 10, 5]
+    # Lucro em cristal (02/12): a mesma ordem, cada uma com o que a venda a 799.999 paga a 655.001.
+    assert [a.diamonds for a in engine.plan(s).actions] == [61, 61, 18, 12, 12, 6]
 
 
 def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
@@ -430,7 +432,8 @@ def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
     cancel = next(a for a in proposed.actions if a.kind is Kind.CANCEL)
     post = next(a for a in proposed.actions if a.kind is Kind.POST and a.lot_id == 99)
     assert (cancel.listing_id, cancel.diamonds) == (90, 5)  # a menor compra dá a vaga
-    assert post.diamonds == 50 and "vaga para o lote 99" in cancel.reason
+    # 50💎 vendidos a 799.999 pagam 61 a 655.001 (lucro em cristal, 02/12).
+    assert post.diamonds == 61 and "vaga para o lote 99" in cancel.reason
 
 
 def test_rising_market_holds_half_of_the_working_crystal() -> None:
@@ -765,8 +768,10 @@ def test_a_fresh_gold_bid_gives_way_to_a_rebuy_without_gold() -> None:
     cancel, post = proposed.actions[:2]
     assert (cancel.kind, cancel.listing_id, cancel.reason) == (
         Kind.CANCEL, 80, "ouro para a recompra do lote 6")  # fmt: skip
+    # A venda pagaria 12💎, mas o ouro livre com o da compra nova (7,33M) só paga 11: encolhe até
+    # caber, nunca abaixo dos 10 vendidos.
     assert (post.kind, post.lot_id, post.diamonds, post.unit, post.after) == (
-        Kind.POST, 6, 10, 666_001, 80)  # fmt: skip
+        Kind.POST, 6, 11, 666_001, 80)  # fmt: skip
     allowed, refused = guard.check(proposed, s)
     assert allowed[:2] == [cancel, post] and not refused
     # Uma recompra de lote vendido nunca sai para dar lugar a outra coisa que não seja lote maior.
@@ -865,6 +870,71 @@ def test_gold_profit_cancels_the_open_fresh_bid_and_leaves_the_rebuy() -> None:
                        (Kind.CANCEL, 82, engine.GOLD_PROFIT_REASON)]  # fmt: skip
     allowed, refused = guard.check(proposed, s)
     assert len(allowed) == 2 and not refused
+
+
+# --- lucro em cristal (02/12) --------------------------------------------------------------------
+# Dono: "eu vendo cristal caro e compro barato. O lucro fica em cristal." A recompra gasta todo o
+# ouro da venda; com "Lucro em ouro" ligado ela traz o mesmo cristal que vendeu.
+
+
+def test_crystal_profit_rebuys_with_all_the_gold_of_the_sale() -> None:
+    sold = lot(6, 10, 716_006, LotState.BUYING, sale=799_999)
+    s = snap(rebuy_book(720_000), [sold], wallet=RICH, trend=FLAT)
+    proposed = engine.plan(s)
+    post = next(a for a in proposed.actions if a.lot_id == 6)
+    # 10 x 799.999 = 7.999.990 de ouro a 720.001: 11💎.
+    assert (post.kind, post.diamonds, post.unit) == (Kind.POST, 11, 720_001)
+    assert post.reason == "recomprar lote 6 (vendido a 799999) com o ouro da venda: +1💎"
+    allowed, refused = guard.check(proposed, s)
+    assert post in allowed and not refused
+    # O troco da volta anterior entra: com 700k de crédito a venda paga 12💎.
+    credit = snap(rebuy_book(720_000), [replace(sold, credit_gold=700_000)], wallet=RICH,
+                  trend=FLAT)  # fmt: skip
+    assert next(a for a in engine.plan(credit).actions if a.lot_id == 6).diamonds == 12
+    # Lucro em ouro: o mesmo cristal que vendeu.
+    gold = engine.plan(replace(s, gold_profit=True))
+    assert next(a for a in gold.actions if a.lot_id == 6).diamonds == 10
+
+
+def test_a_rebuy_that_lost_the_top_reposts_with_the_crystal_the_sale_pays() -> None:
+    mine = bid_order(70, 10, 715_001, lot_id=6)
+    sold = replace(lot(6, 10, 716_006, LotState.BUYING, sale=799_999), listing_id=70)
+    tight = Wallet(gold=31_000_000, diamonds=323)  # 1M livre + os 7,15M presos na compra
+    s = snap(rebuy_book(720_000), [sold], wallet=tight, robot=[mine], trend=FLAT)
+    proposed = engine.plan(s)
+    cancel, post = proposed.actions
+    assert (cancel.kind, cancel.listing_id) == (Kind.CANCEL, 70)
+    assert (post.diamonds, post.unit, post.after) == (11, 720_001, 70)
+    allowed, refused = guard.check(proposed, s)
+    assert cancel in allowed and post in allowed and not refused
+
+
+def test_the_guard_lets_a_bigger_rebuy_through_only_within_the_sale_gold() -> None:
+    sold = lot(6, 10, 716_006, LotState.BUYING, sale=799_999)
+    s = snap(rebuy_book(720_000), [sold], wallet=RICH, trend=FLAT)
+
+    def refused(action: Action, where: Snapshot = s) -> list[tuple[str, str]]:
+        return [(r.code, r.detail) for r in guard.check(Plan((action,), (), {}), where)[1]]
+
+    ok = Action(Kind.POST, Side.BID, 11, 720_001, "x", lot_id=6)
+    assert refused(ok) == []
+    # 12 x 720k = 8,64M: mais do que os 8M da venda.
+    assert refused(replace(ok, diamonds=12)) == [("G8", "tamanho 12 fora de 5/10/15/50")]
+    assert refused(ok, replace(s, gold_profit=True)) == [("G8", "tamanho 11 fora de 5/10/15/50")]
+    fresh = replace(ok, lot_id=None)  # compra com ouro novo: só 5/10/15/50
+    assert refused(fresh) == [("G8", "tamanho 11 fora de 5/10/15/50")]
+    # Nunca muda de classe: 10 vendidos não viram 31, nem com crédito sobrando.
+    huge = replace(sold, credit_gold=100_000_000)
+    rich = snap(rebuy_book(720_000), [huge], wallet=RICH, trend=FLAT)
+    assert engine.rebuy_size(rich, huge, 720_001) == engine.WALL
+    assert refused(replace(ok, diamonds=31), rich)[0][0] == "G8"
+
+
+def test_the_rebuy_gold_and_the_lot_credit_stay_out_of_fresh_buys() -> None:
+    lots = [lot(6, 10, 716_006, LotState.BUYING, sale=799_999),
+            replace(lot(7, 10, 716_000), credit_gold=500_000)]  # fmt: skip
+    assert engine.reserved_gold(lots) == 7_999_990 + 500_000
+    assert engine.reserved_gold(lots, skip=[6]) == 500_000
 
 
 # --- cérebro (F5): botões com faixa e validade --------------------------------------------------

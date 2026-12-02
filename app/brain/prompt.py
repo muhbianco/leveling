@@ -46,12 +46,15 @@ do motor, com validade, e o código corta tudo nas faixas abaixo.
 Regras do dono que não mudam:
 - base intocável: 100💎 + 30M de ouro; o resto é capital de giro;
 - cada lote de cristal tem custo; venda a custo + 1 no mínimo, recompra no máximo à venda - 1;
-- lotes de 5/10/15/50💎, até 6 ordens por lado; sardinha (até 30💎) disputa com sardinha, tubarão
-  (31 a 99) com tubarão, baleia (100+) não se cobre;
+- lotes de 5/10/15/50💎 (só a recompra com lucro em cristal sai maior), até 6 ordens por lado;
+  sardinha (até 30💎) disputa com sardinha, tubarão (31 a 99) com tubarão, baleia (100+) não se
+  cobre;
 - pivô (aceitar perda) só em lote travado: venda até 5% de perda, recompra até 3% acima da venda;
 - o lucro vem do giro: comprar barato, vender caro, sem segurar cristal para sempre. O objetivo
   principal do dono é manter o lucro girando;
-- "Lucro em ouro" ligado = a sobra fica em ouro (sem compra nova de cristal).
+- "Lucro em ouro" ligado = a recompra traz o mesmo cristal que vendeu e a sobra fica em ouro (sem
+  compra nova de cristal). Desligado = lucro em cristal: a recompra gasta todo o ouro que a venda
+  rendeu, o cristal a mais vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
 
 Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, [] ou null):
 - ajustes: botao + valor (fração) + horas ({KNOB_HOURS[0]} a {KNOB_HOURS[1]} h):

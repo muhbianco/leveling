@@ -22,6 +22,8 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
   subindo, e a varredura levou as nossas vendas, as mais baratas do book);
 - pivô: na venda segura (perda só com queda forte e lote > 72 h); na recompra entra com até 3% de
   perda depois de 12 h de alta;
+- lucro em cristal (chave "Lucro em ouro" desligada, 02/12): a recompra gasta todo o ouro que a
+  venda rendeu, e o cristal a mais vai para o lote "lucro em cristal";
 - sem vai e vem (30/11): a escada para na 7ª linha da página 1 e venda nova sem degrau livre não
   entra; ordem recém-postada não se mexe (venda 30 min, compra 10 min); venda só sobe com o degrau
   3% acima e 1 h de book; o mesmo lado e tamanho reposicionado 3 vezes na hora para de correr
@@ -58,6 +60,9 @@ RENEW_BEFORE_S = 30 * 60
 RENEW_REASON = "vence em menos de 30 min"
 # Lucro em ouro (30/11): a compra de ouro novo abriria lote (a sobra viraria cristal); a aberta sai.
 GOLD_PROFIT_REASON = "lucro em ouro: compra de cristal novo sai"
+# Quanto o desempate de preço (`_Prices.free`) anda a partir do alvo: a trava usa para conferir que
+# a recompra com lucro em cristal não paga mais do que a venda rendeu.
+PRICE_NUDGE = 5
 DAY_S = 86_400.0
 # Cada reposição é cancelar + postar e a trava deixa 6 ações por ciclo: até 3 por olhada, senão a
 # trava aceitaria só os cancelamentos e o lado ficaria vazio até a olhada seguinte.
@@ -200,7 +205,8 @@ class Snapshot:
     actions_last_hour: int = 0
     cancels_last_hour: int = 0
     # Lucro em ouro (chave do painel, 30/11): a sobra de cada volta fica em ouro. Sem compra nova
-    # com o ouro de giro e a compra nova aberta sai; recompra, venda e pivô seguem iguais.
+    # com o ouro de giro e a compra nova aberta sai; a recompra traz o mesmo cristal que vendeu.
+    # Desligada é lucro em cristal (02/12): a recompra gasta todo o ouro da venda (`rebuy_size`).
     gold_profit: bool = False
     knobs: Knobs = field(default_factory=Knobs)
 
@@ -427,7 +433,7 @@ class _Prices:
         taken = self.taken - {own} if own else self.taken
         toward = -1 if side is Side.ASK else 1
         for direction in (toward, -toward):
-            for k in range(6):
+            for k in range(PRICE_NUDGE + 1):
                 price = unit + direction * k
                 if price <= 0:
                     break
@@ -460,6 +466,78 @@ def _limit(snap: Snapshot, side: Side, lot: Lot | None, target: int) -> int | No
     if snap.fresh_ceiling is not None:
         return max(snap.fresh_ceiling, target)
     return None
+
+
+# --- lucro em cristal (02/12) ------------------------------------------------------------------
+# Dono, 02/12: "Se a gente quer lucrar em ouro, você compra cristal barato e vende caro. A diferença
+# do lote fica em ouro (...) Se você quer lucrar em cristal (...) eu vendo cristal caro e compro
+# barato. O lucro fica em cristal." Até aqui a recompra trazia o mesmo cristal que vendeu e a sobra
+# só virava cristal pela compra com ouro de giro, que vinha depois das recompras: na madrugada de
+# 01-02/12 as 6 vagas de compra foram todas de recompra, a compra nova nunca saiu e os 13,3M de
+# lucro de 26 voltas ficaram em ouro (e nos pedidos de chave). Agora a recompra gasta o que a venda
+# rendeu: vendeu 10💎 a 800k, recompra 11💎 a 720k. O cristal a mais vai para o lote "lucro em
+# cristal" (o livro separa) e o troco que não paga 1💎 fica de crédito no lote para a volta
+# seguinte.
+
+
+def rebuy_budget(lot: Lot) -> int:
+    """Ouro que a recompra do lote pode gastar: o que a venda rendeu mais o crédito da volta
+    anterior."""
+    return (lot.sale_unit or 0) * lot.diamonds + lot.credit_gold
+
+
+def rebuy_size(snap: Snapshot, lot: Lot, unit: int) -> int:
+    """Quantos 💎 a recompra do lote compra a `unit`. Lucro em ouro: o mesmo que vendeu (a diferença
+    fica em ouro). Lucro em cristal: tudo o que a venda rendeu, nunca menos que o lote (no pivô a
+    perda sai do ouro de giro, como antes) e sem mudar de classe de tamanho."""
+    n = lot.diamonds
+    if snap.gold_profit or lot.sale_unit is None or unit <= 0:
+        return n
+    cap = WALL if n <= WALL else WHALE - 1
+    return max(n, min(cap, rebuy_budget(lot) // unit))
+
+
+def reserved_gold(lots: Iterable[Lot], skip: Iterable[int] = ()) -> int:
+    """Ouro do giro que já tem dono: a recompra que espera sem ordem (o que a venda rendeu, mais o
+    crédito) e o crédito dos lotes em estoque ou à venda. A recompra postada já prendeu o dela."""
+    skipped = set(skip)
+    total = 0
+    for lot in lots:
+        if lot.id in skipped:
+            continue
+        if lot.state is LotState.BUYING:
+            if lot.listing_id is None and lot.sale_unit is not None:
+                total += rebuy_budget(lot)
+        else:
+            total += lot.credit_gold
+    return total
+
+
+def _rebuy_quote(
+    snap: Snapshot, prices: _Prices, lot: Lot, target: int, gold: int,
+    own: tuple[Side, int, int] | None = None,
+) -> tuple[int, int]:  # fmt: skip
+    """(💎, preço) da recompra do lote perto de `target`. A que o ouro livre não paga inteira (o
+    dono gastou ouro, por exemplo) encolhe até caber, nunca abaixo do lote: aí ela espera, como
+    antes."""
+    limit = _limit(snap, Side.BID, lot, target)
+    size = rebuy_size(snap, lot, target)
+    unit = prices.free(Side.BID, size, target, limit, own)
+    if size > lot.diamonds and unit * size > gold:
+        size = max(lot.diamonds, gold // unit)
+        unit = prices.free(Side.BID, size, target, limit, own)
+    return size, unit
+
+
+def _rebuy_reason(lot: Lot, size: int) -> str:
+    reason = f"recomprar lote {lot.id} (vendido a {lot.sale_unit})"
+    if size > lot.diamonds:
+        reason += f" com o ouro da venda: +{size - lot.diamonds}💎"
+    return reason
+
+
+def _is_rebuy(lot: Lot | None) -> bool:
+    return lot is not None and lot.state is LotState.BUYING and lot.sale_unit is not None
 
 
 def plan(snap: Snapshot) -> Plan:
@@ -526,8 +604,13 @@ def plan(snap: Snapshot) -> Plan:
             and age >= STEP_UP_MIN_AGE_S
         )
         own = (order.side, order.diamonds, order.unit)
-        target = prices.free(order.side, order.diamonds, target,
-                             _limit(snap, order.side, lot, target), own)  # fmt: skip
+        if order.side is Side.BID and lot is not None and _is_rebuy(lot):
+            # A recompra reposicionada leva o cristal que o ouro da venda paga no preço novo.
+            size, target = _rebuy_quote(snap, prices, lot, target, free_gold + order.gold, own)
+        else:
+            size = order.diamonds
+            target = prices.free(order.side, size, target,
+                                 _limit(snap, order.side, lot, target), own)  # fmt: skip
         expiring = order.expires_ms and order.expires_ms / 1000 - snap.now < RENEW_BEFORE_S
         off_page = (
             settled and target != order.unit and not on_page_one(market, order.side, order.unit)
@@ -555,13 +638,13 @@ def plan(snap: Snapshot) -> Plan:
                   else "saiu da página 1")  # fmt: skip
         actions.append(Action(Kind.CANCEL, order.side, order.diamonds, order.unit, reason,
                               lot_id=order.lot_id, listing_id=order.listing_id))  # fmt: skip
-        actions.append(Action(Kind.POST, order.side, order.diamonds, target, reason,
+        actions.append(Action(Kind.POST, order.side, size, target, reason,
                               lot_id=order.lot_id, pivot=pivot,
                               after=order.listing_id))  # fmt: skip
         if order.side is Side.BID:
-            free_gold -= (target - order.unit) * order.diamonds
+            free_gold -= target * size - order.gold
         prices.release(*own)
-        prices.take(order.side, order.diamonds, target)
+        prices.take(order.side, size, target)
         repositions += 1
         moved.add(order.listing_id)
     for side, size in sorted(warring):
@@ -653,14 +736,13 @@ def plan(snap: Snapshot) -> Plan:
                                 buy_pivots, flags)  # fmt: skip
         if target is None:
             continue
-        target = prices.free(Side.BID, lot.diamonds, target, _limit(snap, Side.BID, lot, target))
-        if target * lot.diamonds > free_gold or free_diamonds < snap.deposit:
+        size, target = _rebuy_quote(snap, prices, lot, target, free_gold)
+        if target * size > free_gold or free_diamonds < snap.deposit:
             continue
-        prices.take(Side.BID, lot.diamonds, target)
-        actions.append(Action(Kind.POST, Side.BID, lot.diamonds, target,
-                              f"recomprar lote {lot.id} (vendido a {lot.sale_unit})",
+        prices.take(Side.BID, size, target)
+        actions.append(Action(Kind.POST, Side.BID, size, target, _rebuy_reason(lot, size),
                               lot_id=lot.id, pivot=pivot))  # fmt: skip
-        free_gold -= target * lot.diamonds
+        free_gold -= target * size
         free_diamonds -= snap.deposit
         per_side[Side.BID] += 1
         buy_pivots += int(pivot)
@@ -684,19 +766,18 @@ def plan(snap: Snapshot) -> Plan:
             if target is None:  # para o mypy: a lista é vazia sem alvo
                 break
             prices.release(Side.BID, victim.diamonds, victim.unit)
-            unit = prices.free(Side.BID, lot.diamonds, target, _limit(snap, Side.BID, lot, target))
-            if unit * lot.diamonds > free_gold + victim.gold:
+            size, unit = _rebuy_quote(snap, prices, lot, target, free_gold + victim.gold)
+            if unit * size > free_gold + victim.gold:
                 prices.take(Side.BID, victim.diamonds, victim.unit)  # não serve: fica como estava
                 continue
-            prices.take(Side.BID, lot.diamonds, unit)
+            prices.take(Side.BID, size, unit)
             actions.append(Action(Kind.CANCEL, Side.BID, victim.diamonds, victim.unit,
                                   f"ouro para a recompra do lote {lot.id}",
                                   lot_id=victim.lot_id, listing_id=victim.listing_id))  # fmt: skip
-            actions.append(Action(Kind.POST, Side.BID, lot.diamonds, unit,
-                                  f"recomprar lote {lot.id} (vendido a {lot.sale_unit})",
+            actions.append(Action(Kind.POST, Side.BID, size, unit, _rebuy_reason(lot, size),
                                   lot_id=lot.id, pivot=pivot,
                                   after=victim.listing_id))  # fmt: skip
-            free_gold -= unit * lot.diamonds - victim.gold
+            free_gold -= unit * size - victim.gold
             moved.add(victim.listing_id)
             posted.add(lot.id)
             swapped = True
@@ -711,29 +792,26 @@ def plan(snap: Snapshot) -> Plan:
         if smallest is not None and big.diamonds > smallest.diamonds:
             target, pivot = _target(snap, market, Side.BID, big.diamonds, big, sell_pivots,
                                     buy_pivots, flags)  # fmt: skip
+            size = big.diamonds
             if target is not None:
                 prices.release(Side.BID, smallest.diamonds, smallest.unit)
-                target = prices.free(Side.BID, big.diamonds, target,
-                                     _limit(snap, Side.BID, big, target))  # fmt: skip
-            if target is not None and target * big.diamonds - smallest.gold <= free_gold:
-                prices.take(Side.BID, big.diamonds, target)
+                size, target = _rebuy_quote(snap, prices, big, target,
+                                            free_gold + smallest.gold)  # fmt: skip
+            if target is not None and target * size - smallest.gold <= free_gold:
+                prices.take(Side.BID, size, target)
                 reason = f"vaga para o lote {big.id} ({big.diamonds}💎)"
                 actions.append(Action(Kind.CANCEL, Side.BID, smallest.diamonds, smallest.unit,
                                       reason, lot_id=smallest.lot_id,
                                       listing_id=smallest.listing_id))  # fmt: skip
-                actions.append(Action(Kind.POST, Side.BID, big.diamonds, target,
-                                      f"recomprar lote {big.id} (vendido a {big.sale_unit})",
+                actions.append(Action(Kind.POST, Side.BID, size, target, _rebuy_reason(big, size),
                                       lot_id=big.id, pivot=pivot,
                                       after=smallest.listing_id))  # fmt: skip
-                free_gold -= target * big.diamonds - smallest.gold
+                free_gold -= target * size - smallest.gold
                 posted.add(big.id)
-    # Ouro novo só com o que sobra depois das recompras que ainda esperam (pelo teto delas): senão a
-    # compra pequena de agora leva o ouro do lote vendido e ele nunca fecha o ciclo.
-    reserved = sum(
-        (lot.sale_unit or 0) * lot.diamonds
-        for lot in buying
-        if lot.id not in posted and lot.sale_unit is not None
-    )
+    # Ouro novo só com o que sobra depois das recompras que ainda esperam (o que a venda rendeu) e
+    # do crédito dos lotes: senão a compra pequena de agora leva o ouro do lote vendido e ele nunca
+    # fecha o ciclo.
+    reserved = reserved_gold(snap.lots, skip=posted)
     kept = False
     if snap.gold_profit:
         notes.append("lucro em ouro: a sobra fica em ouro, sem compra nova de cristal")

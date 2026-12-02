@@ -8,7 +8,8 @@ clique. Função pura; nenhuma regra daqui é desligável por quem propõe.
 - G7 até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11: na madrugada de
   29-30/11 foram 72 cancelamentos para 24 fills); renovar a ordem que vai vencer passa do teto de
   cancelamentos (senão ela vence e volta pelo correio);
-- G8 tamanhos 5/10/15/50, até 6 ordens por lado, dentro do limite de anúncios;
+- G8 tamanhos 5/10/15/50 (a recompra com lucro em cristal sai maior: o que o ouro da venda paga),
+  até 6 ordens por lado, dentro do limite de anúncios;
 - G9 preço dentro de ±15% do meio do book e sem cruzar o outro lado.
 (G4/G6 são das chaves e da vitrine, fora do câmbio; G10 é do runner: estado desconhecido não age.)
 """
@@ -25,6 +26,7 @@ from app.market.engine import (
     PIVOT_BUY_PER_DAY,
     PIVOT_SELL_LOSS,
     PIVOT_SELL_PER_DAY,
+    PRICE_NUDGE,
     RENEW_REASON,
     SIZES,
     Action,
@@ -33,6 +35,8 @@ from app.market.engine import (
     Snapshot,
     best,
     mid,
+    rebuy_budget,
+    size_class,
 )
 from app.market.ledger import Lot, LotState
 from app.market.model import Side
@@ -205,7 +209,7 @@ def _post_problem(
     best_bid: float | None,
     pivots: Counter[str],
 ) -> tuple[str | None, str]:
-    if action.diamonds not in SIZES:
+    if action.diamonds not in SIZES and not _crystal_rebuy(action, snap):
         return "G8", f"tamanho {action.diamonds} fora de 5/10/15/50"
     if action.unit <= 0:
         return "G9", "preço inválido"
@@ -244,6 +248,24 @@ def _post_problem(
     elif snap.fresh_ceiling is not None and action.unit > snap.fresh_ceiling:
         return "G2", f"compra acima da média das vendas ({snap.fresh_ceiling})"
     return None, ""
+
+
+def _crystal_rebuy(action: Action, snap: Snapshot) -> bool:
+    """Recompra com todo o ouro da venda (lucro em cristal, 02/12): a única ordem fora de
+    5/10/15/50. Maior que o lote vendido, na mesma classe de tamanho, e o que ela paga cabe no que
+    a venda rendeu mais o crédito do lote (com a folga do desempate de preço)."""
+    lot = _lot(snap, action.lot_id)
+    return (
+        action.side is Side.BID
+        and not snap.gold_profit
+        and lot is not None
+        and lot.state is LotState.BUYING
+        and lot.sale_unit is not None
+        and lot.diamonds in SIZES
+        and action.diamonds > lot.diamonds
+        and size_class(action.diamonds) == size_class(lot.diamonds)
+        and action.diamonds * max(0, action.unit - PRICE_NUDGE) <= rebuy_budget(lot)
+    )
 
 
 def _lot(snap: Snapshot, lot_id: int | None) -> Lot | None:

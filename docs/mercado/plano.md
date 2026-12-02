@@ -426,6 +426,20 @@ Esta seção **vale acima** da tabela da seção 5 e do guard quando os dois dis
     que espera tira), senão o pedido saía e voltava a cada olhada.
   - Uma mesa manual no mesmo jogo não resolvia: a carteira é uma só e o ouro acima da base virava
     compra nova do robô.
+- **Lucro em cristal (02/12, dono: "eu vendo cristal caro e compro barato. O lucro fica em
+  cristal").** Com a chave "Lucro em ouro" desligada, a recompra do lote vendido gasta todo o ouro
+  que a venda rendeu, mais o troco da volta anterior: vendeu 10💎 a 800k, recompra 11💎 a 720k.
+  - O lote volta com o tamanho que tinha. O cristal a mais vai para o lote "lucro em cristal" (custo
+    médio, para cima), que vende e gira como qualquer lote quando chega a 5💎.
+  - O ouro que não paga 1💎 fica de crédito no lote (`lots.credit_gold`) e entra na recompra
+    seguinte; ele e o ouro da recompra que espera ficam fora da compra nova e dos pedidos de chave.
+  - É a única ordem fora de 5/10/15/50 (G8): maior que o lote, na mesma classe de tamanho e paga
+    com o ouro da venda (folga de 5 por 💎, do desempate de preço). Sem ouro livre para tudo, ela
+    encolhe até caber, nunca abaixo do lote.
+  - Por quê: até aqui a sobra só virava cristal pela compra com ouro de giro, que vinha depois das
+    recompras. Na madrugada de 01-02/12 as 6 vagas de compra foram todas de recompra, a compra nova
+    nunca saiu e os 13,3M de 26 voltas ficaram em ouro (e nos pedidos de chave); o cristal na
+    carteira caiu de 75 para 10.
 - **Custo do cristal sem histórico.** É o caso dos ~138💎 que eram base da trade 1. Esse cristal
   entra no livro pelo preço do meio do book na hora da importação: é o "custo" para medir lucro.
 - **Os 85💎 dos 4 lotes cancelados** entram com o custo que já têm (659.999, 673.996, 673.001 e

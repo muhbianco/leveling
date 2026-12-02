@@ -43,7 +43,6 @@ from app.market.ledger import (
     GOOD_REQUEST,
     Good,
     Ledger,
-    LotState,
     Order,
     OrderStatus,
     WalletPoint,
@@ -825,7 +824,8 @@ class MarketRunner:
                 self.ledger.record_fill, event.listing_id, event.kind, event.def_id,
                 event.quantity, event.currency, event.total, event.fee, event.net, at,
             )  # fmt: skip
-        side = await asyncio.to_thread(self.ledger.record_sold, listing_id, at)
+        side = await asyncio.to_thread(self.ledger.record_sold, listing_id, at,
+                                       not self._flags.flags.gold_profit)  # fmt: skip
         # Venda: o mercado está vivo, volta a olhar logo (regra 15).
         self._activity = self._filled_between = True
         self.state.interval_s = self._settings.market_min_interval_s
@@ -834,7 +834,11 @@ class MarketRunner:
         )
         if side is not None:
             verb = "vendeu" if side == Side.ASK.value else "comprou"
-            await self._event(f"Mercado: ordem {listing_id} do robô {verb}")
+            gain = 0
+            if side == Side.BID.value:
+                gain = await asyncio.to_thread(self.ledger.rebuy_gain, listing_id)
+            tail = f" (+{gain}💎 de lucro em cristal)" if gain else ""
+            await self._event(f"Mercado: ordem {listing_id} do robô {verb}{tail}")
 
     # --- materiais: Pedra e chaves (30/11) -------------------------------------------------------
 
@@ -917,9 +921,9 @@ class MarketRunner:
         requests = await self._robot_requests(now, mine_ok)
         listings = await self._robot_listings()
         lots = await asyncio.to_thread(self.ledger.lots)
-        # Ouro de sobra: acima da base e fora das recompras que ainda esperam (seção 3 do motor).
-        reserved = sum((lot.sale_unit or 0) * lot.diamonds for lot in lots
-                       if lot.state is LotState.BUYING and lot.listing_id is None)  # fmt: skip
+        # Ouro de sobra: acima da base e fora das recompras que ainda esperam e do crédito dos lotes
+        # (seção 3 do motor).
+        reserved = engine.reserved_gold(lots)
         assert view.wallet is not None
         working = view.wallet.gold - self._settings.market_base_gold
         budget = working - reserved
