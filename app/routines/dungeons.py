@@ -90,6 +90,11 @@ MAX_RETURN_FAILS = 3
 class Slot(Protocol):
     phase: Phase
 
+    # Quantos estão na tela remota (02/12: com o dono vendo, modal pode ser dele e não fecha pelo
+    # Esc).
+    @property
+    def viewers(self) -> int: ...
+
 
 def order_dungeons(nodes: list[Node]) -> list[Node]:
     """As masmorras com chave, na ordem de gasto."""
@@ -241,11 +246,12 @@ class DungeonRunner:
 
     async def _hud(self) -> HudState:
         """Estado do HUD depois de fechar os modais só informativos (o "De volta do Coliseu" da
-        liga automática, que abre sozinho). AFK nunca é tocado; modal desconhecido fica e para."""
+        liga automática, que abre sozinho) e, sem ninguém na tela remota, os sem regra pelo Esc
+        (02/12). AFK nunca é tocado; o modal que o Esc não fechar fica e para."""
         hud = await self._ui.state()
         if hud.afk or not hud.modals:
             return hud
-        closed = await self._ui.close_modals()
+        closed = await self._ui.close_modals(esc=self._slot.viewers == 0)
         if not closed.detail:
             return hud
         await self._event(f"Masmorras: janelas do jogo: {'; '.join(closed.detail)}")

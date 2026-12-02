@@ -338,9 +338,12 @@ class DungeonUI:
             in_arena=bool(raw.get("arena")),
         )
 
-    async def close_modals(self) -> Result:
-        """Fecha os modais com regra (os do código, como o "De volta do Coliseu", e os do cérebro)."""
-        return _result(await self._page.evaluate(CLOSE_MODALS_JS, {"known": self._rules()}))
+    async def close_modals(self, esc: bool = True) -> Result:
+        """Fecha os modais com regra (os do código, como o "De volta do Coliseu", e os do cérebro)
+        e, com `esc`, os sem regra pelo clique e Esc (02/12), menos o "Sair da caçada" do fluxo."""
+        arg = {"known": self._rules(), "esc": esc, "benign": BENIGN_MODALS,
+               "skip": "Sair da caçada"}  # fmt: skip
+        return _result(await self._page.evaluate(CLOSE_MODALS_JS, arg))
 
     async def hunt_spot(self) -> tuple[Result, HuntSpot | None]:
         raw = await self._page.evaluate(HUNT_SPOT_JS)

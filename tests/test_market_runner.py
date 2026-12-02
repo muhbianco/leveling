@@ -39,6 +39,7 @@ class Clock:
 @dataclass
 class FakeSlot:
     phase: Phase = Phase.JOGANDO
+    viewers: int = 0
 
 
 @dataclass
@@ -48,6 +49,7 @@ class FakeBrowser:
 
     feed: MarketFeed
     prepare: dict[str, Any] = field(default_factory=lambda: {"ok": True})
+    prepare_args: list[dict[str, Any]] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
     posted: list[dict[str, Any]] = field(default_factory=list)
     fail: Exception | None = None
@@ -76,6 +78,7 @@ class FakeBrowser:
             raise self.fail
         if script == ui.PREPARE_JS:
             self.calls.append("prepare")
+            self.prepare_args.append(arg)
             return self.prepare
         if script == ui.OPEN_MARKET_JS:
             self.calls.append("open")
@@ -981,3 +984,14 @@ async def test_coliseum_fight_opens_the_market_by_the_game_menu_and_says_so_once
     world.clock.now += 600
     await world.runner.tick()
     assert len([m for m in events(world) if "luta do Coliseu" in m]) == 2  # luta nova
+
+
+async def test_unknown_windows_close_by_escape_unless_the_owner_is_watching(world: World) -> None:
+    # Dono, 02/12: "pra fechar uma janela que o robô não quer usar, é só clicar nela e apertar esc".
+    # Sem ninguém na tela remota, o preparo fecha pelo Esc; com o dono vendo, pode ser dele: não.
+    await world.runner.tick()
+    assert world.browser.prepare_args[-1]["esc"] is True
+    world.slot.viewers = 1
+    world.clock.now = world.runner.state.next_read_at + 1
+    await world.runner.tick()
+    assert world.browser.prepare_args[-1]["esc"] is False

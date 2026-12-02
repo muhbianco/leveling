@@ -82,17 +82,65 @@ _CLOSE_KNOWN_MODALS = """
   }
 """
 
+# Fecha pelo Esc do jogo (dono, 02/12: "pra fechar uma janela que o robô não quer usar, é só clicar
+# nela e apertar esc. ter janela nova não deveria ser um problema"). Trecho comum; precisa de `vis` e
+# `sl`. Testado ao vivo em 02/12 (Chrome do dono, eventos sintéticos como os do robô):
+# - o pointerdown no título da janela dá o foco (`.slWinFocused`); mousedown e click não dão;
+# - o keydown Escape no document fecha a janela em foco (no window também: o jogo ouve no window);
+# - com modal aberto (ficha "Estatísticas", formulário "Novo pedido de compra"), o Esc fecha o modal
+#   de cima e deixa a janela de baixo;
+# - sem nada em foco, o Esc abre o "MENU DO CAÇADOR" (`.slGm`, "Esc fecha"): o segundo Esc fecha.
+# O aviso de AFK nunca passa por aqui (quem chama sai antes).
+_ESC_CLOSE = """
+  const escKey = () => document.dispatchEvent(new KeyboardEvent('keydown',
+    {key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true}));
+  const menuOpen = () => [...document.querySelectorAll('.slGm')].some((g) => !g.hidden && vis(g));
+  const escClose = async (el) => {
+    const open = () => el.isConnected !== false && vis(el);
+    if (!open()) return true;
+    if (/ainda está aí|ESTOU AQUI/i.test(el.innerText || '')) return false;
+    const menuBefore = menuOpen();
+    // Modal: na própria caixa (como no teste ao vivo); janela: no título (fora dos botões).
+    const spot = el.classList.contains('slModal')
+      ? el : (el.querySelector('.slWinTitle') || el.querySelector('.slWinBar') || el);
+    spot.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, button: 0}));
+    await sl(200);
+    escKey();
+    for (let i = 0; i < 20 && open(); i += 1) await sl(150);
+    if (!menuBefore && menuOpen()) {
+      escKey();
+      await sl(400);
+    }
+    return !open();
+  };
+"""
+
 CLOSE_MODALS_JS = (
-    """async ({known}) => {
+    """async ({known, esc, benign, skip}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));"""
     + _CLOSE_KNOWN_MODALS
-    + """  return {ok: true, detail: closedModals};
+    + _ESC_CLOSE
+    + """  // O que não tem regra fecha pelo Esc (02/12), de cima para baixo; o aviso de AFK, os modais
+  // que não atrapalham (`benign`) e os do próprio fluxo (`skip`, "Sair da caçada") ficam.
+  if (esc) {
+    const benignRe = new RegExp(benign || '^$');
+    const skipRe = new RegExp(skip || '^$');
+    for (let round = 0; round < 5; round += 1) {
+      const top = [...document.querySelectorAll('.slModal')].filter((m) => vis(m)
+        && !benignRe.test(m.innerText) && !skipRe.test(m.innerText)).pop();
+      if (!top || /ainda está aí|ESTOU AQUI/i.test(top.innerText || '')) break;
+      const name = modalTitle(top) || (top.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+      if (!(await escClose(top))) break;
+      closedModals.push('fechou ' + name + ' (Esc)');
+    }
+  }
+  return {ok: true, detail: closedModals};
 }"""
 )
 
 PREPARE_JS = (
-    """async ({benign, system, own, popups, known}) => {
+    """async ({benign, system, own, popups, known, esc}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const afk = [...document.querySelectorAll('.twAfk,.dbkAfk')].some(vis)
@@ -100,6 +148,7 @@ PREPARE_JS = (
       (m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText));
   if (afk) return {ok: false, why: 'afk'};"""
     + _CLOSE_KNOWN_MODALS
+    + _ESC_CLOSE
     + """  // Fecha as janelas que o robô não usa: parte do título e sobe até achar o fechar DELA. Nunca
   // dentro das telas de bloqueio e login (.slScreen.slBlock/.slAuth, que o supervisor lê; a tela do
   // jogo também é .slScreen e tem os popups de evento dentro, 29/11) nem em pagar/comprar/abrir/
@@ -157,6 +206,19 @@ PREPARE_JS = (
     }
   }
   const benignRe = new RegExp(benign);
+  // 02/12: modal sem regra fecha pelo Esc, de cima para baixo (`esc` falso com o dono na tela
+  // remota: aí pode ser dele). O que o Esc não fechar segue para o cérebro, como antes.
+  const escClosed = [];
+  if (esc) {
+    for (let round = 0; round < 5; round += 1) {
+      const top = [...document.querySelectorAll('.slModal')]
+        .filter((m) => vis(m) && !benignRe.test(m.innerText)).pop();
+      if (!top) break;
+      const name = modalTitle(top) || (top.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+      if (!(await escClose(top))) break;
+      escClosed.push('fechou ' + name + ' (Esc)');
+    }
+  }
   const open = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText));
   const modals = open.map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
@@ -175,7 +237,7 @@ PREPARE_JS = (
     })),
   });
   if (modals.length) {
-    return {ok: false, why: 'modal', detail: modals,
+    return {ok: false, why: 'modal', detail: [...modals, ...escClosed],
             unknown: open.filter((m) => !ruleOf(m)).slice(0, 3).map(describe)};
   }
   let closed = 0;
@@ -185,11 +247,23 @@ PREPARE_JS = (
       if (x) { x.click(); closed += 1; await sl(300); }
     }
   }
+  // 02/12: janela que o robô não usa fecha pelo clique nela (foco) e Esc.
+  if (esc) {
+    for (const w of [...document.querySelectorAll('.slWin')]
+      .filter((x) => vis(x) && !own.some((c) => x.classList.contains(c)))) {
+      const name = ((w.querySelector('.slWinTitle') || w).textContent || '')
+        .replace(/\\s+/g, ' ').trim().slice(0, 30);
+      if (await escClose(w)) {
+        closed += 1;
+        escClosed.push('fechou ' + name + ' (Esc)');
+      }
+    }
+  }
   const windows = [...document.querySelectorAll('.slWin')]
     .filter((w) => vis(w) && !own.some((c) => w.classList.contains(c)))
     .map((w) => (w.innerText || '').slice(0, 30).replace(/\\n/g, ' '));
-  if (windows.length) return {ok: false, why: 'janela', detail: windows};
-  return {ok: true, closed, detail: [...closedModals, ...closedPopups]};
+  if (windows.length) return {ok: false, why: 'janela', detail: [...windows, ...escClosed]};
+  return {ok: true, closed, detail: [...closedModals, ...closedPopups, ...escClosed]};
 }"""
 )
 
@@ -199,7 +273,9 @@ PREPARE_JS = (
 # menu geral (`.slGm`) em vez de fechar, o clique no fundo fecha o menu. Devolve x | esc | aberta.
 # Espera até 3 s por passo: com a CPU do keeper no teto (01/12, 3 slots jogando), 1,5 s mandava o
 # Esc com a janela ainda fechando pelo ✕, e o Esc abria o menu geral à toa.
-_CLOSE_WIN = """
+_CLOSE_WIN = (
+    _ESC_CLOSE
+    + """
   const closeWin = async (w) => {
     const open = () => !!w && w.isConnected !== false && vis(w);
     const gone = async (tries) => {
@@ -210,13 +286,11 @@ _CLOSE_WIN = """
     const x = w.querySelector('.slWinClose');
     if (x) x.click();
     if (await gone(20)) return 'x';
-    window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
-    const closed = await gone(20);
-    const gm = [...document.querySelectorAll('.slGm')].find((g) => !g.hidden && vis(g));
-    if (gm) gm.click();
-    return closed ? 'esc' : 'aberta';
+    // 02/12: o Esc vai para a janela em foco; o pointerdown no título põe o foco nesta antes.
+    return (await escClose(w)) ? 'esc' : 'aberta';
   };
 """
+)
 
 # Abre o painel `id` do jogo (`.slWin.slPanel-<id>`), trecho comum: precisa de `vis`, `sl` e `until`.
 # Normal: dock (`button.slHudDockBtn[data-cat]`) e gaveta (`button.slHudDrawerItem`, pelo rótulo).
@@ -1049,11 +1123,12 @@ class MarketUI:
         raw = await self._page.evaluate(script, {**arg, "until": until}, wait_s=budget_s + GRACE_S)
         return _result(raw)
 
-    async def prepare(self) -> StepResult:
-        """AFK, modal desconhecido ou janela aberta: não mexe. Fecha o Jornal do login, os popups
-        de POPUP_TITLES e os modais com regra (app/market/modals.py)."""
+    async def prepare(self, esc: bool = True) -> StepResult:
+        """AFK: não mexe. Fecha o Jornal do login, os popups de POPUP_TITLES, os modais com regra
+        (app/market/modals.py) e, com `esc`, o resto pelo clique e Esc (02/12): modal sem regra e
+        janela que o robô não usa. O que sobrar (ou tudo, sem `esc`) para a olhada."""
         arg = {"benign": BENIGN_MODALS, "system": list(SYSTEM_WINDOWS), "own": list(MARKET_WINDOWS),
-               "popups": POPUP_TITLES, "known": self._rules()}  # fmt: skip
+               "popups": POPUP_TITLES, "known": self._rules(), "esc": esc}  # fmt: skip
         return await self._run(PREPARE_JS, arg, READ_BUDGET_S)
 
     async def open_market(self) -> StepResult:

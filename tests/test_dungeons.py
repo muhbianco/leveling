@@ -34,6 +34,7 @@ class Clock:
 @dataclass
 class FakeSlot:
     phase: Phase = Phase.JOGANDO
+    viewers: int = 0
 
 
 @dataclass
@@ -67,6 +68,8 @@ class Game:
     closable: bool = True
     # Hora em que a liga automática do Coliseu volta e abre o "De volta do Coliseu" (uma vez).
     coliseum_at: float | None = None
+    # Argumentos de cada fechamento de modais (02/12: `esc` sem ninguém na tela remota).
+    close_args: list[Any] = field(default_factory=list)
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -98,6 +101,7 @@ class Game:
                     "inDg": inside, "arena": self.arena}  # fmt: skip
         if script == dui.CLOSE_MODALS_JS:
             self.calls.append("close-modals")
+            self.close_args.append(arg)
             if not self.closable:
                 return {"ok": True, "detail": []}
             closed = ["fechou De volta do Coliseu"] * len(self.modals)
@@ -582,3 +586,15 @@ async def test_a_coliseum_fight_makes_the_dungeons_wait(make: Any) -> None:
     w.game.arena = False
     await run_until_idle(w)
     assert w.game.entered == ["Ogro Tirano"] and w.game.hunting == "op-arauto"
+
+
+async def test_unknown_modals_close_by_escape_only_without_a_viewer(make: Any) -> None:
+    # 02/12: o modal sem regra fecha pelo Esc, menos o "Sair da caçada" do fluxo; com o dono na tela
+    # remota, não.
+    w = make({"Ogro Tirano": 1}, modals=["ALGO NOVO Escolha uma opção"], closable=False)
+    await w.runner.tick()
+    arg = w.game.close_args[-1]
+    assert arg["esc"] is True and arg["skip"] == "Sair da caçada"
+    w.runner._slot.viewers = 1
+    await w.runner.tick()
+    assert w.game.close_args[-1]["esc"] is False

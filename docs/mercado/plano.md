@@ -812,6 +812,19 @@ O Claude nunca clica, nunca vê credencial e nunca posta ordem: só mexe nesses 
    - Revisão de 01/12: a regra pela classe guarda também o título, quando o modal tem um. A
      classe pode ser comum a vários avisos, e o "ok" aprendido num não confirma o outro (a outra
      janela da mesma classe vai ao Claude como desconhecida).
+   - **Esc antes do Claude (02/12).** Dono: "pra fechar uma janela que o robô não quer usar, é só
+     clicar nela e apertar esc. ter janela nova não deveria ser um problema". Testado ao vivo em
+     02/12, com eventos sintéticos como os do robô:
+     - o pointerdown no título dá o foco à janela (`.slWinFocused`); mousedown e click não dão;
+     - o keydown Escape (no document ou no window) fecha a janela em foco;
+     - com modal aberto (ficha "Estatísticas complementares", formulário "Novo pedido de
+       compra"), o Esc fecha o modal de cima e deixa a janela de baixo;
+     - sem nada em foco, o Esc abre o "MENU DO CAÇADOR" (`.slGm`), e o segundo Esc fecha.
+     O preparo do mercado e o das masmorras fecham assim, de cima para baixo, todo modal sem regra
+     (menos o aviso de AFK, os benignos e o "Sair da caçada" do próprio fluxo) e, no mercado, toda
+     janela que o robô não usa. O que o Esc não fechar segue para o Claude, como antes. Com alguém
+     na tela remota nada disso acontece: a janela pode ser do dono, e o robô espera como antes. O
+     fechar do Mercado e do Correio na luta usa o mesmo clique e Esc depois do ✕.
 
 ## 8. Dados
 

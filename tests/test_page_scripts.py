@@ -106,8 +106,33 @@ def test_sell_item_finds_the_tile_with_the_quantity_in_front(tmp_path: Path) -> 
 _MODAL_DOM = """
 const log = [];
 const modals = [];
+// Esc do jogo (02/12, testado ao vivo): o pointerdown no título dá o foco à janela; o keydown
+// Escape fecha o modal de cima (o que tem `noEsc` não fecha) ou a janela em foco; sem nada, abre o
+// menu geral (.slGm), e o Esc seguinte fecha o menu.
+const kb = {focused: null, gm: false};
+globalThis.PointerEvent = class { constructor(type) { this.type = type; } };
+globalThis.KeyboardEvent = class {
+  constructor(type, init) { this.type = type; this.key = init.key; }
+};
+const gmEl = {
+  get hidden() { return !kb.gm; },
+  getBoundingClientRect: () => ({width: kb.gm ? 900 : 0}),
+};
+function escape() {
+  if (kb.gm) { kb.gm = false; log.push('menu:esc'); return; }
+  const top = modals.filter((m) => m.open).pop();
+  if (top) {
+    if (!top.noEsc) { top.open = false; log.push(top.id + ':esc'); }
+    return;
+  }
+  const w = wins.find((x) => x.open && x === kb.focused);
+  if (w) { w.open = false; log.push(w.id + ':esc'); return; }
+  kb.gm = true;
+  log.push('menu:abriu');
+}
 function modal(id, cls, text, actions, body, title, own) {
   const m = {id, open: true, innerText: text};
+  m.dispatchEvent = (e) => { if (e.type === 'pointerdown') log.push(id + ':foco'); };
   const classes = cls.split(' ');
   m.classList = Object.assign([...classes], {contains: (c) => classes.includes(c)});
   m.getBoundingClientRect = () => ({width: m.open ? 400 : 0});
@@ -147,21 +172,28 @@ function win(id, cls, text) {
   const classes = ['slWin', ...cls.split(' ')];
   w.classList = Object.assign([...classes], {contains: (c) => classes.includes(c)});
   w.getBoundingClientRect = () => ({width: w.open ? 600 : 0});
+  const titleEl = {textContent: text, dispatchEvent: (e) => {
+    if (e.type === 'pointerdown') { kb.focused = w; log.push(id + ':foco'); }
+  }};
   w.querySelector = (sel) => {
+    if (sel === '.slWinTitle') return titleEl;
     if (sel !== '.slWinClose') throw new Error('seletor inesperado na janela: ' + sel);
     return {click: () => { log.push(id + ':fechar'); w.open = false; }};
   };
   wins.push(w);
+  return w;
 }
 const none = (sel) => {
   if (sel === '.slWin') return wins.filter((w) => w.open);
   if (sel === '*' || sel === '.twAfk,.dbkAfk') return [];
+  if (sel === '.slGm') return [gmEl];
   throw new Error('seletor inesperado: ' + sel);
 };
 globalThis.window = {innerWidth: 1280, innerHeight: 720};
 globalThis.document = {
   body: {textContent: '', querySelectorAll: none},
   querySelectorAll: (sel) => sel === '.slModal' ? modals.filter((m) => m.open) : none(sel),
+  dispatchEvent: (e) => { if (e.type === 'keydown' && e.key === 'Escape') escape(); },
 };
 const coliseu = 'DE VOLTA DO COLISEU Sua caçada não parou';
 """
@@ -192,10 +224,10 @@ _UNKNOWN = (
 )
 
 
-def _prepare_arg(known: list[list[str]]) -> str:
+def _prepare_arg(known: list[list[str]], esc: bool = False) -> str:
     return json.dumps({"benign": ui.BENIGN_MODALS, "system": list(ui.SYSTEM_WINDOWS),
                        "own": list(ui.MARKET_WINDOWS), "popups": ui.POPUP_TITLES,
-                       "known": known})  # fmt: skip
+                       "known": known, "esc": esc})  # fmt: skip
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
@@ -342,6 +374,52 @@ modal('g', 'slModal slAviso', 'TROCAR DE CLASSE?', [['OK', true]], [], 'Trocar d
     assert out["r"]["why"] == "modal" and out["r"]["unknown"][0]["title"] == "Trocar de classe"
 
 
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_unknown_modal_and_window_close_by_click_and_escape(tmp_path: Path) -> None:
+    # Dono, 02/12: "pra fechar uma janela que o robô não quer usar, é só clicar nela e apertar esc.
+    # ter janela nova não deveria ser um problema". O modal sem regra e a janela que o robô não usa
+    # fecham pelo Esc; o Mercado (do robô) fica. Sem `esc` (dono na tela remota), como antes.
+    setup = """
+win('m', 'slPanel-market', 'MERCADO');
+win('inv', 'slPanel-inventory', 'INVENTÁRIO');
+modal('n', 'slModal slNovidade', 'NOVIDADE DA TEMPORADA Veja o que mudou', [['Entendi', true]], [],
+      'Novidade');
+"""
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({_prepare_arg([], esc=True)})")
+    assert out["log"] == ["n:foco", "n:esc", "inv:foco", "inv:esc"]
+    assert out["r"]["ok"] and out["r"]["detail"] == ["fechou Novidade (Esc)",
+                                                    "fechou INVENTÁRIO (Esc)"]  # fmt: skip
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({_prepare_arg([], esc=False)})")
+    assert out["log"] == [] and out["r"]["why"] == "modal"
+    assert out["r"]["unknown"][0]["title"] == "Novidade"
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_modal_that_ignores_escape_still_goes_to_the_brain(tmp_path: Path) -> None:
+    # O Esc não fechou: o robô não insiste nem abre o menu; segue para o cérebro, como antes.
+    setup = """
+modal('t', 'slModal slTeimoso', 'ESCOLHA UMA RECOMPENSA', [['Pegar', true]], [], 'Escolha');
+modals[0].noEsc = true;
+"""
+    out = _run_modal_dom(tmp_path, setup, f"({ui.PREPARE_JS})({_prepare_arg([], esc=True)})")
+    assert out["log"] == ["t:foco"]
+    assert out["r"]["why"] == "modal" and out["r"]["unknown"][0]["title"] == "Escolha"
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_dungeons_close_unknown_modals_by_escape_but_not_their_own_leave(tmp_path: Path) -> None:
+    setup = """
+modal('s', 'slModal', 'Sair da caçada? Você volta para a cidade', [['Sair da caçada', true]], [],
+      'Sair da caçada');
+modal('e', 'slModal slEvento', 'EVENTO RELÂMPAGO', [['Ver', false]], [], 'Evento');
+"""
+    arg = json.dumps({"known": [], "esc": True, "benign": ui.BENIGN_MODALS,
+                      "skip": "Sair da caçada"})  # fmt: skip
+    out = _run_modal_dom(tmp_path, setup, f"({ui.CLOSE_MODALS_JS})({arg})")
+    assert out["log"] == ["e:foco", "e:esc"]
+    assert out["r"]["detail"] == ["fechou Evento (Esc)"]
+
+
 # DOM mínimo do HUD (main-*.js lido em 01/12): dock `button.slHudDockBtn[data-cat]` + gaveta
 # `button.slHudDrawerItem`; na luta do Coliseu o CSS esconde o menu do HUD (largura 0) e o menu
 # geral `.slGm` abre pelo botão `button.slHudQbMenu` ou pelo Esc, com `button.slGmItem[data-id]`.
@@ -429,12 +507,20 @@ def test_market_opens_by_the_game_menu_during_a_coliseum_fight(tmp_path: Path) -
 # abriu o menu geral em vez de fechar, o clique no fundo fecha o menu.
 _WIN_DOM = """
 const log = [];
-const state = {xWorks: true, escCloses: true, open: true, gm: false};
+const state = {xWorks: true, escCloses: true, open: true, gm: false, focused: false};
 const box = (w) => ({width: w});
+// 02/12 (ao vivo): o pointerdown no título dá o foco; o Esc no document fecha a janela em foco; sem
+// janela em foco, abre o menu geral, e o Esc seguinte fecha o menu.
+const title = {dispatchEvent: (e) => {
+  if (e.type === 'pointerdown') { state.focused = true; log.push('foco'); }
+}};
 const marketWin = {
   isConnected: true,
+  innerText: 'MERCADO',
+  classList: {contains: () => false},
   getBoundingClientRect: () => box(state.open ? 600 : 0),
   querySelector: (sel) => {
+    if (sel === '.slWinTitle') return title;
     if (sel !== '.slWinClose') throw new Error('seletor inesperado: ' + sel);
     return {click: () => { log.push('x'); if (state.xWorks) state.open = false; }};
   },
@@ -442,16 +528,12 @@ const marketWin = {
 const gm = {
   get hidden() { return !state.gm; },
   getBoundingClientRect: () => box(state.gm ? 900 : 0),
-  click: () => { log.push('fecha_menu'); state.gm = false; },
 };
+globalThis.PointerEvent = class { constructor(type) { this.type = type; } };
 globalThis.KeyboardEvent = class {
   constructor(type, init) { this.type = type; this.key = init.key; }
 };
-globalThis.window = {dispatchEvent: (e) => {
-  log.push('tecla:' + e.key);
-  if (e.key !== 'Escape') return;
-  if (state.escCloses) state.open = false; else state.gm = true;
-}};
+globalThis.window = {};
 globalThis.document = {
   querySelector: (sel) => {
     if (sel === '.slWin.slPanel-market') return marketWin;
@@ -460,6 +542,12 @@ globalThis.document = {
   querySelectorAll: (sel) => {
     if (sel === '.slGm') return [gm];
     throw new Error('seletor inesperado: ' + sel);
+  },
+  dispatchEvent: (e) => {
+    log.push('tecla:' + e.key);
+    if (e.key !== 'Escape') return;
+    if (state.gm) { state.gm = false; return; }
+    if (state.escCloses && state.focused) state.open = false; else state.gm = true;
   },
 };
 """
@@ -485,12 +573,15 @@ def _close_market(tmp_path: Path, setup: str) -> dict[str, Any]:
 def test_market_window_closes_by_x_then_by_escape_in_a_fight(tmp_path: Path) -> None:
     out = _close_market(tmp_path, "")
     assert (out["log"], out["r"]) == (["x"], {"ok": True, "detail": ["x"]})
-    # Luta do Coliseu: o ✕ não fecha; o Esc fecha.
+    # Luta do Coliseu: o ✕ não fecha; clique no título (foco) e Esc fecham.
     out = _close_market(tmp_path, "state.xWorks = false;")
-    assert (out["log"], out["r"]) == (["x", "tecla:Escape"], {"ok": True, "detail": ["esc"]})
-    # O Esc abriu o menu geral em vez de fechar: fecha o menu e diz que a janela ficou.
+    assert (out["log"], out["r"]) == (
+        ["x", "foco", "tecla:Escape"],
+        {"ok": True, "detail": ["esc"]},
+    )
+    # O Esc abriu o menu geral em vez de fechar: o segundo Esc fecha o menu e a janela ficou.
     out = _close_market(tmp_path, "state.xWorks = false; state.escCloses = false;")
-    assert out["log"] == ["x", "tecla:Escape", "fecha_menu"]
+    assert out["log"] == ["x", "foco", "tecla:Escape", "tecla:Escape"]
     assert out["r"] == {"ok": False, "why": "janela_aberta"}
 
 

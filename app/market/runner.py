@@ -94,6 +94,11 @@ class Slot(Protocol):
 
     phase: Phase
 
+    # Quantos estão na tela remota (02/12: com o dono vendo, janela e modal podem ser dele e não
+    # fecham pelo Esc).
+    @property
+    def viewers(self) -> int: ...
+
 
 class Browser(Page, Protocol):
     async def fetch_proto_bundle(self) -> str | None: ...
@@ -388,7 +393,8 @@ class MarketRunner:
 
     async def _prepare(self) -> bool:
         """G10 antes de qualquer clique (correio incluso): AFK, modal ou janela = não mexe."""
-        step = await self._do("preparar a tela", self._ui.prepare)
+        esc = self._slot.viewers == 0
+        step = await self._do("preparar a tela", lambda: self._ui.prepare(esc=esc))
         if step.why == "modal" and step.modals:
             if not self.unknown_modals:
                 self.unknown_since = self._clock()
