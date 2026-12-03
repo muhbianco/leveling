@@ -39,7 +39,9 @@ cancelar) ainda não foram testadas pelo robô.
    - nunca vender cristal abaixo do custo, salvo pivô (seção 4b);
    - nunca mexer no que não foi o robô que criou;
    - nunca aceitar ordem de outro, salvo chave barata na vitrine (seção 4b);
-   - nunca tocar na base: **100💎 + 30M de ouro**.
+   - nunca gastar mais do que há na carteira. A base de **100💎 + 30M de ouro** acabou em
+     03/12 (seção 4b): a carteira inteira é giro, dentro das 6 ordens por lado e das 200
+     chaves.
 5. **API com teto de ~US$ 70/mês** (dono, 29/11 à noite: "só precisa do cérebro quando realmente
    precisar. O script dá conta do grosso"). Usa a mesma chave da api-agents e do study-bot. Ela é
    copiada para o keeper do lado da hel1, sem passar pelo Claude.
@@ -406,7 +408,26 @@ Esta seção **vale acima** da tabela da seção 5 e do guard quando os dois dis
 
 ### Capital
 
-- **Base (intocável):** 100💎 + 30M de ouro. O robô nunca deixa o saldo livre abaixo disso.
+- **Sem base desde 03/12** (dono: "e se eu não quiser ter nada mais de base. o keeper pode usar
+  todo meu dinheiro. não tem problema."). A carteira inteira, cristal e ouro, é capital de giro.
+  - Os limites que ficam, nas palavras dele: "até 12 ordens no mercado. 6 pra cada lado" (as
+    ordens de câmbio, regra 8) e "pedidos de chaves de no máximo 200 chaves, contando o que já
+    tem em estoque".
+  - No código a base virou 0 e 0 (`MARKET_BASE_DIAMONDS`, `MARKET_BASE_GOLD`); o cristal já
+    estava em 0 na stack desde 01/12 (o arco). Um valor no Env da stack volta a guardar esse
+    tanto fora do giro.
+  - O que muda na prática: os 30M de ouro que ficavam parados entram nas recompras, na compra
+    de cristal com ouro de giro (com "Lucro em ouro" desligado) e nos pedidos de chave. O ouro
+    da carteira pode ir a zero com tudo em ordens.
+  - As 200 chaves viraram teto de verdade, porque o ouro deixou de ser o que segurava os
+    pedidos: a chave de Pedra na bolsa com o id ainda não confirmado conta (pelo id conhecido);
+    bolsa + pedidos acima de 200 (chave que chegou por fora do robô) encolhe um pedido por
+    olhada; e o total é conferido de novo antes de cada pedido ou compra, com os cancelamentos
+    que aconteceram de fato.
+  - Cristal que chega por fora do robô (compra do dono, drop) não entra no livro: o robô só
+    vende lote com custo. Fica na carteira e paga as garantias.
+- **Até 03/12, base (intocável):** 100💎 + 30M de ouro. O robô nunca deixava o saldo livre
+  abaixo disso.
   - O dono pode gastar jogando. Se o saldo cair abaixo da base, o robô só para de comprar e de
     pôr ordem nova.
   - **O cristal que o dono gasta sai do livro (03/12, dono: "sim, 1, 2 e 3").** O cristal gasto
@@ -661,14 +682,14 @@ pivô dentro desses tetos, nunca além.
 
 | # | Regra | Onde | Como |
 |---|---|---|---|
-| 1 | Cristal é o ativo base; o estoque base não diminui | guard | base fixa de 100💎 + 30M de ouro (seção 4b); nenhuma ação deixa o saldo livre abaixo dela |
+| 1 | Cristal é o ativo base; o estoque base não diminui | guard | sem base desde 03/12 (seção 4b; era 100💎 + 30M de ouro): nenhuma ação gasta mais do que há na carteira |
 | 2 | Lucro em ouro e em cristal separados; vender não recomprado não é lucro | ledger | lote = ciclo compra→venda; lucro só em ciclo fechado; relatório separa as duas moedas |
 | 3 | Vender só cristal comprado mais barato; se não entrou, não vende | engine + guard | ask só para lote do giro com custo conhecido (cristal sem histórico entra pelo meio do book na importação); preço ≥ custo + 1 |
 | 4 | Recompra ≤ preço médio de venda; pivô → aceita perda | engine + brain + guard | teto = média das vendas que liberaram o ouro − 1; pivô pelas regras da seção 4b |
 | — | Preço mínimo de venda = custo + 1 (mesma exceção) | guard | sem margem mínima (dono, 29/11): lucro estrito |
-| 5 | Estoque base | ledger | 100💎 + 30M de ouro (seção 4b) |
-| 6 | Capital em ordens | guard | todo o giro (saldo − base); sem teto de %; cresce com o capital |
-| 7 | Nunca zerar ouro nem cristal | guard | coberto pela base |
+| 5 | Estoque base | ledger | nenhum desde 03/12 (seção 4b; era 100💎 + 30M de ouro) |
+| 6 | Capital em ordens | guard | a carteira inteira; sem teto de %; cresce com o capital; limite de 6 ordens por lado |
+| 7 | Nunca zerar ouro nem cristal | guard | caiu em 03/12 (dono: "o keeper pode usar todo meu dinheiro") |
 | 8 | Lotes 5/10/15/50, até 6 por lado, diversificado | engine + brain | tamanhos permitidos no guard; mistura proposta pelo brain, padrão do motor sem ele; teto também pelo `order_limit` do jogo |
 | 9 | Não disputar parede > 30; pegar fill do pequeno e do grande | engine | compete só com lote do mesmo tamanho; lote de 50 empata com parede, nunca passa (precedente do acais em 25/11) |
 | 10 | Reposicionar quando sair da página 1 | engine | fora da página 1 → reposiciona no ciclo seguinte, dentro do piso e do teto; o piso vale mais que a página 1 (decisão da trade 1 em 27/11); pedidos de chave seguem o preço da pedra (seção 4b) |
@@ -691,10 +712,10 @@ Testada com casos de borda, nunca desligável pelo brain:
 
 - **G1** Venda ≥ custo + 1. Única exceção: pivô de venda pela seção 4b (perda ≤ 5%, 1 lote/dia).
 - **G2** Recompra ≤ teto. Única exceção: pivô de compra pela seção 4b (≤ 3% acima, 2 lotes/dia).
-- **G3** Depois de qualquer ação, o saldo livre continua ≥ base (100💎 + 30M de ouro). Isso
-  inclui as garantias.
-- **G4** Chave só abaixo do teto pelo piso (preço da pedra de agora). Estoque de cada chave ≤
-  100, e de pedra comprada ≤ 30.
+- **G3** Nenhuma ação gasta mais do que o saldo livre, garantias incluídas. Sem base desde
+  03/12, o saldo livre é a carteira inteira (antes: o que passava de 100💎 + 30M de ouro).
+- **G4** Chave só até o teto pelo piso (preço da pedra de agora). Bolsa + pedidos do robô ≤
+  200 chaves, as 4 somadas (seção 4b).
 - **G5** Cancelar só `listing_id`/`order_id` que o robô criou (gravado no livro na hora do
   `MarketCreated`). Tudo o mais em "Minhas vendas" é do dono.
 - **G6** A única compra de ordem alheia que o código tem é anúncio de vitrine das 4 chaves de

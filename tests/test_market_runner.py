@@ -228,11 +228,19 @@ class World:
     paused: list[str | None]
 
 
-def build(tmp_path: Path, mode: str = "live") -> World:
+# A base com que os números destes testes foram escritos (100💎 + 30M de ouro, a do dono até
+# 03/12). O padrão agora é sem base; os testes do padrão passam `base=NO_BASE`.
+OLD_BASE = (100, 30_000_000)
+NO_BASE = (0, 0)
+
+
+def build(tmp_path: Path, mode: str = "live", base: tuple[int, int] = OLD_BASE) -> World:
     settings = Settings(
         market_emails="mear.mind@gmail.com",
         market_game_users="Mear",
         market_mode=mode,  # type: ignore[arg-type]
+        market_base_diamonds=base[0],
+        market_base_gold=base[1],
         data_dir=tmp_path,
     )
     clock = Clock()
@@ -263,6 +271,21 @@ def world(tmp_path: Path) -> Iterator[World]:
 @pytest.fixture
 def shadow(tmp_path: Path) -> Iterator[World]:
     w = build(tmp_path, "shadow")
+    yield w
+    w.ledger.close()
+
+
+@pytest.fixture
+def free(tmp_path: Path) -> Iterator[World]:
+    """Sem base (o padrão desde 03/12): a carteira inteira é giro."""
+    w = build(tmp_path, base=NO_BASE)
+    yield w
+    w.ledger.close()
+
+
+@pytest.fixture
+def free_shadow(tmp_path: Path) -> Iterator[World]:
+    w = build(tmp_path, "shadow", NO_BASE)
     yield w
     w.ledger.close()
 
@@ -927,6 +950,109 @@ async def test_gold_profit_does_not_take_key_gold_for_an_empty_bid_slot(
     assert bool(cancelled) is not gold_profit
     if gold_profit:
         assert [g.game_id for g in w.ledger.open_goods("pedido")] == [request.game_id]
+
+
+# --- sem base (03/12) ---------------------------------------------------------------------------
+
+
+def test_the_default_is_no_base() -> None:
+    # Dono, 03/12: "o keeper pode usar todo meu dinheiro". Só o Env da stack volta a guardar base.
+    fields = Settings.model_fields
+    assert (fields["market_base_diamonds"].default, fields["market_base_gold"].default) == NO_BASE
+
+
+async def test_without_a_base_the_book_starts_with_the_whole_wallet(free_shadow: World) -> None:
+    w = free_shadow
+    await w.runner.tick()
+    wallet = w.feed.view.wallet
+    assert wallet is not None
+    # Com a base de 100💎 o livro começava com 223; sem ela, com os 323 da carteira.
+    assert sum(lot.diamonds for lot in w.ledger.lots()) == wallet.diamonds == 323
+    status = w.runner.status()
+    assert status["base"] == {"diamonds": 0, "gold": 0}
+    assert status["working"] == status["wallet"]
+    assert any(m.endswith("(sem base: a carteira inteira)") for m in events(w))
+
+
+async def test_without_a_base_the_robot_still_stops_at_six_orders_per_side(free: World) -> None:
+    # "até 12 ordens no mercado. 6 pra cada lado": a carteira inteira no giro, ouro para muito
+    # mais do que 6 compras, e o robô para nas 6 de cada lado.
+    w = free
+    assert w.feed.view.wallet is not None
+    w.feed.view.wallet = replace(w.feed.view.wallet, gold=5_000_000_000)
+    await settle(w)
+    sides = [o.side for o in w.ledger.open_orders()]
+    assert (sides.count("venda"), sides.count("compra")) == (6, 6)
+    # Mais olhadas não abrem a 13ª.
+    for _ in range(3):
+        w.clock.now = w.runner.state.next_read_at + 1
+        await w.runner.tick()
+    assert len(w.ledger.open_orders()) == 12
+
+
+@pytest.mark.parametrize(("gold", "quantity"), [(None, 184), (5_000_000_000, 200)])
+async def test_without_a_base_the_keys_get_the_whole_gold_up_to_200(
+    free: World, gold: int | None, quantity: int
+) -> None:
+    # Com a base de 30M sobravam ~8,5M e o pedido saía com 40 chaves. Sem base, os 38,5M da
+    # carteira pagam 184 (38,5M ÷ 208.589); com ouro para muito mais, o pedido para nas 200.
+    w = free
+    await w.flags.set(gold_profit=True)  # o câmbio não abre compra nova: o ouro fica livre
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    ogro = "Chave do Ogro Tirano"
+    w.browser.order_rows = {ogro: [key_order(ogro, 175_000, 200, "maraad")]}
+    if gold is not None:
+        assert w.feed.view.wallet is not None
+        w.feed.view.wallet = replace(w.feed.view.wallet, gold=gold)
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    asked = [c for c in w.browser.calls if c.startswith("pedir:")]
+    assert asked == [f"pedir:Chave do Ogro Tirano:208.589:{quantity}"]
+
+
+async def test_keys_in_the_bag_without_a_confirmed_id_count_toward_the_200(world: World) -> None:
+    # Só o Ogro tem o id confirmado (o pedido do maraad); 190 Matriarcas na bolsa e nenhuma busca
+    # que confirme o id dela. A bolsa dela valia 0 e o robô pedia 40 de Ogro (o que o ouro dava):
+    # 230 chaves. Agora ela conta pelo id conhecido e o pedido sai com as 10 que faltam.
+    w = world
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    ogro = "Chave do Ogro Tirano"
+    w.browser.order_rows = {ogro: [key_order(ogro, 175_000, 200, "maraad")]}
+    w.feed.view.materials["chave-matriarca-tumular"] = 190
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    asked = [c for c in w.browser.calls if c.startswith("pedir:")]
+    assert asked == ["pedir:Chave do Ogro Tirano:208.589:10"]
+
+
+async def test_a_cancel_that_fails_does_not_let_another_request_pass_the_200(
+    world: World,
+) -> None:
+    # O pedido de 200 Ogros a 230.000 ficou acima do teto (208.589) e sai; a vaga dele vira pedido
+    # de Matriarca e de Ogro. O jogo não achou o pedido para cancelar: o de Ogro dependia dele
+    # (`after`) e já não saía, mas o de Matriarca não dependia e saía, fechando 300 chaves.
+    w = world
+    ogro, matriarca = "Chave do Ogro Tirano", "Chave da Matriarca Tumular"
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    w.browser.order_rows = {ogro: [key_order(ogro, 175_000, 200, "maraad")],
+                            matriarca: [key_order(matriarca, 175_000, 200, "maraad")]}  # fmt: skip
+    ours = {**key_order(ogro, 230_000, 200, "mear"), "mine": True,
+            "created_at_ms": "1800000000000", "expires_at_ms": "1800172800000"}  # fmt: skip
+    w.browser.my_orders = [ours]
+    w.ledger.record_good("pedido", int(ours["id"]), KEY_IDS[ogro], 200, 230_000,
+                         1_800_000_000_000, 1_800_172_800_000)  # fmt: skip
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    calls = w.browser.calls
+    assert "cancelar:Chave do Ogro Tirano:230.000" in calls  # tentou, e o jogo não achou
+    assert not [c for c in calls if c.startswith("pedir:")]
+    assert [(g.def_id, g.quantity) for g in w.ledger.open_goods("pedido")] == [(KEY_IDS[ogro], 200)]
 
 
 # --- cérebro (F5) ------------------------------------------------------------------------------

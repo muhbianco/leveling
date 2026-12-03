@@ -3,7 +3,9 @@ clique. Função pura; nenhuma regra daqui é desligável por quem propõe.
 
 - G1 venda ≥ custo + 1 (pivô de venda: perda ≤ 5%, 1 por dia);
 - G2 recompra ≤ teto (pivô de compra: ≤ 3% acima da venda, 2 por dia);
-- G3 o saldo livre nunca fica abaixo da base (100💎 + 30M de ouro), garantias incluídas;
+- G3 nenhuma ordem gasta mais do que o saldo livre, garantias incluídas. Sem base desde 03/12
+  (dono: "o keeper pode usar todo meu dinheiro"), o saldo livre é a carteira inteira; com
+  `MARKET_BASE_*` acima de 0, é o que passa dela;
 - G5 cancelar só ordem que o robô criou;
 - G7 até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11: na madrugada de
   29-30/11 foram 72 cancelamentos para 24 fills); renovar a ordem que vai vencer passa do teto de
@@ -61,7 +63,7 @@ class Refusal:
 
 @dataclass
 class _Room:
-    """O que ainda cabe no ciclo: ações, cristal e ouro acima da base, vagas por lado e anúncios."""
+    """O que ainda cabe no ciclo: ações, cristal e ouro livres, vagas por lado e anúncios."""
 
     actions: int
     diamonds: int
@@ -119,9 +121,9 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
         if r.listings <= 0:
             return "G8", "sem vaga de anúncio"
         if action.side is Side.ASK and action.diamonds + snap.deposit > r.diamonds:
-            return "G3", "o cristal livre ficaria abaixo da base"
+            return "G3", "sem cristal livre para a venda e a garantia"
         if action.side is Side.BID and (action.gold > r.gold or snap.deposit > r.diamonds):
-            return "G3", "o ouro (ou a garantia) ficaria abaixo da base"
+            return "G3", "sem ouro livre para a compra (ou sem cristal para a garantia)"
         return None, ""
 
     def take(action: Action, r: _Room) -> None:

@@ -650,9 +650,13 @@ class MarketRunner:
                 self.ledger.import_initial, now, wallet.diamonds - base.diamonds, round(reference)
             )
             total = sum(lot.diamonds for lot in lots)
+            kept = (
+                f"base {base.diamonds}💎 + {_br(base.gold)} de ouro"
+                if base.diamonds or base.gold
+                else "sem base: a carteira inteira"
+            )
             await self._event(
-                f"Mercado: livro iniciado com {total}💎 de giro em {len(lots)} lotes "
-                f"(base {base.diamonds}💎 + {base.gold:,} de ouro)".replace(",", ".")
+                f"Mercado: livro iniciado com {total}💎 de giro em {len(lots)} lotes ({kept})"
             )
         lots = await asyncio.to_thread(self.ledger.lots)
         orders = await asyncio.to_thread(self.ledger.open_orders)
@@ -1016,8 +1020,8 @@ class MarketRunner:
         requests = await self._robot_requests(now, mine_ok)
         listings = await self._robot_listings()
         lots = await asyncio.to_thread(self.ledger.lots)
-        # Ouro de sobra: acima da base e fora das recompras que ainda esperam e do crédito dos lotes
-        # (seção 3 do motor).
+        # Ouro de sobra: o da carteira (sem base desde 03/12; com `MARKET_BASE_GOLD`, o que passa
+        # dela), fora das recompras que ainda esperam e do crédito dos lotes (seção 3 do motor).
         reserved = engine.reserved_gold(lots)
         assert view.wallet is not None
         working = view.wallet.gold - self._settings.market_base_gold
@@ -1039,6 +1043,14 @@ class MarketRunner:
         )
         key_names = {def_id: name for name, def_id in self._key_ids.items()}
         keys = {d: view.materials.get(d, 0) for d in key_names} if view.materials_at else None
+        # Chave de Pedra sem o id confirmado nesta sessão do robô (a busca dela falhou, ou ninguém
+        # tem anúncio nem pedido dela): não é comprada, mas a da bolsa conta para as 200 pelo id
+        # conhecido. Sem isso, depois de um reinício ela valia 0 e o robô pedia chave a mais.
+        unconfirmed = sum(
+            view.materials.get(def_id, 0)
+            for def_id, name in model.STONE_KEYS.items()
+            if name not in self._key_ids and def_id not in key_names
+        )
         limit = (view.config.order_limit if view.config and view.config.order_limit
                  else ORDER_LIMIT)  # fmt: skip
         open_orders = sum(1 for o in view.my_orders if o.open)
@@ -1058,6 +1070,8 @@ class MarketRunner:
             rebuy_shortfall=max(0, reserved - max(0, working)),
             exchange_short=exchange_short,
             ceiling_share=bk.key_ceiling_share,
+            keys_unconfirmed=unconfirmed,
+            requests_fresh=mine_ok,
         )
 
     async def _vitrine(self, name: str) -> tuple[model.Listing, ...] | None:
@@ -1134,9 +1148,20 @@ class MarketRunner:
     ) -> list[str]:
         done: list[str] = []
         canceled: set[int] = set()
+        # As 200 chaves (bolsa + pedidos) conferidas de novo com o que aconteceu de fato: a trava
+        # conta com os cancelamentos do plano, e um pedido de outra chave não depende (`after`) do
+        # cancelamento que abriu a vaga para ele. Cancelamento que falhou, pedido que não sai.
+        keys = materials.keys_total(snap)
+        adds = (materials.Kind.REQUEST, materials.Kind.BUY)
         for action in actions:
             if action.after is not None and action.after not in canceled:
                 continue  # o cancelamento de que dependia não aconteceu
+            if action.kind in adds and (
+                keys is None or keys + action.quantity > materials.KEY_TARGET
+            ):
+                logger.info("materials skipped (over %s keys): %s", materials.KEY_TARGET,
+                            _describe_material(action))  # fmt: skip
+                continue
             label = _describe_material(action)
             if action.kind is materials.Kind.SELL:
                 ok = await self._sell_stones(action, label)
@@ -1153,6 +1178,10 @@ class MarketRunner:
             if ok:
                 done.append(label)
                 self._activity = True
+                if keys is not None and action.kind in adds:
+                    keys += action.quantity
+                elif keys is not None and action.kind is materials.Kind.UNREQUEST:
+                    keys -= action.quantity
         return done
 
     async def _sell_stones(self, action: materials.Action, label: str) -> bool | None:

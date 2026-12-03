@@ -25,6 +25,15 @@
   (não se sabe se há referência) não usa a regra fixa: nada de chave nem de Pedra, como antes.
 - Chave cujo id na bolsa ainda não foi confirmado pelo protocolo (nome e id juntos num pedido ou
   anúncio) não é comprada: com o id errado a bolsa leria 0 e o robô compraria sem parar.
+- **As 200 são teto de verdade** (dono, 03/12, ao tirar a base: "pedidos de chaves de no máximo
+  200 chaves, contando o que já tem em estoque"). Com a carteira inteira no giro, o ouro deixou de
+  ser o que segura as chaves; quem segura é a conta:
+  - as chaves de Pedra na bolsa sem o id confirmado contam também (`keys_unconfirmed`, lidas pelo
+    id conhecido): numa olhada com a busca de uma chave falhando, a bolsa dela valia 0;
+  - bolsa + pedidos acima de 200 (chave que chegou por fora do robô): um pedido encolhe por
+    olhada, o menor que cobre o excesso (ou o maior, inteiro, se nenhum cobre);
+  - o runner confere o total de novo antes de cada pedido ou compra, com os cancelamentos que
+    aconteceram de fato (`keys_total`).
 
 Função pura, como `engine.py`; `check` é a trava (G4/G5 do plano) e confere tudo de novo.
 """
@@ -133,10 +142,30 @@ class Snapshot:
     # Cérebro (F5): fração do preço da Pedra para o teto da chave (nunca acima de 0,818, o piso
     # garantido). O padrão é o de sempre; a regra fixa (sem Pedra em ouro) não usa a fração.
     ceiling_share: float = KEY_CEILING_SHARE
+    # Chaves de Pedra na bolsa cujo id o protocolo ainda não confirmou (lidas pelo id conhecido de
+    # `model.STONE_KEYS`): não são compradas, mas contam para as 200.
+    keys_unconfirmed: int = 0
+    # "Meus pedidos" foi lido nesta olhada: o que falta de cada pedido é o de agora. Sem a leitura
+    # (e sem pedido na tela, logo depois de um reinício) o que falta vem do livro e pode contar de
+    # novo chave já entregue: serve para não pedir a mais, não para encolher pedido.
+    requests_fresh: bool = True
 
     @property
     def hungry(self) -> bool:
         return self.rebuy_shortfall > 0 or self.exchange_short
+
+
+def keys_owned(s: Snapshot) -> int | None:
+    """Chaves de Pedra na bolsa, as de id confirmado e as outras; None sem a mochila."""
+    if s.keys is None:
+        return None
+    return sum(s.keys.get(d, 0) for d in s.key_names) + s.keys_unconfirmed
+
+
+def keys_total(s: Snapshot) -> int | None:
+    """O que conta para as 200: bolsa + o que falta chegar dos pedidos do robô."""
+    owned = keys_owned(s)
+    return None if owned is None else owned + sum(m.quantity for m in s.requests)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +278,7 @@ def plan(s: Snapshot) -> Plan:
     # Pedido abaixo do teto sobe para o teto: um por olhada, com 1 h de pedido no book, passando de
     # 2% e com ouro para a diferença (sem ouro, o cancelamento sairia e o pedido novo não).
     raised = 0
+    raising: int | None = None
     for mine in s.requests:
         if raised or mine.ref in leaving:
             continue
@@ -264,16 +294,38 @@ def plan(s: Snapshot) -> Plan:
                               reason, ref=mine.ref))  # fmt: skip
         actions.append(Action(Kind.REQUEST, mine.def_id, mine.name, mine.quantity, ceiling,
                               reason, after=mine.ref))  # fmt: skip
-        raised = extra
+        raised, raising = extra, mine.ref
     if s.keys is None:
         notes.append("sem a mochila: não sei quantas chaves há")
         return _done(actions, notes, price, ceiling, fixed)
-    owned = sum(s.keys.get(d, 0) for d in s.key_names)
+    owned = sum(s.keys.get(d, 0) for d in s.key_names) + s.keys_unconfirmed
     coming = sum(m.quantity for m in s.requests)
     deficit = KEY_TARGET - owned - coming
     budget = s.gold_budget + sum(m.unit * m.quantity for m in s.requests if m.ref in leaving)
     budget -= raised
     deficit += sum(m.quantity for m in s.requests if m.ref in leaving)
+    if deficit < 0:
+        # Bolsa + pedidos acima de 200: chave que chegou por fora do robô (caiu jogando, compra do
+        # dono) com os pedidos abertos. Um pedido encolhe por olhada: o menor que cobre o excesso
+        # volta com o que cabe; se nenhum cobre, o maior sai inteiro e o resto fica para a próxima.
+        excess = -deficit
+        staying = [m for m in s.requests if m.ref not in leaving and m.ref != raising]
+        covering = [m for m in staying if m.quantity >= excess]
+        victim = (min(covering, key=lambda m: (m.quantity, m.ref)) if covering
+                  else max(staying, key=lambda m: (m.quantity, -m.ref), default=None))  # fmt: skip
+        notes.append(f"chaves: {owned} na bolsa + {coming} pedidas passam de {KEY_TARGET}")
+        if not s.requests_fresh:
+            notes.append("chaves: sem a leitura dos meus pedidos, nenhum pedido encolhe agora")
+        elif victim is not None:
+            why = f"passou de {KEY_TARGET} chaves ({owned} na bolsa + {coming} pedidas)"
+            actions.append(Action(Kind.UNREQUEST, victim.def_id, victim.name, victim.quantity,
+                                  victim.unit, why, ref=victim.ref))  # fmt: skip
+            keep = victim.quantity - excess
+            freed = budget + victim.unit * victim.quantity
+            if keep >= MIN_REQUEST and keep * ceiling <= freed:
+                actions.append(Action(Kind.REQUEST, victim.def_id, victim.name, keep, ceiling,
+                                      why, after=victim.ref))  # fmt: skip
+        return _done(actions, notes, price, ceiling, fixed)
     # Chave anunciada na vitrine até o teto, da mais barata para a mais cara.
     offers = sorted(
         ((o, d) for d in s.key_names for o in s.key_offers.get(d, ()) if o.unit <= ceiling),
@@ -365,14 +417,13 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     refused: list[Refusal] = []
     _, ceiling, _ = reference(s)
     robot = {m.ref for m in s.listings} | {m.ref for m in s.requests}
-    owned = sum(s.keys.get(d, 0) for d in s.key_names) if s.keys is not None else None
-    keys_total = None if owned is None else owned + sum(m.quantity for m in s.requests)
+    total = keys_total(s)
     budget = s.gold_budget
     room = MAX_ACTIONS
     listings, orders = s.listing_headroom, s.order_headroom
     canceled: set[int] = set()
     for action in proposed.actions:
-        problem = _problem(action, s, ceiling, keys_total, budget, room, robot, canceled,
+        problem = _problem(action, s, ceiling, total, budget, room, robot, canceled,
                            listings, orders)  # fmt: skip
         if problem is not None:
             refused.append(Refusal(action, *problem))
@@ -384,19 +435,19 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
         elif action.kind in (Kind.REQUEST, Kind.BUY):
             budget -= action.gold
             orders -= int(action.kind is Kind.REQUEST)
-            if keys_total is not None:
-                keys_total += action.quantity
+            if total is not None:
+                total += action.quantity
         elif action.kind is Kind.UNREQUEST and action.ref is not None:
             canceled.add(action.ref)
             orders += 1
             budget += action.gold
-            if keys_total is not None:
-                keys_total -= action.quantity
+            if total is not None:
+                total -= action.quantity
     return allowed, refused
 
 
 def _problem(
-    action: Action, s: Snapshot, ceiling: int | None, keys_total: int | None, budget: int,
+    action: Action, s: Snapshot, ceiling: int | None, total: int | None, budget: int,
     room: int, robot: set[int], canceled: set[int], listings: int, orders: int,
 ) -> tuple[str, str] | None:  # fmt: skip
     if room <= 0:
@@ -430,7 +481,7 @@ def _problem(
             return "G6", "anúncio que não está na vitrine com esse preço e quantidade"
     if action.after is not None and action.after not in canceled:
         return "G5", "repostagem sem o cancelamento do pedido"
-    if keys_total is None or keys_total + action.quantity > KEY_TARGET:
+    if total is None or total + action.quantity > KEY_TARGET:
         return "G4", f"passaria de {KEY_TARGET} chaves"
     if action.gold > budget:
         return "G3", "sem ouro sobrando para o pedido"

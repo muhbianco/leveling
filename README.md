@@ -256,9 +256,12 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     - **Chaves:** alvo de 200 somando as 4 (bolsa + o que falta chegar dos pedidos do robô).
       Pedido de compra 1 acima do melhor pedido alheio, até o teto de 0,818 × Pedra (1 Pedra por
       chave, taxa de 10% e 10% de margem); sem rival, pesca a 70% do teto. A falta se divide
-      entre as chaves, da mais barata para a mais cara, e só com o ouro que sobra (acima da base e
+      entre as chaves, da mais barata para a mais cara, e só com o ouro que sobra (o da carteira,
       fora das recompras que esperam). Chave cujo id na bolsa ainda não apareceu no protocolo não
-      é comprada.
+      é comprada, mas a que está na bolsa conta para as 200.
+    - **As 200 são teto** (dono, 03/12: "no máximo 200 chaves, contando o que já tem em
+      estoque"): bolsa + pedidos acima de 200 (chave que chegou por fora do robô) encolhe um
+      pedido por olhada, e o total é conferido de novo antes de cada pedido ou compra.
     - **Chave anunciada na vitrine** até o teto também é comprada, da mais barata para a mais cara,
       dentro da falta para 200 e do ouro que sobra (a única compra de anúncio alheio, G6). Anúncio
       mais barato que o nosso pedido da mesma chave tira o pedido. No detalhe, vendedor, preço,
@@ -308,15 +311,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
 - **Livro:** `/data/slots/<n>/market.db` (SQLite, 600).
   - O que guarda: lotes de cristal com custo, ordens do robô, ciclos com lucro, fills, decisões,
     série de preços e corridas de masmorra.
-  - Na primeira leitura importa o capital de giro, isto é, o saldo menos a base (100💎 + 30M de
-    ouro).
+  - Na primeira leitura importa o capital de giro: a carteira inteira. Sem base desde 03/12
+    (dono: "o keeper pode usar todo meu dinheiro"); era o saldo menos 100💎 + 30M de ouro.
   - Não se recupera por login e ainda não entra no backup do B2.
 - **Env:**
   - `MARKET_MODE`: `off` por padrão;
   - `MARKET_EMAILS`;
   - `MARKET_GAME_USERS`;
   - `MARKET_FRIENDS`: padrão `acais`, nunca ultrapassado no book;
-  - `MARKET_BASE_DIAMONDS` e `MARKET_BASE_GOLD`;
+  - `MARKET_BASE_DIAMONDS` e `MARKET_BASE_GOLD`: padrão 0 (sem base). Acima de 0, esse tanto
+    fica fora do giro. Os limites do robô são as 6 ordens de câmbio por lado e as 200 chaves;
   - `MARKET_MIN_INTERVAL_S` (120) e `MARKET_MAX_INTERVAL_S` (900).
 - **Laboratório:** ferramentas em `docs/mercado/lab/ferramentas/`.
   - O container descartável da imagem entra com a conta do dono num perfil novo.

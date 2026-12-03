@@ -22,7 +22,8 @@
 #   MARKET_MODE        off (padrão) | shadow | live — rotinas de mercado e masmorras
 #   MARKET_EMAILS      slots com mercado (o e-mail Google do dono)
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
-#   MARKET_BASE_DIAMONDS  opcional (padrão 0 aqui): cristal que o robô nunca põe no giro
+#   MARKET_BASE_DIAMONDS, MARKET_BASE_GOLD  opcionais (padrão 0): cristal e ouro que o robô
+#                      nunca põe no giro. Sem base desde 03/12: a carteira inteira é giro
 #   BRAIN_MODEL, BRAIN_EFFORT, BRAIN_DAILY_USD (2,30), BRAIN_MONTHLY_USD (70): opcionais do
 #                      cérebro do mercado (F5); a chave dele é segredo (abaixo)
 #   GPU_PRIORITY       opcional (padrão true): o desenho do jogo (processo GPU do Chromium) da vaga
@@ -68,10 +69,13 @@ services:
       MARKET_MODE: ${MARKET_MODE:-off}
       MARKET_EMAILS: ${MARKET_EMAILS:-}
       MARKET_GAME_USERS: ${MARKET_GAME_USERS:-}
-      # Cristal fora do giro (o código tem 100). Dono, 01/12: gastou o cristal num arco e a base
-      # foi a 0 ("lucro em ouro desligado... começa comprando com o ouro disponível"). Com 100 e a
-      # carteira abaixo dela, nenhuma ordem de câmbio sai (cada uma prende 1💎 do cristal livre).
+      # Cristal e ouro fora do giro: nenhum. Dono, 01/12: gastou o cristal num arco e a base de
+      # cristal foi a 0 (com 100 e a carteira abaixo dela, nenhuma ordem de câmbio saía: cada uma
+      # prende 1💎 do cristal livre). Dono, 03/12: "o keeper pode usar todo meu dinheiro", e os 30M
+      # de ouro da base também foram a 0. Ficam os limites do motor: 6 ordens de câmbio por lado e
+      # 200 chaves. Um valor no Env da stack volta a guardar esse tanto.
       MARKET_BASE_DIAMONDS: ${MARKET_BASE_DIAMONDS:-0}
+      MARKET_BASE_GOLD: ${MARKET_BASE_GOLD:-0}
       # 3 pessoas: slots 1-2 saem pelo IP principal da hel1; o 3 manda o servidor do jogo pelo
       # serviço `egress` (abaixo), que sai pelo floating IP. O jogo conta 2 contas por IP.
       MAX_SLOTS: "3"

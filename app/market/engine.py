@@ -2,7 +2,10 @@
 (sem I/O nem relógio próprio), como `policy.py`: a tabela inteira cabe em teste.
 
 Regras do dono (docs/mercado/plano.md, seção 4b):
-- base intocável (100💎 + 30M de ouro); todo o resto é giro, sem teto de %;
+- sem base (dono, 03/12: "o keeper pode usar todo meu dinheiro"): a carteira inteira é giro, sem
+  teto de %. O que limita são as 6 ordens por lado (12 no câmbio) e, nos materiais, as 200 chaves.
+  A `Base` segue no `Snapshot` (0 e 0 por padrão; era 100💎 + 30M de ouro até 03/12) para quem
+  quiser voltar a guardar um tanto fora do giro pelo Env;
 - vende só lote com custo, a custo + 1 no mínimo; recompra no máximo à média das vendas - 1;
 - preço: 1 melhor que o melhor rival da mesma classe de tamanho, na página 1 (10 linhas por
   lado): sardinha (até 30💎, os nossos 5/10/15) com sardinha, tubarão (31 a 99, o nosso 50) com

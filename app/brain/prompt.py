@@ -19,7 +19,12 @@ from app.brain.advice import (
 )
 from app.market import engine
 from app.market.engine import BRAIN_PIVOT_BUY_AFTER_S, BRAIN_PIVOT_SELL_AFTER_S
-from app.market.materials import FIXED_KEY_CEILING, FIXED_STONE_PRICE, KEY_FISH_SHARE
+from app.market.materials import (
+    FIXED_KEY_CEILING,
+    FIXED_STONE_PRICE,
+    KEY_FISH_SHARE,
+    KEY_TARGET,
+)
 from app.market.modals import CLOSE_LABELS
 
 
@@ -44,7 +49,9 @@ diária, pergunta do dono, janela desconhecida) e nunca clica, nunca posta ordem
 do motor, com validade, e o código corta tudo nas faixas abaixo.
 
 Regras do dono que não mudam:
-- base intocável: 100💎 + 30M de ouro; o resto é capital de giro;
+- sem base: a carteira inteira (cristal e ouro) é capital de giro. O que limita o robô são as 6
+  ordens de câmbio por lado (12 no total) e as {KEY_TARGET} chaves de Pedra, contando as da bolsa
+  e as dos pedidos abertos;
 - cada lote de cristal tem custo; venda a custo + 1 no mínimo, recompra no máximo à venda - 1;
 - lotes de 5/10/15/50💎 (só a recompra com lucro em cristal sai maior), até 6 ordens por lado;
   sardinha (até 30💎) disputa com sardinha, tubarão (31 a 99) com tubarão, baleia (100+) não se

@@ -1120,3 +1120,56 @@ def test_brain_bait_line_is_used_by_the_quote() -> None:
     # Linha de 1%: o lance de 735.000 está a 2% da venda e conta; com 3%, é isca e não conta.
     assert competitive_unit(book, Side.BID, 10) == 735_001
     assert competitive_unit(book, Side.BID, 10, bait=0.03) == 700_001
+
+
+# --- sem base (03/12) ----------------------------------------------------------------------------
+
+
+def no_base(s: Snapshot) -> Snapshot:
+    return replace(s, base=Base(0, 0))
+
+
+def test_without_a_base_the_whole_wallet_is_free_and_not_one_more() -> None:
+    # Dono, 03/12: "o keeper pode usar todo meu dinheiro". Com a base antiga (100💎 + 30M de ouro)
+    # esta carteira não postava nada; sem base, o que está nela é giro.
+    def refused(action: Action, s: Snapshot) -> list[tuple[str, str]]:
+        return [(r.code, r.detail) for r in guard.check(Plan((action,), (), {}), s)[1]]
+
+    sell = post(Side.ASK, 15, 720_000)
+    buy = post(Side.BID, 5, 641_000, lot_id=None)
+    old = snap(simple_book(), [lot(1, 15, 1)], wallet=Wallet(gold=3_300_000, diamonds=16))
+    assert [code for code, _ in refused(sell, old) + refused(buy, old)] == ["G3", "G3"]
+    free = no_base(old)  # 15 + 1 de garantia = os 16💎; 5 x 641.000 = 3.205.000 de ouro
+    assert refused(sell, free) == [] and refused(buy, free) == []
+    # Nem 1 a mais do que há: a garantia de 1💎 por ordem também sai da carteira.
+    short = replace(free, wallet=Wallet(gold=3_204_999, diamonds=15))
+    assert refused(sell, short) == [("G3", "sem cristal livre para a venda e a garantia")]
+    assert refused(buy, short) == [
+        ("G3", "sem ouro livre para a compra (ou sem cristal para a garantia)")
+    ]
+    # E o motor não propõe o que a carteira não paga: sem ouro, nenhuma compra nova.
+    broke = replace(free, wallet=Wallet(gold=0, diamonds=16))
+    assert not [a for a in engine.plan(broke).actions if a.side is Side.BID]
+
+
+def test_without_a_base_the_limit_is_six_orders_per_side() -> None:
+    # Dono, 03/12: "até 12 ordens no mercado. 6 pra cada lado". Com a carteira inteira no giro,
+    # cristal e ouro para muito mais do que isso, o motor propõe 6 de cada lado e para.
+    rich = Wallet(gold=10_000_000_000, diamonds=2_000)
+    stock = [lot(i, 50, 600_000) for i in range(1, 11)]
+    s = no_base(snap(simple_book(), stock, wallet=rich, trend=FLAT))
+    posts = [a for a in engine.plan(s).actions if a.kind is Kind.POST]
+    assert [a.side for a in posts].count(Side.ASK) == engine.MAX_PER_SIDE == 6
+    assert [a.side for a in posts].count(Side.BID) == 6
+    # Com as 12 no book, nada de ordem nova (só reposição de uma que já existe), e a trava
+    # recusa a 7ª de cada lado mesmo com saldo sobrando.
+    selling = [lot(20 + i, 10, 600_000, LotState.SELLING) for i in range(6)]
+    robot = [RobotOrder(900 + i, Side.ASK, 10, 10 * (717_990 + i), 20 + i, 0) for i in range(6)]
+    robot += [RobotOrder(950 + i, Side.BID, 10, 10 * (641_010 + i), None, 0) for i in range(6)]
+    full = no_base(snap(simple_book(), [*stock, *selling], wallet=rich, robot=robot, trend=FLAT))
+    assert not [a for a in engine.plan(full).actions if a.kind is Kind.POST and a.after is None]
+    extra = Plan((post(Side.ASK, 10, 717_900), post(Side.BID, 10, 641_100, lot_id=None)), (), {})
+    assert [(r.code, r.detail) for r in guard.check(extra, full)[1]] == [
+        ("G8", "já há 6 ordens do lado de venda"),
+        ("G8", "já há 6 ordens do lado de compra"),
+    ]

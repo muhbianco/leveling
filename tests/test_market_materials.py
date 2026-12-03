@@ -110,6 +110,53 @@ def test_open_requests_count_toward_the_200_and_only_confirmed_keys_are_bought()
     assert {a.def_id for a in unconfirmed.actions} == {OGRO}
 
 
+def test_keys_in_the_bag_without_a_confirmed_id_count_toward_the_200() -> None:
+    # Dono, 03/12: "pedidos de chaves de no máximo 200 chaves, contando o que já tem em estoque".
+    # Só o Ogro com o id confirmado (a busca das outras falhou depois de um reinício) e 150 chaves
+    # das outras na bolsa: a bolsa delas valia 0 e o robô pedia 180 de Ogro (350 no total).
+    only_ogro = {"key_names": {OGRO: NAMES[OGRO]}, "keys": {OGRO: 20}, "keys_unconfirmed": 150}
+    assert kinds(materials.plan(snap(**only_ogro))) == [("pedir", OGRO, 30, 208_589)]
+    assert check([ask(OGRO, 30, 208_589)], **only_ogro) == ["ok"]
+    assert check([ask(OGRO, 31, 208_589)], **only_ogro) == ["G4"]
+    assert materials.keys_total(snap(requests=(mine(1, OGRO, 208_589, 30, 1),), **only_ogro)) == 200
+    assert materials.keys_total(snap(keys=None, keys_unconfirmed=150)) is None  # sem a mochila
+
+
+def test_a_request_shrinks_when_bag_plus_requests_pass_200() -> None:
+    # Chave que chegou por fora do robô (caiu jogando, compra do dono) com os pedidos abertos:
+    # 100 na bolsa + 130 pedidas. O menor pedido que cobre o excesso de 30 volta com o que cabe.
+    bag = {OGRO: 100, MATRIARCA: 0, MINOTAURO: 0, COLOSSO: 0}
+    open_requests = (mine(1, OGRO, 208_589, 70, 2), mine(2, MATRIARCA, 208_589, 60, 2))
+    over = snap(keys=bag, requests=open_requests)
+    plan = materials.plan(over)
+    why = "passou de 200 chaves (100 na bolsa + 130 pedidas)"
+    assert [(a.kind, a.def_id, a.quantity, a.ref, a.after, a.reason) for a in plan.actions] == [
+        (Kind.UNREQUEST, MATRIARCA, 60, 2, None, why),
+        (Kind.REQUEST, MATRIARCA, 30, None, 2, why),
+    ]
+    assert "chaves: 100 na bolsa + 130 pedidas passam de 200" in plan.notes
+    allowed, refused = materials.check(plan, over)
+    assert len(allowed) == 2 and not refused
+    # Sem a leitura de "Meus pedidos" nesta olhada o que falta de cada pedido pode estar velho
+    # (chave já entregue contada de novo): a conta serve para não pedir a mais, não para encolher.
+    stale = materials.plan(replace(over, requests_fresh=False))
+    assert stale.actions == ()
+    assert "chaves: sem a leitura dos meus pedidos, nenhum pedido encolhe agora" in stale.notes
+    # Nenhum pedido cobre o excesso (190 + 130): o maior sai inteiro, o resto na próxima olhada.
+    far = replace(over, keys={**bag, OGRO: 190})
+    assert kinds(materials.plan(far)) == [("cancelar pedido", OGRO, 70, 208_589)]
+    # O que voltaria é menos que um pedido mínimo (32 - 28 = 4): sai sem voltar.
+    crumbs = snap(keys={**bag, OGRO: 196}, requests=(mine(3, OGRO, 208_589, 32, 2),))
+    assert kinds(materials.plan(crumbs)) == [("cancelar pedido", OGRO, 32, 208_589)]
+    # A bolsa sozinha acima de 200, sem pedido: nada a cancelar, nada a pedir nem a comprar.
+    cheap = {OGRO: (materials.KeyOffer(9, 150_000, 20, "lanres"),)}
+    full = materials.plan(snap(keys={**bag, MATRIARCA: 101}, key_offers=cheap))
+    assert full.actions == () and "chaves: 201 na bolsa + 0 pedidas passam de 200" in full.notes
+    # Exatamente 200: nada muda.
+    exact = snap(keys={**bag, OGRO: 70}, requests=open_requests)
+    assert materials.plan(exact).actions == ()
+
+
 def test_requests_follow_the_stone_price_and_the_rivals() -> None:
     # A Pedra caiu: o teto desceu para 163.599 e o pedido de 175.001 sai.
     cheap = (Offer(200_000, 50, "y"),)
