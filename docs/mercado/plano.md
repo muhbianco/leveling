@@ -573,6 +573,26 @@ pivô dentro desses tetos, nunca além.
     pivotar (até 5% de prejuízo, 72 h travado com o mercado caindo); sem ele, o mais barato.
   - Todo lote parado acima do mercado marca o relógio do pivô (antes só o escolhido marcava, e o
     lote caro nunca chegava ao pivô).
+- **Compra em dois níveis (03/12, dono: "sim, 1, 2 e 3").** Toda compra do robô ia para o topo + 1;
+  a venda tinha escada, a compra não.
+  - O que houve: as 4 recompras estavam a 775.001/775.002 para cobrir um rival sozinho (kazumitsu,
+    775.000). O nível seguinte era 760k, com ~85💎 de lances. Às 10:05 o hexatombe despejou 41💎
+    nas quatro de uma vez: até ~0,4M pagos a mais. E cada +1 de um rival movia todas: nas últimas
+    93 ordens fechadas, 38 cancelamentos para 20 compras (a venda: 4 para 26). As vendas saíram
+    todas entre 812k e 817k; as compras, de 725k a 775k.
+  - **Nível** = lances de rivais a até 0,5% do melhor da classe. **Topo fino** = nível com até 30💎.
+  - Com o topo fino e um nível abaixo, só **uma** compra do robô cobre o topo (a mais cara das
+    abertas; sem nenhuma, a próxima que entrar). As outras ficam 1 acima do nível de baixo, no
+    máximo 2,5% abaixo do topo (book ralo não vira lance morto) e na página 1 quando dá.
+  - Topo com mais de 30💎 de rivais é nível de verdade: todas vão nele, como antes.
+  - As de baixo só se mexem com mais de 0,3% de distância do alvo, para cima ou para baixo: a
+    guerra de +1 fica só com a que cobre o topo (que segue com o teto de 3 reposições por hora).
+  - Isca e teto da recompra seguem valendo por cima; o painel mostra "compra em dois níveis"
+    quando a regra está agindo.
+- **Volta ao topo de 0,3% na compra (03/12, dono: "ok, pode apertar pra 0,3").** Às 11:15 a compra
+  estava a 765.001 com o lance seguinte a 761.000 (0,5% acima do necessário) e, com a folga de 1%,
+  ficava. A venda continua com 1%. Se o cérebro mexer em `volta_topo`, o valor dele vale para os
+  dois lados.
 - **Carteira a cada olhada (30/11, dono: "o robô está lucrando de fato?").** O livro guarda, a cada
   olhada, ouro e cristal livres, o ouro das compras de câmbio, o cristal das vendas, o ouro ainda
   retido nos pedidos de chave, e as Pedras e chaves (tabela `wallet`, 90 dias).

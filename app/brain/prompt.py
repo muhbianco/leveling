@@ -49,6 +49,10 @@ Regras do dono que não mudam:
 - lotes de 5/10/15/50💎 (só a recompra com lucro em cristal sai maior), até 6 ordens por lado;
   sardinha (até 30💎) disputa com sardinha, tubarão (31 a 99) com tubarão, baleia (100+) não se
   cobre;
+- compra em dois níveis: com o topo da compra fino (até {engine.BID_TIER_THIN}💎 de rivais a
+  {engine.BID_TIER_GAP} do melhor lance) só uma compra do robô cobre o topo; as outras ficam 1
+  acima do nível de baixo, no máximo {engine.BID_TIER_MAX_DROP} abaixo do topo. Compra do robô
+  abaixo do topo nesse caso é o esperado, não lote travado nem topo perdido;
 - pivô (aceitar perda) só em lote travado: venda até 5% de perda, recompra até 3% acima da venda;
 - o lucro vem do giro: comprar barato, vender caro, sem segurar cristal para sempre. O objetivo
   principal do dono é manter o lucro girando;
@@ -65,7 +69,8 @@ Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, []
   - linha_isca: rival a menos disso do outro lado não define preço
     ({_span("linha_isca")}, padrão {engine.BAIT_SPREAD});
   - volta_topo: ordem nossa melhor que o topo por mais disso volta para perto dele
-    ({_span("volta_topo")}, padrão {engine.STEP_BACK_SHARE});
+    ({_span("volta_topo")}, padrão {engine.STEP_BACK_SHARE}; na compra, enquanto você não mexe,
+    vale {engine.BID_STEP_BACK_SHARE});
 - pausa: lado "compra" ou "venda" sem ordem nova nem corrida atrás do topo,
   {PAUSE_HOURS[0]} a {PAUSE_HOURS[1]} h (despejo, queda forte); renovar e descer compra cara seguem.
   No máximo {PAUSE_DAY_MAX_H} h somadas por lado em 24 h: pausa para o giro, use pouco;

@@ -367,6 +367,12 @@ def rebuy_book(top_bid: int) -> list[ExchangeOrder]:
             o(Side.BID, 10, top_bid, "c"), o(Side.BID, 5, 640_000, "d")]  # fmt: skip
 
 
+def thick_rebuy_book(top_bid: int) -> list[ExchangeOrder]:
+    """O mesmo book com o topo da compra grosso (40💎 de rivais no nível): todas as compras do
+    robô vão nele, como era com qualquer topo até 03/12."""
+    return [*rebuy_book(top_bid), o(Side.BID, 30, top_bid - 1, "e")]
+
+
 RICH = Wallet(gold=400_000_000, diamonds=323)
 
 
@@ -414,7 +420,7 @@ def test_at_most_three_repositions_per_look() -> None:
 def test_rebuy_slots_go_to_the_bigger_lots_first() -> None:
     sizes = [5, 10, 50, 15, 10, 50, 5]
     lots = [lot(20 + i, d, 659_999, LotState.BUYING, sale=799_999) for i, d in enumerate(sizes)]
-    s = snap(rebuy_book(655_000), lots, wallet=RICH, trend=FLAT)
+    s = snap(thick_rebuy_book(655_000), lots, wallet=RICH, trend=FLAT)
     gold = replace(s, gold_profit=True)
     assert [a.diamonds for a in engine.plan(gold).actions] == [50, 50, 15, 10, 10, 5]
     # Lucro em cristal (02/12): a mesma ordem, cada uma com o que a venda a 799.999 paga a 655.001.
@@ -428,7 +434,8 @@ def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
     lots = [Lot(x.id, x.diamonds, x.state, x.cost_unit, x.sale_unit, 90 + i, x.origin,
                 x.flag_since, 0.0, 0.0) for i, x in enumerate(lots)]  # fmt: skip
     lots.append(lot(99, 50, 750_000, LotState.BUYING, sale=799_999))
-    proposed = engine.plan(snap(rebuy_book(655_000), lots, wallet=RICH, robot=robot, trend=FLAT))
+    book = thick_rebuy_book(655_000)
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=robot, trend=FLAT))
     cancel = next(a for a in proposed.actions if a.kind is Kind.CANCEL)
     post = next(a for a in proposed.actions if a.kind is Kind.POST and a.lot_id == 99)
     assert (cancel.listing_id, cancel.diamonds) == (90, 5)  # a menor compra dá a vaga
@@ -471,7 +478,8 @@ def test_same_size_rebuys_never_share_a_price() -> None:
     robot = [bid_order(71, 10, 655_001, lot_id=6), bid_order(72, 10, 655_001, lot_id=7)]
     lots = [lot(6, 10, 659_999, LotState.BUYING, sale=799_999),
             lot(7, 10, 659_999, LotState.BUYING, sale=799_999)]  # fmt: skip
-    proposed = engine.plan(snap(rebuy_book(666_000), lots, wallet=RICH, robot=robot, trend=FLAT))
+    book = thick_rebuy_book(666_000)
+    proposed = engine.plan(snap(book, lots, wallet=RICH, robot=robot, trend=FLAT))
     reposts = [a for a in proposed.actions if a.kind is Kind.POST and a.after is not None]
     assert sorted(a.unit for a in reposts) == [666_001, 666_002]
     assert {a.after for a in reposts} == {71, 72}  # cada repostagem depende do seu cancelamento
@@ -564,10 +572,115 @@ def test_a_bid_left_far_above_the_top_steps_back() -> None:
     assert (cancel.kind, cancel.listing_id) == (Kind.CANCEL, 526_127)
     assert (post.kind, post.unit, post.after) == (Kind.POST, 681_011, 526_127)
     assert post.reason == "compra acima do necessário"
-    # Até 1% acima do topo: fica (não compensa cancelar e repostar).
-    near = bid_order(526_127, 10, 681_011 + 6_800, lot_id=15)
+    # Até 0,3% acima do topo: fica (não compensa cancelar e repostar). Era 1% até 03/12 (dono:
+    # "ok, pode apertar pra 0,3"): a compra a 765.001 ficava com o lance seguinte a 761.000.
+    near = bid_order(526_127, 10, 681_011 + 2_000, lot_id=15)
     proposed = engine.plan(snap(book, lots, wallet=RICH, robot=[near], trend=FLAT))
     assert not [a for a in proposed.actions if a.listing_id == 526_127]
+    half = bid_order(526_127, 10, 681_011 + 3_500, lot_id=15)
+    s = snap(book, lots, wallet=RICH, robot=[half], trend=FLAT)
+    post = next(a for a in engine.plan(s).actions if a.kind is Kind.POST)
+    assert (post.unit, post.reason) == (681_011, "compra acima do necessário")
+    # O cérebro mexeu na folga: o valor dele vale também para a compra.
+    loose = replace(s, knobs=engine.Knobs(step_back=0.02))
+    assert not [a for a in engine.plan(loose).actions if a.listing_id == 526_127]
+
+
+# --- compra em dois níveis (03/12) --------------------------------------------------------------
+# 03/12: as 4 recompras a 775.001/775.002 cobriam um rival sozinho (kazumitsu, 775.000); o nível
+# seguinte era 760k, com ~85💎. O hexatombe despejou 41💎 nas quatro de uma vez.
+
+
+def thin_top_book() -> list[ExchangeOrder]:
+    return [
+        o(Side.ASK, 30, 814_999, "rokisab"), o(Side.ASK, 10, 814_999, "quejeiro"),
+        o(Side.BID, 10, 775_000, "kazumitsu"),
+        o(Side.BID, 10, 760_015, "lokobrizado"), o(Side.BID, 10, 760_012, "kesko"),
+        o(Side.BID, 10, 760_008, "kesko"), o(Side.BID, 10, 760_007, "kesko"),
+        o(Side.BID, 25, 760_000, "igoeira"),
+        o(Side.BID, 13, 750_385, "toukinha"), o(Side.BID, 10, 734_000, "whisky"),
+    ]  # fmt: skip
+
+
+def rebuys(sizes: Sequence[int], units: Sequence[int]) -> tuple[list[RobotOrder], list[Lot]]:
+    """Recompras abertas (ordem 60+i do lote 40+i), vendidas a 814.998."""
+    robot = [
+        bid_order(60 + i, d, u, lot_id=40 + i)
+        for i, (d, u) in enumerate(zip(sizes, units, strict=True))
+    ]
+    lots = [Lot(40 + i, d, LotState.BUYING, 750_000, 814_998, 60 + i, "teste", None, 0.0, 0.0)
+            for i, d in enumerate(sizes)]  # fmt: skip
+    return robot, lots
+
+
+def test_bid_price_has_two_levels_only_under_a_thin_top() -> None:
+    book = thin_top_book()
+    for size in (5, 10, 15):
+        assert competitive_unit(book, Side.BID, size) == 775_001
+        assert competitive_unit(book, Side.BID, size, tier=1) == 760_016
+    # Venda não tem nível de baixo aqui: a escada dela é outra regra.
+    assert competitive_unit(book, Side.ASK, 10, tier=1) == competitive_unit(book, Side.ASK, 10)
+    # Topo com mais de 30💎 de rivais (a até 0,5% do melhor) é nível de verdade: todas nele.
+    thick = [*book, o(Side.BID, 25, 774_000, "outro")]
+    assert competitive_unit(thick, Side.BID, 10, tier=1) == 775_001
+    # Topo fino sem nada abaixo: não há onde ficar, vai no topo.
+    alone = [x for x in book if x.side is Side.ASK or x.seller == "kazumitsu"]
+    assert competitive_unit(alone, Side.BID, 10, tier=1) == 775_001
+    # Book ralo: o nível de baixo está longe, a compra fica a 2,5% do topo, não lá embaixo.
+    sparse = [x for x in book if x.side is Side.ASK or x.seller in ("kazumitsu", "whisky")]
+    assert competitive_unit(sparse, Side.BID, 10, tier=1) == math.floor(775_000 * 0.975) == 755_625
+    # Amigo no nível de baixo: empata com ele, não passa.
+    pal = [o(Side.BID, 10, 760_020, "acais") if x.seller == "lokobrizado" else x for x in book]
+    assert competitive_unit(pal, Side.BID, 10, frozenset({"acais"}), tier=1) == 760_020
+
+
+def test_only_the_dearest_bid_covers_a_thin_top_the_others_step_down() -> None:
+    robot, lots = rebuys([5, 10, 10, 15], [775_001, 775_001, 775_002, 775_001])
+    s = replace(snap(thin_top_book(), lots, wallet=RICH, robot=robot, trend=FLAT),
+                gold_profit=True)  # fmt: skip
+    proposed = engine.plan(s)
+    # A de 775.002 (a mais cara) segue cobrindo o kazumitsu; as outras três descem para o nível de
+    # 760k, cada uma num preço, 1 acima do melhor rival de lá.
+    assert {a.listing_id for a in proposed.actions if a.kind is Kind.CANCEL} == {60, 61, 63}
+    posts = [a for a in proposed.actions if a.kind is Kind.POST]
+    assert sorted(a.unit for a in posts) == [760_016, 760_016, 760_016]
+    assert {(a.diamonds, a.unit) for a in posts} == {(5, 760_016), (10, 760_016), (15, 760_016)}
+    assert {a.reason for a in posts} == {"compra acima do necessário"}
+    assert any(n == "compra em dois níveis: topo fino a 775.000, uma compra cobre; as outras "
+               "ficam a 760.016" for n in proposed.notes)  # fmt: skip
+    allowed, refused = guard.check(proposed, s)
+    assert len(allowed) == 6 and not refused
+
+
+def test_new_rebuys_take_the_top_once_and_then_the_level_below() -> None:
+    lots = [lot(40 + i, 10, 750_000, LotState.BUYING, sale=814_998) for i in range(3)]
+    s = replace(snap(thin_top_book(), lots, wallet=RICH, trend=FLAT), gold_profit=True)
+    units = [a.unit for a in engine.plan(s).actions if a.side is Side.BID]
+    assert units == [775_001, 760_016, 760_017]
+    # Já há uma compra do robô cobrindo o topo: a recompra nova entra no nível de baixo.
+    mine = bid_order(70, 5, 775_001, lot_id=40)
+    held = [Lot(40, 5, LotState.BUYING, 750_000, 814_998, 70, "teste", None, 0.0, 0.0), lots[1]]
+    s = replace(snap(thin_top_book(), held, wallet=RICH, robot=[mine], trend=FLAT),
+                gold_profit=True)  # fmt: skip
+    assert [(a.kind, a.unit) for a in engine.plan(s).actions] == [(Kind.POST, 760_016)]
+
+
+def test_only_the_bid_on_top_fights_the_plus_one_war() -> None:
+    book = [o(Side.BID, 10, 775_005, "kazumitsu") if x.seller == "kazumitsu" else
+            o(Side.BID, 10, 760_030, "lokobrizado") if x.seller == "lokobrizado" else x
+            for x in thin_top_book()]  # fmt: skip
+    robot, lots = rebuys([10, 10], [775_001, 760_016])
+    s = replace(snap(book, lots, wallet=RICH, robot=robot, trend=FLAT), gold_profit=True)
+    proposed = engine.plan(s)
+    # O rival do topo passou de 1 em 1: a que cobre o topo vai atrás. No nível de baixo o rival
+    # também passou (760.030), mas por menos de 0,3%: a de lá fica, sem cancelamento.
+    assert [(a.kind, a.listing_id, a.unit) for a in proposed.actions] == [
+        (Kind.CANCEL, 60, 775_001), (Kind.POST, None, 775_006)]  # fmt: skip
+    # Com mais de 0,3% de distância do nível, a de baixo sobe.
+    far = [o(Side.BID, 10, 763_000, "lokobrizado") if x.seller == "lokobrizado" else x
+           for x in book]  # fmt: skip
+    moved = engine.plan(replace(s, book=tuple(far))).actions
+    assert (Kind.POST, 763_001) in [(a.kind, a.unit) for a in moved if a.after == 61]
 
 
 def test_a_bid_glued_to_the_lowest_ask_is_bait() -> None:
