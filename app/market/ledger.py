@@ -192,7 +192,20 @@ CREATE TABLE IF NOT EXISTS brain_questions (
     answered_at REAL
 );
 CREATE TABLE IF NOT EXISTS brain_marks (key TEXT PRIMARY KEY, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS writeoffs (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    lot_id INTEGER NOT NULL,
+    diamonds INTEGER NOT NULL,
+    cost_unit INTEGER,
+    origin TEXT NOT NULL
+);
 """
+
+# Baixa de estoque (03/12): o cristal que o dono gasta jogando continuava nos lotes. Em 03/12 o
+# livro tinha 184💎 (139 em estoque + 45 à venda) e a carteira 66; em 01/12 os 168💎 do arco saíram
+# à mão. Passo da baixa parcial: o lote que sobra continua em múltiplo do menor tamanho de ordem.
+WRITE_OFF_STEP = 5
 
 
 class OrderStatus(StrEnum):
@@ -454,6 +467,59 @@ class Ledger:
     def lots(self) -> list[Lot]:
         rows = self._query("SELECT * FROM lots ORDER BY id")
         return [_lot(r) for r in rows]
+
+    def write_off_stock(self, diamonds: int, at: float) -> list[tuple[int, int, int | None]]:
+        """Tira até `diamonds` do estoque do livro: cristal que não está mais na carteira (o dono
+        gastou jogando). Devolve (lote, 💎, custo) de cada baixa e grava em `writeoffs`.
+
+        Saem primeiro os lotes mais baratos: o que sobra no livro é o mais caro, então o piso
+        "nunca vender abaixo do custo" nunca fica abaixo do que o cristal restante custou. O lote
+        que não sai inteiro encolhe em múltiplos de 5 (o resto dele segue vendável); o que faltar
+        abaixo disso só sai de um lote pequeno o bastante, senão fica no livro (o chamador vê pelo
+        que voltou). Só lote em estoque: o cristal dos lotes à venda está dentro das ordens."""
+        out: list[tuple[int, int, int | None]] = []
+        left = diamonds
+        with self._tx() as c:
+            rows = c.execute(
+                "SELECT * FROM lots WHERE state = ? ORDER BY COALESCE(cost_unit, 0), id",
+                (LotState.STOCK.value,),
+            ).fetchall()
+            for row in rows:
+                if left <= 0:
+                    break
+                size = int(row["diamonds"])
+                take = size if size <= left else left - left % WRITE_OFF_STEP
+                if take <= 0:
+                    continue
+                if take == size:
+                    # A ordem fechada fica no histórico sem o lote, como na compra nova fechada.
+                    c.execute("UPDATE orders SET lot_id = NULL WHERE lot_id = ?", (row["id"],))
+                    c.execute("DELETE FROM lots WHERE id = ?", (row["id"],))
+                else:
+                    c.execute(
+                        "UPDATE lots SET diamonds = diamonds - ?, updated_at = ? WHERE id = ?",
+                        (take, at, row["id"]),
+                    )
+                c.execute(
+                    "INSERT INTO writeoffs (at, lot_id, diamonds, cost_unit, origin) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (at, row["id"], take, row["cost_unit"], row["origin"]),
+                )
+                out.append((int(row["id"]), take, row["cost_unit"]))
+                left -= take
+        return out
+
+    def writeoffs(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._query("SELECT * FROM writeoffs ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    def orders_changed_since(self, since: float) -> bool:
+        """Alguma ordem de câmbio do robô vendeu, comprou ou fechou desde `since`? (O cristal de
+        uma compra que encheu ou de uma venda cancelada pode ainda estar no correio.)"""
+        rows = self._query(
+            "SELECT 1 FROM orders WHERE kind = 'cambio' AND closed_at >= ? LIMIT 1", (since,)
+        )
+        return bool(rows)
 
     def set_flag_since(self, lot_id: int, since: float | None, at: float) -> None:
         """Desde quando o lote está sem venda com lucro (ou acima do teto de recompra)."""

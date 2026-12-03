@@ -409,6 +409,22 @@ Esta seção **vale acima** da tabela da seção 5 e do guard quando os dois dis
 - **Base (intocável):** 100💎 + 30M de ouro. O robô nunca deixa o saldo livre abaixo disso.
   - O dono pode gastar jogando. Se o saldo cair abaixo da base, o robô só para de comprar e de
     pôr ordem nova.
+  - **O cristal que o dono gasta sai do livro (03/12, dono: "sim, 1, 2 e 3").** O cristal gasto
+    jogando continuava nos lotes: em 03/12 o livro tinha 184💎 (139 em estoque + 45 à venda) e a
+    carteira 66; em 01/12 os 168💎 do arco saíram à mão. Com o livro inflado, o piso "nunca vender
+    abaixo do custo" vale sobre cristal que não existe e a "metade na alta" calcula sobre o
+    número errado (na prática ela não segurava nada).
+    - A cada olhada limpa o robô compara o estoque do livro com o cristal livre acima da base
+      (as garantias de 1💎 das ordens e dos pedidos dele contam como cristal que existe).
+    - Olhada limpa: ao vivo, correio vazio ou reivindicado com o saldo já atualizado, sem
+      postagem incerta e sem ordem do robô vendida, comprada ou fechada depois do correio (o
+      cristal de uma compra que encheu chega por ele).
+    - A falta precisa aparecer em duas olhadas limpas seguidas; sai a menor das duas, com evento.
+    - Saem primeiro os lotes mais baratos (o que sobra é o mais caro: o piso de venda nunca fica
+      abaixo do que o cristal restante custou). Lote que não sai inteiro encolhe em múltiplos de
+      5. Cada baixa fica na tabela `writeoffs` do `market.db` (lote, 💎, custo, origem).
+    - Efeito esperado: com o livro certo, a "metade na alta" volta a segurar de verdade quando a
+      tendência passa de +2%/dia. A regra não mudou.
 - **Capital de giro:** todo o resto. Hoje: 323 − 100 = **223💎** e 38,5 − 30 = **~8,5M de ouro**.
 - **Sem teto de %.** O robô usa o giro inteiro. Cresce o capital, cresce a mão:
   - mais lotes e lotes maiores (5/10/15/50, até 6 por lado);

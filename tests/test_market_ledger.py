@@ -385,3 +385,38 @@ def test_window_rules_from_before_the_close_place_still_load(tmp_path: Path) -> 
     finally:
         book.close()
     Ledger.open(path).close()
+
+
+# --- baixa de estoque (03/12): o cristal que o dono gasta jogando sai do livro -------------------
+
+
+def test_write_off_takes_the_cheapest_whole_lots_first(book: Ledger) -> None:
+    book.import_initial(at=10.0, working_diamonds=223, mid_unit=684_000)
+    # 50 a 659.999, 10 a 673.001, 20 a 673.996, 5 a 675.701 e 138 a 684.000.
+    sold = book.record_post(900, "venda", 10, 7_180_000, 3, 1, 2, False, at=11.0)
+    assert sold == 3  # o lote de 10 inteiro está à venda: o cristal dele está dentro da ordem
+    gone = book.write_off_stock(78, at=20.0)
+    # Do mais barato para o mais caro (50, 20 e o de 5); os 3 que faltam não fecham um passo de 5
+    # no lote de 138 e ficam no livro. O lote à venda não entra.
+    assert gone == [(1, 50, 659_999), (2, 20, 673_996), (4, 5, 675_701)]
+    left = {lot.id: (lot.diamonds, lot.state) for lot in book.lots()}
+    assert left == {3: (10, LotState.SELLING), 5: (138, LotState.STOCK)}
+    rows = book.writeoffs()
+    assert [(r["lot_id"], r["diamonds"], r["origin"]) for r in reversed(rows)] == [
+        (1, 50, "herdado"), (2, 20, "herdado"), (4, 5, "herdado")]  # fmt: skip
+    # Lote maior que a falta: encolhe em múltiplos de 5 e continua vendável.
+    assert book.write_off_stock(44, at=30.0) == [(5, 40, 684_000)]
+    assert next(lot for lot in book.lots() if lot.id == 5).diamonds == 98
+    # Menos que 5 sem lote pequeno: nada sai.
+    assert book.write_off_stock(4, at=40.0) == []
+
+
+def test_write_off_keeps_the_history_of_a_lot_that_left(book: Ledger) -> None:
+    book.import_initial(at=10.0, working_diamonds=15, mid_unit=684_000)  # lotes de 10 e 5
+    book.record_post(901, "venda", 10, 7_000_000, 1, 1, 2, False, at=11.0)
+    assert book.record_closed(901, at=12.0)  # cancelada: o lote 1 volta ao estoque
+    assert book.orders_changed_since(12.0) and not book.orders_changed_since(12.5)
+    assert book.write_off_stock(10, at=20.0) == [(1, 10, 673_001)]
+    order = book.order(901)
+    assert order is not None and order.lot_id is None  # a ordem fica, sem o lote
+    assert [lot.id for lot in book.lots()] == [2]

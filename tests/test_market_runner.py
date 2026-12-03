@@ -995,3 +995,98 @@ async def test_unknown_windows_close_by_escape_unless_the_owner_is_watching(worl
     world.clock.now = world.runner.state.next_read_at + 1
     await world.runner.tick()
     assert world.browser.prepare_args[-1]["esc"] is False
+
+
+# --- estoque do livro contra a carteira (03/12) ------------------------------------------------
+# Em 03/12 o livro tinha 184💎 (139 em estoque + 45 à venda) e a carteira 66: o dono gastou jogando
+# e o cristal continuou nos lotes.
+
+
+def stock(w: World) -> int:
+    return sum(lot.diamonds for lot in w.ledger.lots() if lot.state is LotState.STOCK)
+
+
+async def look(w: World) -> None:
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+
+
+def spend(w: World, diamonds: int) -> None:
+    """O dono gasta `diamonds` do estoque: a carteira fica com a base (100), o estoque que sobra
+    e sem as garantias de 1💎 das ordens abertas."""
+    wallet = w.feed.view.wallet
+    assert wallet is not None
+    left = 100 + stock(w) - diamonds - len(w.ledger.open_orders())
+    w.feed.view.wallet = replace(wallet, diamonds=left)
+
+
+async def test_crystal_the_owner_spent_leaves_the_book_after_two_clean_looks(world: World) -> None:
+    await settle(world)
+    assert stock(world) == 123 and not any("não estão na carteira" in m for m in events(world))
+    spend(world, 40)
+    await look(world)
+    assert stock(world) == 123  # a 1ª olhada limpa só anota a falta
+    await look(world)
+    # Sai do lote mais barato (50💎 a 659.999 vira 10): o que fica no livro é o mais caro.
+    assert stock(world) == 83
+    cheapest = min(world.ledger.lots(), key=lambda lot: lot.cost_unit or 10**9)
+    assert (cheapest.diamonds, cheapest.cost_unit) == (10, 659_999)
+    assert any(
+        m == "Mercado: 40💎 do estoque do livro não estão na carteira (gastos fora do robô): "
+        "baixa em 1 lotes, dos mais baratos, custo 659.999; estoque do livro de 123💎 para 83💎"
+        for m in events(world)
+    )
+    await look(world)
+    await look(world)
+    assert stock(world) == 83  # livro e carteira batem: nada mais sai
+
+
+async def test_crystal_on_its_way_in_the_mail_is_not_written_off(world: World) -> None:
+    await settle(world)
+    spend(world, 40)
+    await look(world)
+    # Uma compra do robô enche DEPOIS do correio desta olhada: o lote volta ao estoque na hora e o
+    # cristal dela só chega no correio da olhada seguinte.
+    bid = next(o for o in world.ledger.open_orders() if o.side == "compra")
+    sold = encode({"market_push": {"sold": {
+        "listing_id": str(bid.listing_id), "kind": "MARKET_KIND_EXCHANGE",
+        "quantity": str(bid.gold), "currency": "MARKET_CURRENCY_DIAMOND",
+        "total": str(bid.diamonds), "net": str(bid.diamonds),
+    }}})  # fmt: skip
+    original = world.browser.evaluate
+    pending = [sold]
+
+    async def fill_after_mail(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.OPEN_MARKET_JS and pending:
+            world.feed.on_frame(pending.pop())
+        return await original(script, arg, wait_s)
+
+    world.browser.evaluate = fill_after_mail  # type: ignore[method-assign]
+    await look(world)
+    assert stock(world) == 133  # ordem fechada depois do correio: a olhada não conta
+    await look(world)
+    # Na olhada limpa seguinte a falta é 40 + 10 (a carteira de mentira não recebe o cristal da
+    # compra); sai só o que faltava nas duas olhadas limpas: 40.
+    assert stock(world) == 93
+
+
+async def test_stuck_mail_or_shadow_never_write_off(world: World, shadow: World) -> None:
+    await settle(world)
+    spend(world, 40)
+    original = world.browser.evaluate
+
+    async def stuck(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.CLAIM_MAIL_JS:
+            return {"ok": True, "why": "preso", "detail": ["igual"]}
+        return await original(script, arg, wait_s)
+
+    world.browser.evaluate = stuck  # type: ignore[method-assign]
+    for _ in range(3):
+        await look(world)
+    assert stock(world) == 123
+    await shadow.runner.tick()
+    before = stock(shadow)
+    spend(shadow, 40)
+    for _ in range(3):
+        await look(shadow)
+    assert stock(shadow) == before

@@ -27,7 +27,7 @@ import functools
 import logging
 import statistics
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -43,6 +43,8 @@ from app.market.ledger import (
     GOOD_REQUEST,
     Good,
     Ledger,
+    Lot,
+    LotState,
     Order,
     OrderStatus,
     WalletPoint,
@@ -201,6 +203,12 @@ class MarketRunner:
         self._via_menu = False
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
+        # Baixa de estoque (03/12): hora do correio desta olhada, se ele ficou limpo (nada para
+        # reivindicar, ou reivindicou e o saldo chegou), e o cristal que faltava na olhada limpa
+        # anterior (a baixa só sai com a falta vista em duas olhadas limpas).
+        self._mail_at = 0.0
+        self._mail_clean = False
+        self._short_seen: int | None = None
         # Materiais: quando olhou por último, se o câmbio agiu nesta olhada, os pedidos criados e
         # cancelados que o jogo confirmou e o id de cada chave visto no protocolo (nome -> def_id).
         self._materials_at = 0.0
@@ -279,6 +287,7 @@ class MarketRunner:
 
     async def _cycle(self, now: float) -> None:
         self._activity, self._filled_between = self._filled_between, False
+        self._mail_clean = False
         s = self.state
         low, high = self._settings.market_min_interval_s, self._settings.market_max_interval_s
         if not await self._prepare():
@@ -337,6 +346,7 @@ class MarketRunner:
     async def _check_mail(self) -> bool:
         """Abre o correio e reivindica tudo. True = havia carta (o mercado mexeu): movimento."""
         wallet_at = self.feed.view.wallet_at
+        self._mail_at, self._mail_clean = self._clock(), False
         step = await self._do("correio", self._ui.claim_mail)
         self.state.last_mail_at = utcnow_iso()
         if not step.ok:
@@ -344,6 +354,7 @@ class MarketRunner:
             await self._event(f"Mercado: não consegui abrir o correio ({step.why})")
             return False
         if step.why == "nada":
+            self._mail_clean = True
             return False
         changed, _, seen = step.detail.partition("; ")
         if step.why == "preso" or changed == "igual":
@@ -353,7 +364,7 @@ class MarketRunner:
             await self._event(f"Mercado: o correio tem carta que não saiu ({step.why}) {seen}")
             return False
         # O saldo novo (ouro da venda, cristal da compra) chega pelo protocolo logo depois.
-        await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
+        self._mail_clean = await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
         self._activity = True
         self.state.mail_claims += 1
         return True
@@ -543,6 +554,58 @@ class MarketRunner:
                 await self._event(f"Mercado: ordem {order.listing_id} {_status(seen.status)}")
                 self._activity = True
 
+    # --- estoque do livro contra a carteira ------------------------------------------------------
+
+    async def _write_off(
+        self, now: float, wallet: model.Wallet, base: engine.Base, lots: Sequence[Lot],
+        orders: Sequence[Order],
+    ) -> bool:  # fmt: skip
+        """Cristal que o livro tem em estoque e a carteira não tem mais: o dono gastou jogando
+        (dono, 03/12: "sim, 1, 2 e 3"). Em 03/12 o livro tinha 184💎 e a carteira 66; em 01/12 os
+        168💎 do arco saíram do livro à mão. Com o livro inflado, o piso "nunca vender abaixo do
+        custo" vale sobre cristal que não existe e a "metade na alta" calcula sobre o número
+        errado. True = houve baixa (os lotes mudaram).
+
+        Só conta olhada limpa, para não confundir com cristal a caminho:
+        - ao vivo, com o correio desta olhada vazio ou reivindicado com o saldo já atualizado;
+        - sem postagem incerta e sem ordem do robô vendida, comprada ou fechada desde o correio (o
+          cristal de uma compra que encheu ou de uma venda cancelada chega pelo correio).
+        A falta precisa aparecer em duas olhadas limpas seguidas; sai a menor das duas. As
+        garantias de 1💎 das ordens e dos pedidos do robô contam como cristal que existe."""
+        if not self.live or not self._mail_clean or self._uncertain:
+            return False
+        if await asyncio.to_thread(self.ledger.orders_changed_since, self._mail_at):
+            return False
+        config = self.feed.view.config
+        deposit = config.diamond_deposit if config and config.diamond_deposit else 1
+        requests = await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST)
+        real = wallet.diamonds - base.diamonds + deposit * (len(orders) + len(requests))
+        stock = sum(lot.diamonds for lot in lots if lot.state is LotState.STOCK)
+        short = stock - max(0, real)
+        if short <= 0:
+            self._short_seen = None
+            return False
+        seen, self._short_seen = self._short_seen, short
+        if seen is None:
+            return False
+        gone = await asyncio.to_thread(self.ledger.write_off_stock, min(seen, short), now)
+        self._short_seen = None
+        if not gone:
+            return False
+        total = sum(n for _, n, _ in gone)
+        costs = [c for _, _, c in gone if c is not None]
+        span = "" if not costs else (
+            f", custo de {_br(min(costs))} a {_br(max(costs))}" if min(costs) != max(costs)
+            else f", custo {_br(costs[0])}"
+        )  # fmt: skip
+        await self._event(
+            f"Mercado: {total}💎 do estoque do livro não estão na carteira (gastos fora do robô): "
+            f"baixa em {len(gone)} lotes, dos mais baratos{span}; estoque do livro de {stock}💎 "
+            f"para {stock - total}💎"
+        )
+        logger.info("market stock written off: %s", gone)
+        return True
+
     # --- decisão e execução ----------------------------------------------------------------------
 
     async def _decide(self, now: float) -> None:
@@ -569,6 +632,8 @@ class MarketRunner:
             )
         lots = await asyncio.to_thread(self.ledger.lots)
         orders = await asyncio.to_thread(self.ledger.open_orders)
+        if await self._write_off(now, wallet, base, lots, orders):
+            lots = await asyncio.to_thread(self.ledger.lots)
         points = await asyncio.to_thread(self.ledger.prices, now - TREND_WINDOW_S)
         sells = await asyncio.to_thread(self.ledger.sell_units, now - SELL_WINDOW_S)
         pivots = await asyncio.to_thread(self.ledger.pivots_since, now - DAY_S)
