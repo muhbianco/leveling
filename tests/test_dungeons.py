@@ -427,6 +427,106 @@ async def test_the_hud_look_waits_while_the_market_holds_the_screen(make: Any) -
     assert w.runner.state.done == {"Colmeia Rubra": 3} and not w.flags.flags.dungeons
 
 
+# --- revisão do patch 14 (03/12) -----------------------------------------------------------------
+
+
+async def test_market_queued_at_the_end_of_the_dungeon_sees_the_pause_again(make: Any) -> None:
+    # O mercado que entrou na fila da tela enquanto a rotina conferia o fim da masmorra pegava a
+    # tela logo depois, ainda sem pausa, e o passo seguinte da rotina lia o HUD (e fechava modal
+    # pelo Esc) no meio da olhada dele.
+    w = make({"Colmeia Rubra": 2}, group=frozenset({"Colmeia Rubra"}))
+    lock = w.runner._ui_lock
+    held = False
+    looks: list[str] = []
+    queued: list[asyncio.Task[None]] = []
+    original = w.game.evaluate
+
+    async def market() -> None:
+        # Como o `tick` do mercado: espera a tela e confere a pausa de novo com ela na mão.
+        nonlocal held
+        async with lock:
+            if w.runner.pause_reason() is not None:
+                looks.append("pausado")
+                return
+            looks.append("olhou")
+            held = True
+            await asyncio.sleep(0.05)
+            held = False
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        assert not held, "a rotina mexeu na tela no meio da olhada do mercado"
+        if script == dui.POPUPS_JS and w.game.current is None and not queued:
+            queued.append(asyncio.create_task(market()))
+            await asyncio.sleep(0)  # o mercado chega à fila com a rotina segurando a tela
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = spy  # type: ignore[method-assign]
+    await run_until_idle(w)
+    await asyncio.wait_for(queued[0], 5)
+    assert looks == ["pausado"]
+    assert w.runner.state.done == {"Colmeia Rubra": 2} and not w.flags.flags.dungeons
+
+
+async def test_the_first_look_of_a_step_waits_for_the_market_look_in_progress(make: Any) -> None:
+    # A chave das masmorras ligada (ou o passo seguinte ao fim de uma masmorra) com o mercado no
+    # meio de uma olhada: a leitura do HUD que abre o passo também espera a vez na tela.
+    w = make({"Ogro Tirano": 1})
+    lock = w.runner._ui_lock
+    held = True
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        assert not held, "a rotina mexeu na tela no meio da olhada do mercado"
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = spy  # type: ignore[method-assign]
+    await lock.acquire()
+    tick = asyncio.create_task(w.runner.tick())
+    await asyncio.sleep(0.05)
+    assert not tick.done() and w.game.calls == []
+    held = False
+    lock.release()
+    await asyncio.wait_for(tick, 5)
+    await run_until_idle(w)
+    assert w.runner.state.done == {"Ogro Tirano": 1}
+
+
+async def test_time_waiting_for_the_market_is_not_a_slow_run(make: Any) -> None:
+    # Olhada longa do mercado (materiais, compra de chaves) com a última corrida acabando: o tempo
+    # na fila da tela não conta no prazo da corrida, senão a rotina "saía" de uma masmorra que já
+    # tinha acabado e gravava a corrida como lenta.
+    w = make({"Colmeia Rubra": 1}, group=frozenset({"Colmeia Rubra"}))
+    lock = w.runner._ui_lock
+    free = asyncio.Event()
+    original = w.game.evaluate
+
+    waited: list[float] = []
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        hands_off = w.runner.active and w.runner.pause_reason() is None
+        if script == dui.STATE_JS and hands_off and not free.is_set():
+            free.set()
+            await asyncio.sleep(0)  # o mercado chega à fila da tela durante esta olhada
+        return await original(script, arg, wait_s)
+
+    async def market() -> None:
+        await free.wait()
+        async with lock:
+            assert w.game.current == "Colmeia Rubra"  # a corrida ainda estava em andamento
+            w.clock.now += 400.0
+            waited.append(400.0)
+            await asyncio.sleep(0.02)
+
+    w.game.evaluate = spy  # type: ignore[method-assign]
+    look = asyncio.create_task(market())
+    await run_until_idle(w)
+    await asyncio.wait_for(look, 5)
+    assert waited == [400.0]
+    assert not any("passou de" in m for m in events(w))
+    assert [r["outcome"] for r in w.ledger.runs()] == ["fim"]
+    assert "leave" not in w.game.calls
+
+
 async def test_someone_leaving_with_keys_left_turns_the_routine_off(make: Any) -> None:
     w = make({"Colmeia Rubra": 3}, group=frozenset({"Colmeia Rubra"}))
     w.game.left_by_owner_at = w.clock.now + 50

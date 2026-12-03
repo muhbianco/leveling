@@ -570,8 +570,9 @@ class MarketRunner:
         - ao vivo, com o correio desta olhada vazio ou reivindicado com o saldo já atualizado;
         - sem postagem incerta e sem ordem do robô vendida, comprada ou fechada desde o correio (o
           cristal de uma compra que encheu ou de uma venda cancelada chega pelo correio).
-        A falta precisa aparecer em duas olhadas limpas seguidas; sai a menor das duas. As
-        garantias de 1💎 das ordens e dos pedidos do robô contam como cristal que existe."""
+        A falta precisa aparecer em duas olhadas limpas seguidas; sai a menor das duas. O cristal
+        da conta que está fora da carteira e dos lotes à venda conta como cristal que existe
+        (`_held_outside`)."""
         if not self.live or not self._mail_clean or self._uncertain:
             return False
         if await asyncio.to_thread(self.ledger.orders_changed_since, self._mail_at):
@@ -579,7 +580,8 @@ class MarketRunner:
         config = self.feed.view.config
         deposit = config.diamond_deposit if config and config.diamond_deposit else 1
         requests = await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST)
-        real = wallet.diamonds - base.diamonds + deposit * (len(orders) + len(requests))
+        held = self._held_outside(deposit, orders, len(requests))
+        real = wallet.diamonds - base.diamonds + held
         stock = sum(lot.diamonds for lot in lots if lot.state is LotState.STOCK)
         short = stock - max(0, real)
         if short <= 0:
@@ -605,6 +607,28 @@ class MarketRunner:
         )
         logger.info("market stock written off: %s", gone)
         return True
+
+    def _held_outside(self, deposit: int, orders: Sequence[Order], requests: int) -> int:
+        """Cristal da conta que não está na carteira nem num lote à venda e mesmo assim existe. A
+        baixa só anda para um lado (o livro nunca ganha cristal de volta), então a conta erra para
+        o lado de não dar baixa (revisão de 03/12):
+        - 1💎 por ordem e por pedido de chave do robô, como o motor reserva;
+        - a garantia que o jogo mostra em cada anúncio ativo de "Minhas vendas" que não é ordem do
+          robô. Na captura de 29/11 ela vem em todo anúncio com preço em 💎 (item e sombra do dono,
+          lance de ouro) e não vem no anunciado em ouro; contando só as ordens do robô, cada item
+          que o dono anunciava em 💎 virava cristal gasto;
+        - o cristal de uma venda de câmbio que o dono pôs à mão (fora do livro): cancelada, ele
+          volta para a carteira; só é gasto quando ela vende e some das ativas."""
+        robot = {o.listing_id for o in orders}
+        held = deposit * (len(orders) + requests)
+        for listing in self.feed.view.mine:
+            if not listing.active or listing.id in robot:
+                continue
+            held += listing.deposit
+            own = _exchange(listing)
+            if own is not None and own.side is Side.ASK:
+                held += own.diamonds
+        return held
 
     # --- decisão e execução ----------------------------------------------------------------------
 

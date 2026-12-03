@@ -26,7 +26,9 @@ encadeia sozinho e a rotina só olha o HUD: o mercado segue olhando (dono, 03/12
 funcionando e fazendo masmorra, menos motivo pra eu logar"). Feito na tela em 03/12: mercado e
 correio abertos com o herói dentro da Cripta Sem Eco, corridas em 68-72 s como sem eles. Cada
 olhada do HUD passa pelo lock da tela, para nunca ver (nem fechar pelo Esc) um modal que o mercado
-abriu no meio de um passo dele.
+abriu no meio de um passo dele. Revisão de 03/12: a leitura que abre cada passo também passa pelo
+lock, a pausa volta assim que a rotina vai clicar no fim da masmorra (o mercado que estava na fila
+da tela não entra) e o tempo na fila não conta no prazo da corrida.
 Desde 01/12 toda vaga tem a rotina, mas só uma vaga faz masmorra por vez (`app.routines.turn`): a
 chave ligada primeiro tem a vez, e as outras vagas esperam sem clicar.
 """
@@ -305,7 +307,11 @@ class DungeonRunner:
 
     async def _step(self) -> float:
         await self._load_spot()
-        hud = await self._hud()
+        # A leitura que abre o passo também espera a vez na tela (revisão de 03/12): o mercado pode
+        # estar no meio de uma olhada (a chave ligada agora, ou a olhada que começou durante o
+        # auto-masmorra), e o `_hud` fecharia pelo Esc um modal dele.
+        async with self._ui_lock:
+            hud = await self._hud()
         if hud.afk:
             self.active = False
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
@@ -552,11 +558,14 @@ class DungeonRunner:
         finally:
             self._hands_off = False
 
-    async def _look(self) -> HudState:
+    async def _look(self) -> tuple[HudState, float]:
+        """O HUD e quanto a leitura esperou a vez na tela (0 fora do auto-masmorra)."""
         if not self._hands_off:
-            return await self._hud()
+            return await self._hud(), 0.0
+        asked = self._clock()
         async with self._ui_lock:
-            return await self._hud()
+            waited = self._clock() - asked
+            return await self._hud(), waited
 
     async def _watch(self, name: str, kind: str, keys_before: int | None) -> None:
         s = self.state
@@ -565,11 +574,15 @@ class DungeonRunner:
         last_run: str | None = None
         out_since: float | None = None
         timeout = GROUP_RUN_TIMEOUT_S if kind == "grupo" else BOSS_TIMEOUT_S
+        # Tempo desta corrida na fila da tela, sem ver o HUD (revisão de 03/12): fica fora do prazo
+        # dela. Uma olhada longa do mercado no fim da última corrida virava "passou de 300 s".
+        blind = 0.0
         while True:
             if not self._flags.flags.dungeons:
                 await self._stop(FLAG_OFF)  # a volta é no `_wind_down` do próximo tick
                 return
-            hud = await self._look()
+            hud, waited = await self._look()
+            blind += waited
             s.hud = hud.hud
             now = self._clock()
             if hud.afk:
@@ -596,7 +609,7 @@ class DungeonRunner:
                         await self._record(name, "ok", (now - run_started) / runs, None,
                                            stones_before, "")  # fmt: skip
                         stones_before = self._feed.view.materials.get(model.STONE)
-                last_run, run_started = match.group(1), now
+                last_run, run_started, blind = match.group(1), now, 0.0
             if not hud.in_hunt:
                 out_since = out_since or now
                 if now - out_since >= OUT_GRACE_S:
@@ -604,7 +617,7 @@ class DungeonRunner:
                     return
             else:
                 out_since = None
-            if now - run_started > timeout:
+            if now - run_started - blind > timeout:
                 await self._event(f"Masmorras: {name} passou de {int(timeout)} s; saindo")
                 await self._leave_and_record(name, "lenta", now - run_started, keys_before,
                                              stones_before)  # fmt: skip
@@ -619,6 +632,7 @@ class DungeonRunner:
         stones_before: int | None,
     ) -> None:  # fmt: skip
         async with self._ui_lock:
+            self._hands_off = False  # daqui em diante a rotina clica: o mercado volta a pausar
             left = await self._ui.leave()
             loot = await self._ui.close_popups()
         if not left.ok:
@@ -630,6 +644,10 @@ class DungeonRunner:
         """Fora da masmorra sem a rotina ter saído: acabou a chave (normal no grupo) ou alguém
         saiu. Com chave sobrando, desliga a rotina."""
         async with self._ui_lock:
+            # Fim do auto-masmorra: a rotina volta a clicar (conferir as chaves, a próxima masmorra
+            # ou a volta para a caçada). O mercado que esperava a tela confere a pausa de novo com
+            # ela na mão e encontra a pausa (revisão de 03/12: ele entrava ainda sem pausa).
+            self._hands_off = False
             await self._ui.close_popups(1000)
             opened, nodes = await self._ui.open_dungeons()
             await self._ui.close_panel()

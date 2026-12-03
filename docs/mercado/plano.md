@@ -416,6 +416,12 @@ Esta seção **vale acima** da tabela da seção 5 e do guard quando os dois dis
     número errado (na prática ela não segurava nada).
     - A cada olhada limpa o robô compara o estoque do livro com o cristal livre acima da base
       (as garantias de 1💎 das ordens e dos pedidos dele contam como cristal que existe).
+    - Revisão de 03/12: também conta como cristal que existe a garantia que o jogo mostra em cada
+      anúncio ativo do dono em "Minhas vendas" e o cristal de uma venda de câmbio que o dono pôs à
+      mão. Na captura de 29/11 a garantia vem em todo anúncio com preço em 💎 (item, sombra, lance
+      de ouro) e não vem no anunciado em ouro (a venda de cristal inclusive, ao contrário do que a
+      seção 2 diz). A baixa só anda para um lado, então a conta erra para o lado de não dar baixa:
+      contando só as ordens do robô, cada item que o dono anunciava em 💎 saía do livro.
     - Olhada limpa: ao vivo, correio vazio ou reivindicado com o saldo já atualizado, sem
       postagem incerta e sem ordem do robô vendida, comprada ou fechada depois do correio (o
       cristal de uma compra que encheu chega por ele).

@@ -1011,13 +1011,30 @@ async def look(w: World) -> None:
     await w.runner.tick()
 
 
+# Garantias dos anúncios do próprio dono na fixture de "Minhas vendas" (captura de 29/11): duas
+# essências e uma sombra anunciadas em 💎, 1💎 cada; o item anunciado em ouro não prende nada.
+OWNER_GUARANTEES = 3
+
+
 def spend(w: World, diamonds: int) -> None:
     """O dono gasta `diamonds` do estoque: a carteira fica com a base (100), o estoque que sobra
-    e sem as garantias de 1💎 das ordens abertas."""
+    e sem as garantias de 1💎 (as das ordens abertas do robô e as dos anúncios do dono em 💎)."""
     wallet = w.feed.view.wallet
     assert wallet is not None
-    left = 100 + stock(w) - diamonds - len(w.ledger.open_orders())
+    left = 100 + stock(w) - diamonds - len(w.ledger.open_orders()) - OWNER_GUARANTEES
     w.feed.view.wallet = replace(wallet, diamonds=left)
+
+
+def owner_listing(listing_id: int, **fields: str) -> dict[str, Any]:
+    """Um anúncio ativo do dono em "Minhas vendas" (fora do livro do robô)."""
+    return {
+        "id": str(listing_id),
+        "mine": True,
+        "status": "MARKET_STATUS_ACTIVE",
+        "created_at_ms": "1800000000000",
+        "expires_at_ms": "1800086400000",
+        **fields,
+    }
 
 
 async def test_crystal_the_owner_spent_leaves_the_book_after_two_clean_looks(world: World) -> None:
@@ -1090,3 +1107,36 @@ async def test_stuck_mail_or_shadow_never_write_off(world: World, shadow: World)
     for _ in range(3):
         await look(shadow)
     assert stock(shadow) == before
+
+
+async def test_guarantees_of_the_owners_own_listings_are_not_spent_crystal(world: World) -> None:
+    # Revisão de 03/12. Na captura de 29/11 a garantia de 1💎 está em todo anúncio com preço em 💎,
+    # inclusive os itens que o dono anuncia; contando só as ordens do robô, cada item que o dono
+    # punha à venda virava "cristal gasto" e saía do livro para sempre.
+    await settle(world)
+    world.browser.extra_mine.extend(
+        owner_listing(700_000 + i, kind="MARKET_KIND_ITEM", currency="MARKET_CURRENCY_DIAMOND",
+                      def_id="essencia-destruicao-celestial", quantity="1", total="19", deposit="1")
+        for i in range(6)
+    )  # fmt: skip
+    spend(world, 6)  # as 6 garantias saíram da carteira
+    for _ in range(3):
+        await look(world)
+    assert stock(world) == 123 and not any("não estão na carteira" in m for m in events(world))
+
+
+async def test_crystal_in_the_owners_own_sale_is_still_in_the_account(world: World) -> None:
+    # Venda de cristal que o dono pôs à mão (fora do livro): enquanto está aberta o cristal é da
+    # conta (cancelou, volta para a carteira). Só vira gasto quando a ordem vende.
+    await settle(world)
+    sale = owner_listing(700_100, kind="MARKET_KIND_EXCHANGE", currency="MARKET_CURRENCY_GOLD",
+                         def_id="cambio:diamante", quantity="50", total="45000000")  # fmt: skip
+    world.browser.extra_mine.append(sale)
+    spend(world, 50)
+    for _ in range(3):
+        await look(world)
+    assert stock(world) == 123
+    sale["status"] = "MARKET_STATUS_SOLD"
+    await look(world)
+    await look(world)
+    assert stock(world) == 73
