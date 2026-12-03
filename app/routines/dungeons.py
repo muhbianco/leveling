@@ -20,7 +20,13 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
   masmorras em grupo como a Colmeia (3 ondas e o chefe, ~70 s a corrida, o auto-masmorra encadeia
   com "corrida N" no HUD) e não abrem Portal Vermelho. Só as de `DIMENSIONAL` são gastas, depois
   das de Pedra; a chave das outras fica na bolsa e o aviso do fim diz quantas ficaram.
-Enquanto gasta chave, a rotina de mercado fica pausada (as duas usam a mesma tela).
+Enquanto gasta chave de chefe, a rotina de mercado fica pausada (as duas usam a mesma tela: a de
+chefe sai e entra a cada luta). Na masmorra em grupo, inclusive nas Dimensionais, o auto-masmorra
+encadeia sozinho e a rotina só olha o HUD: o mercado segue olhando (dono, 03/12: "com o mercado
+funcionando e fazendo masmorra, menos motivo pra eu logar"). Feito na tela em 03/12: mercado e
+correio abertos com o herói dentro da Cripta Sem Eco, corridas em 68-72 s como sem eles. Cada
+olhada do HUD passa pelo lock da tela, para nunca ver (nem fechar pelo Esc) um modal que o mercado
+abriu no meio de um passo dele.
 Desde 01/12 toda vaga tem a rotina, mas só uma vaga faz masmorra por vez (`app.routines.turn`): a
 chave ligada primeiro tem a vez, e as outras vagas esperam sem clicar.
 """
@@ -214,14 +220,20 @@ class DungeonRunner:
         self.state = DungeonState()
         self.active = False
         self._fails = 0
+        # Acompanhando uma masmorra em grupo: o auto-masmorra encadeia e a rotina só olha o HUD
+        # (03/12). Nesse trecho o mercado não pausa.
+        self._hands_off = False
         self._last_event = ""
         # Chaves de Dimensional fora da lista já avisadas nesta viagem (um aviso só, não a cada
         # tentativa de voltar para a caçada).
         self._left_told = ""
 
     def pause_reason(self) -> str | None:
-        """Para o mercado: pausado enquanto esta rotina gasta chave."""
-        return "pausado: a rotina de masmorras está gastando chaves" if self.active else None
+        """Para o mercado: pausado enquanto esta rotina clica (abrir o painel, entrar, sair, chefe
+        de chave). Acompanhando o auto-masmorra de uma masmorra em grupo, não pausa."""
+        if not self.active or self._hands_off:
+            return None
+        return "pausado: a rotina de masmorras está gastando chaves"
 
     async def run(self) -> None:
         while True:
@@ -464,6 +476,12 @@ class DungeonRunner:
         await self._load_spot()
         if self._spot is None and not self._spent_from_town:
             return None
+        # A tela é do mercado enquanto ele olha (03/12: ele pode estar no meio de uma olhada
+        # começada durante o auto-masmorra): a saída espera a vez.
+        async with self._ui_lock:
+            return await self._wind_down_now()
+
+    async def _wind_down_now(self) -> float | None:
         hud = await self._hud()
         if hud.afk or hud.modals or (hud.in_arena and not hud.in_dungeon):
             return None
@@ -526,6 +544,22 @@ class DungeonRunner:
         auto-masmorra encadear e só sai em portal."""
         s = self.state
         s.current, s.kind = name, kind
+        # Em grupo o auto-masmorra encadeia sozinho: o mercado segue (`pause_reason`) e cada olhada
+        # do HUD espera a vez na tela.
+        self._hands_off = kind == "grupo"
+        try:
+            await self._watch(name, kind, keys_before)
+        finally:
+            self._hands_off = False
+
+    async def _look(self) -> HudState:
+        if not self._hands_off:
+            return await self._hud()
+        async with self._ui_lock:
+            return await self._hud()
+
+    async def _watch(self, name: str, kind: str, keys_before: int | None) -> None:
+        s = self.state
         started = run_started = self._clock()
         stones_before = self._feed.view.materials.get(model.STONE)
         last_run: str | None = None
@@ -535,7 +569,7 @@ class DungeonRunner:
             if not self._flags.flags.dungeons:
                 await self._stop(FLAG_OFF)  # a volta é no `_wind_down` do próximo tick
                 return
-            hud = await self._hud()
+            hud = await self._look()
             s.hud = hud.hud
             now = self._clock()
             if hud.afk:
@@ -556,8 +590,12 @@ class DungeonRunner:
             match = RUN_RE.search(hud.hud)
             if match and match.group(1) != last_run:
                 if last_run is not None:  # uma corrida em grupo terminou e a próxima começou
-                    await self._record(name, "ok", now - run_started, None, stones_before, "")
-                    stones_before = self._feed.view.materials.get(model.STONE)
+                    # A olhada pode ter esperado o mercado e pulado um número: conta todas.
+                    runs = max(1, int(match.group(1)) - int(last_run))
+                    for _ in range(runs):
+                        await self._record(name, "ok", (now - run_started) / runs, None,
+                                           stones_before, "")  # fmt: skip
+                        stones_before = self._feed.view.materials.get(model.STONE)
                 last_run, run_started = match.group(1), now
             if not hud.in_hunt:
                 out_since = out_since or now

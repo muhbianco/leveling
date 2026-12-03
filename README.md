@@ -200,8 +200,11 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   aparelho) desliga mercado, masmorras, cérebro e aplicar sozinho, com um evento; a moeda do lucro
   fica. Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
   travadas). No boot, um `routines.json` com rotina ligada e o keeper desligado também desliga.
-- **As duas não disputam a tela:** um lock único da página; enquanto a rotina de masmorras gasta
-  chave, o mercado fica pausado e volta quando acabam as chaves.
+- **As duas não disputam a tela:** um lock único da página. Enquanto a rotina de masmorras gasta
+  chave de chefe (sai e entra a cada luta), o mercado fica pausado e volta quando acabam as
+  chaves. Na masmorra em grupo, inclusive nas Dimensionais, o auto-masmorra encadeia sozinho e a
+  rotina só olha o HUD: o mercado segue olhando (03/12), e cada olhada do HUD espera a vez no
+  lock, para não ver nem fechar um modal que o mercado abriu.
 - **A tela remota não pausa as rotinas:** o dono assiste por ela. Sair da masmorra pela tela
   remota, com chave sobrando, desliga a chave das masmorras.
 - **Masmorras nas outras vagas (01/12):** toda vaga tem a chave "Masmorras" no próprio painel,

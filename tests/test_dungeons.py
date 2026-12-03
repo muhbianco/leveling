@@ -354,6 +354,79 @@ async def test_only_unlisted_dimensional_keys_do_not_take_the_hero_out_of_the_hu
     assert w.runner.state.keys == {}
 
 
+async def test_market_keeps_looking_while_the_auto_dungeon_chains(make: Any) -> None:
+    # Dono, 03/12: na masmorra em grupo o auto-masmorra encadeia sozinho; o mercado não pausa e
+    # cada olhada do HUD passa pelo lock da tela (o mercado pode estar no meio de um passo).
+    w = make({"Colmeia Rubra": 3, "Ogro Tirano": 1}, group=frozenset({"Colmeia Rubra"}))
+    lock = w.runner._ui_lock
+    seen: dict[str, set[tuple[bool, bool]]] = {"Ogro Tirano": set(), "Colmeia Rubra": set()}
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        name = w.game.current
+        if script == dui.STATE_JS and name in seen and w.runner.state.current == name:
+            seen[name].add((w.runner.pause_reason() is None, lock.locked()))
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = spy  # type: ignore[method-assign]
+    await run_until_idle(w)
+    # Chefe de chave: mercado pausado, olhadas sem o lock (como sempre).
+    assert seen["Ogro Tirano"] == {(False, False)}
+    # Em grupo: mercado livre, e toda olhada do HUD com o lock da tela.
+    assert seen["Colmeia Rubra"] == {(True, True)}
+    assert w.runner.pause_reason() is None and not lock.locked()
+
+
+async def test_a_look_that_waited_for_the_market_still_counts_every_run(make: Any) -> None:
+    w = make({"Colmeia Rubra": 4}, group=frozenset({"Colmeia Rubra"}))
+    original = w.game.evaluate
+    looks = 0
+
+    async def slow(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        nonlocal looks
+        if script == dui.STATE_JS and w.game.current == "Colmeia Rubra":
+            looks += 1
+            if looks == 5:  # esta olhada esperou o mercado por duas corridas inteiras
+                w.clock.now += 2 * w.game.fight_s
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = slow  # type: ignore[method-assign]
+    await run_until_idle(w)
+    # O HUD pulou de "corrida 1" para "corrida 3": as duas contam, e as 4 chaves fecham em 4.
+    assert w.runner.state.done == {"Colmeia Rubra": 4}
+    assert [r["outcome"] for r in reversed(w.ledger.runs())] == ["ok", "ok", "ok", "fim"]
+
+
+async def test_the_hud_look_waits_while_the_market_holds_the_screen(make: Any) -> None:
+    w = make({"Colmeia Rubra": 3}, group=frozenset({"Colmeia Rubra"}))
+    lock = w.runner._ui_lock
+    held: list[bool] = []
+    free = asyncio.Event()
+    original = w.game.evaluate
+
+    async def no_state_under_the_market(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        assert not (held and held[-1]), "o HUD foi lido com o mercado no meio da olhada dele"
+        if w.runner.active and w.runner.pause_reason() is None:
+            free.set()
+        return await original(script, arg, wait_s)
+
+    async def market() -> None:
+        # Como o runner do mercado: só entra sem pausa e segura a tela a olhada inteira.
+        await free.wait()
+        async with lock:
+            held.append(True)
+            w.clock.now += 50.0
+            await asyncio.sleep(0.02)
+            held.append(False)
+
+    w.game.evaluate = no_state_under_the_market  # type: ignore[method-assign]
+    look = asyncio.create_task(market())
+    await run_until_idle(w)
+    await asyncio.wait_for(look, 5)
+    assert held == [True, False]
+    assert w.runner.state.done == {"Colmeia Rubra": 3} and not w.flags.flags.dungeons
+
+
 async def test_someone_leaving_with_keys_left_turns_the_routine_off(make: Any) -> None:
     w = make({"Colmeia Rubra": 3}, group=frozenset({"Colmeia Rubra"}))
     w.game.left_by_owner_at = w.clock.now + 50
