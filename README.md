@@ -269,6 +269,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - Chefe de chave: entra com MAX lutas e sai no "Voltando" (boss morto) ou no Portal Vermelho,
     e já entra na próxima chave.
   - Masmorra em grupo: deixa o auto-masmorra encadear e só sai em Portal Vermelho.
+  - Masmorras Dimensionais (aba própria do painel, Nv 351+; 03/12): em grupo como as de cima,
+    ~70 s a corrida, sem Portal Vermelho. Só as de `DIMENSIONAL` (`app/routines/dungeons.py`,
+    hoje a Cripta Sem Eco), gastas depois das de Pedra; a chave das outras fica na bolsa.
   - Mais de 3 min no chefe (5 min por corrida em grupo) sai sozinho.
   - Cada corrida vai para o livro (`dungeon_runs`: resultado, tempo, pedras ganhas).
   - **Em masmorra** é só com o contador do HUD ("luta X de Y", "corrida N"). O botão "Sair da

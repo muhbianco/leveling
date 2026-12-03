@@ -697,3 +697,127 @@ def test_key_purchase_confirms_in_the_same_modal_only_with_the_right_total(tmp_p
     assert out["log"] == ["card", "COMPRAR", "Voltar", "Fechar"]
     assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
     assert out["r"]["detail"][-1] == "fechou" and out["open"] == 0
+
+
+# Painel das caçadas com as abas das masmorras (03/12, lido na tela do dono): `button.slTab` com
+# `data-tab`, a aberta com `.slTabOn`, e o painel lembra a última aba. Os nós são os mesmos nas duas
+# abas; com o herói dentro de uma masmorra o nó dela ganha "AQUI" na frente.
+_HUNTS_DOM = """
+const log = [];
+const state = {tab: 'dimensional', dimensional: true, selected: null, auto: false};
+const mkTab = (id, text) => ({dataset: {tab: id}, innerText: text,
+                             click: () => { log.push('aba:' + id); state.tab = id; }});
+const tabs = [mkTab('hunts', 'CAÇADAS'), mkTab('dungeons', 'MASMORRAS'),
+              mkTab('rift', 'FENDA DIMENSIONAL'), mkTab('dimensional', 'MASMORRAS DIMENSIONAIS')];
+const mkNode = (text, label, st) => ({
+  innerText: text, dataset: {state: st}, getAttribute: (a) => (a === 'aria-label' ? label : null),
+  click: () => { log.push('no:' + label); state.selected = label; },
+});
+const nodes = {
+  hunts: [],
+  rift: [],
+  dungeons: [mkNode('0\\nNv 141\\nOgro Tirano', 'Ogro Tirano', 'locked'),
+             mkNode('3\\nNv 191\\nMatriarca Tumular', 'Matriarca Tumular', 'available')],
+  dimensional: [mkNode('AQUI\\n68\\nNv 351\\nCripta Sem Eco', 'Cripta Sem Eco', 'live'),
+                mkNode('1.017\\nNv 395\\nObservatório do Tempo Quebrado',
+                       'Observatório do Tempo Quebrado', 'available'),
+                mkNode('0\\nNv 440\\nAbismo do Eclipse', 'Abismo do Eclipse', 'locked')],
+};
+const sw = {get checked() { return state.auto; },
+            click: () => { log.push('auto'); state.auto = true; }};
+const enter = {disabled: false, innerText: 'Entrar sozinho',
+               click: () => log.push('entrar:' + state.selected)};
+const side = {
+  get innerText() { return 'MASMORRA EM GRUPO\\nFENDA I\\n' + state.selected; },
+  querySelector: (sel) => {
+    if (sel === '.slDgSwitch input[type=checkbox]') return sw;
+    if (sel === '.slAtlasEnter') return enter;
+    if (['.slNumMax', '.slNumInput', '.slDgSoloBtn'].includes(sel)) return null;
+    throw new Error('seletor inesperado no lado: ' + sel);
+  },
+};
+const shownTabs = () => tabs.filter((t) => state.dimensional || t.dataset.tab !== 'dimensional');
+const panel = {
+  querySelectorAll: (sel) => {
+    if (sel === '.slTab,button,[role=tab]') return shownTabs();
+    if (sel === 'button.slDgNode') return nodes[state.tab];
+    throw new Error('seletor inesperado no painel: ' + sel);
+  },
+  querySelector: (sel) => {
+    if (sel === '.slTab.slTabOn') return shownTabs().find((t) => t.dataset.tab === state.tab);
+    if (sel === 'button.slDgNode') return nodes[state.tab][0] || null;
+    if (sel === '.slAtlasSide') return state.selected ? side : null;
+    throw new Error('seletor inesperado no painel: ' + sel);
+  },
+};
+globalThis.document = {
+  querySelector: (sel) => {
+    if (sel === '.slWin.slPanel-hunts') return panel;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel === '.slModal') return [];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _hunts(tmp_path: Path, setup: str, call: str) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "hunts.js"
+    source.write_text(
+        _HUNTS_DOM + setup + f"\n{call}.then((r) => console.log(JSON.stringify({{r, log}})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_dungeon_list_reads_both_tabs_and_the_node_the_hero_is_inside(tmp_path: Path) -> None:
+    # O painel abriu na aba das Dimensionais (a última usada): as de chave vêm da aba MASMORRAS.
+    out = _hunts(tmp_path, "", f"({dungeon_ui.OPEN_DUNGEONS_JS})()")
+    assert out["log"] == ["aba:dungeons", "aba:dimensional"]
+    assert out["r"]["ok"] is True
+    assert out["r"]["nodes"] == [
+        {"keys": 0, "level": "Nv 141", "name": "Ogro Tirano", "tab": "dungeons",
+         "state": "locked"},
+        {"keys": 3, "level": "Nv 191", "name": "Matriarca Tumular", "tab": "dungeons",
+         "state": "available"},
+        # "AQUI" na frente (herói dentro dela): lido por posição, o nome virava "Nv 351".
+        {"keys": 68, "level": "Nv 351", "name": "Cripta Sem Eco", "tab": "dimensional",
+         "state": "live"},
+        {"keys": 1017, "level": "Nv 395", "name": "Observatório do Tempo Quebrado",
+         "tab": "dimensional", "state": "available"},
+        {"keys": 0, "level": "Nv 440", "name": "Abismo do Eclipse", "tab": "dimensional",
+         "state": "locked"},
+    ]  # fmt: skip
+    # Herói abaixo do Nv 351 (ou cliente sem a aba): só as masmorras de chave, sem erro.
+    out = _hunts(tmp_path, "state.dimensional = false; state.tab = 'hunts';",
+                 f"({dungeon_ui.OPEN_DUNGEONS_JS})()")  # fmt: skip
+    assert out["log"] == ["aba:dungeons"]
+    assert [n["name"] for n in out["r"]["nodes"]] == ["Ogro Tirano", "Matriarca Tumular"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> None:
+    arg = json.dumps({"name": "Observatório do Tempo Quebrado", "tab": "dimensional",
+                      "benign": "CHAVE LIBERADA"})  # fmt: skip
+    out = _hunts(tmp_path, "state.tab = 'dungeons';", f"({dungeon_ui.ENTER_JS})({arg})")
+    # Troca de aba, escolhe o nó, liga o auto-masmorra e entra sozinho.
+    assert out["log"] == ["aba:dimensional", "no:Observatório do Tempo Quebrado", "auto",
+                          "entrar:Observatório do Tempo Quebrado"]  # fmt: skip
+    assert out["r"] == {"ok": True, "why": "grupo", "detail": ["Entrar sozinho", ""],
+                        "auto": True}  # fmt: skip
+    # Masmorra de chave: a aba MASMORRAS, como antes; nome que não está na aba não clica em nada.
+    arg = json.dumps({"name": "Matriarca Tumular", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
+    out = _hunts(tmp_path, "", f"({dungeon_ui.ENTER_JS})({arg})")
+    assert out["log"][:2] == ["aba:dungeons", "no:Matriarca Tumular"]
+    arg = json.dumps({"name": "Cripta Sem Eco", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
+    out = _hunts(tmp_path, "", f"({dungeon_ui.ENTER_JS})({arg})")
+    assert out["log"] == ["aba:dungeons"] and out["r"] == {"ok": False, "why": "sem_no"}

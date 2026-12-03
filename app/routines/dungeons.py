@@ -16,6 +16,10 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
   para a caçada do grupo ("Ir para a caçada do grupo") e a rotina DESLIGA a própria chave. Ligada
   sem chave nenhuma, desliga na hora sem mexer no personagem. Para gastar as chaves que chegarem
   depois (a rotina de mercado compra até 200), é só ligar de novo.
+- Masmorras Dimensionais (aba própria do painel, Nv 351+; aprendidas na tela em 03/12): são
+  masmorras em grupo como a Colmeia (3 ondas e o chefe, ~70 s a corrida, o auto-masmorra encadeia
+  com "corrida N" no HUD) e não abrem Portal Vermelho. Só as de `DIMENSIONAL` são gastas, depois
+  das de Pedra; a chave das outras fica na bolsa e o aviso do fim diz quantas ficaram.
 Enquanto gasta chave, a rotina de mercado fica pausada (as duas usam a mesma tela).
 Desde 01/12 toda vaga tem a rotina, mas só uma vaga faz masmorra por vez (`app.routines.turn`): a
 chave ligada primeiro tem a vez, e as outras vagas esperam sem clicar.
@@ -41,7 +45,7 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.market.modals import ModalRules
 from app.policy import Phase
-from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Node
+from app.routines.dungeon_ui import TAB_DIMENSIONAL, DungeonUI, HudState, HuntSpot, Node
 from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso, write_json_atomic
 
@@ -50,8 +54,15 @@ logger = logging.getLogger(__name__)
 # Ordem: as 4 que dão Pedra de Encantamento (laboratório de 29/11), depois a ordem da trade 1;
 # masmorra que não está na lista vem antes da Rei da Ruína (Nv 5), que fica por último.
 STONE_DUNGEONS = ("Ogro Tirano", "Matriarca Tumular", "Minotauro do Labirinto", "Colosso Glacial")
+# Masmorras Dimensionais que a rotina gasta (03/12, dono: "vamos fazer a masmorra dimensional do
+# level 351"): a Cripta Sem Eco (entrada Nv 351, monstros Nv 370), feita na tela com o herói
+# sozinho no Nv 396, ~68 s a corrida. As outras da aba ficam de fora até o dono pedir: a rotina
+# entra sozinha, a chave é gasta ao começar a corrida e não volta se o herói não fechar (o
+# Observatório do Tempo Quebrado é Nv 395, colado no nível dele).
+DIMENSIONAL = ("Cripta Sem Eco",)
 PRIORITY = (
     *STONE_DUNGEONS,
+    *DIMENSIONAL,
     "Matriarca Naga",
     "Ninho da Tormenta",
     "Colmeia Rubra",
@@ -96,8 +107,28 @@ class Slot(Protocol):
     def viewers(self) -> int: ...
 
 
+def spendable(node: Node) -> bool:
+    """A rotina gasta a chave deste nó? Na aba das Dimensionais, só as de `DIMENSIONAL` e só com a
+    porta aberta (`data-state` locked = nível ou Fenda que o herói ainda não alcança)."""
+    if node.keys <= 0:
+        return False
+    if node.tab != TAB_DIMENSIONAL:
+        return True
+    return node.name in DIMENSIONAL and node.state != "locked"
+
+
+def left_out(nodes: list[Node]) -> str:
+    """As chaves que ficam na bolsa por estarem fora de `spendable`, para o aviso do fim (vazio
+    sem nenhuma): senão o painel diria "nenhuma chave" com chave de Dimensional sobrando."""
+    kept = [n for n in nodes if n.keys > 0 and not spendable(n)]
+    if not kept:
+        return ""
+    names = ", ".join(f"{n.keys} de {n.name}" for n in kept)
+    return f" (ficam {names}: Masmorra Dimensional fora da lista da rotina)"
+
+
 def order_dungeons(nodes: list[Node]) -> list[Node]:
-    """As masmorras com chave, na ordem de gasto."""
+    """As masmorras com chave que a rotina gasta, na ordem de gasto."""
 
     def rank(node: Node) -> tuple[int, int]:
         if node.name in PRIORITY:
@@ -106,7 +137,7 @@ def order_dungeons(nodes: list[Node]) -> list[Node]:
             return (2, 0)
         return (1, 0)
 
-    return sorted((n for n in nodes if n.keys > 0), key=rank)
+    return sorted((n for n in nodes if spendable(n)), key=rank)
 
 
 @dataclass
@@ -184,6 +215,9 @@ class DungeonRunner:
         self.active = False
         self._fails = 0
         self._last_event = ""
+        # Chaves de Dimensional fora da lista já avisadas nesta viagem (um aviso só, não a cada
+        # tentativa de voltar para a caçada).
+        self._left_told = ""
 
     def pause_reason(self) -> str | None:
         """Para o mercado: pausado enquanto esta rotina gasta chave."""
@@ -289,20 +323,24 @@ class DungeonRunner:
                 await self._ui.close_panel()
                 await self._set("erro", f"tela das masmorras: {opened.why}")
                 return GATE_CHECK_S
-            self.state.keys = {n.name: n.keys for n in nodes if n.keys > 0}
+            self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
             queue = order_dungeons(nodes)
             if not queue:
                 await self._ui.close_panel()
+                kept = left_out(nodes)
                 if self._spot is None and not self._spent_from_town:
-                    await self._finish("sem chaves", "nenhuma chave na bolsa")
+                    await self._finish("sem chaves", f"nenhuma chave na bolsa{kept}")
                     return GATE_CHECK_S
+                if kept and kept != self._left_told:
+                    self._left_told = kept
+                    await self._event(f"Masmorras: {KEYS_SPENT}{kept}")
                 return await self._go_back(self._spot)
             target = queue[0]
             self.active = True
             await self._set("rodando", f"entrando em {target.name} ({target.keys} chaves)")
             if self._spot is None:
                 self._spent_from_town = True
-            entered = await self._ui.enter(target.name)
+            entered = await self._ui.enter(target.name, target.tab)
             if not entered.ok:
                 await self._ui.close_panel()
         if not entered.ok:
@@ -320,6 +358,7 @@ class DungeonRunner:
             await self._event(f"Masmorras: cliquei em entrar e não entrei em {target.name}")
             return 5.0
         self._fails = 0
+        self._left_told = ""
         await self._follow(target.name, entered.why or "chefe", target.keys)
         return 1.0
 
@@ -344,11 +383,13 @@ class DungeonRunner:
                 self.active = False
                 await self._set("erro", f"tela das masmorras: {opened.why}")
                 return GATE_CHECK_S
-            self.state.keys = {n.name: n.keys for n in nodes if n.keys > 0}
+            self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
             total = sum(self.state.keys.values())
             if total < MIN_KEYS_TO_LEAVE_HUNT:
                 await self._ui.close_panel()
-                await self._finish("caçando", "nenhuma chave na bolsa; o herói segue caçando")
+                await self._finish(
+                    "caçando", f"nenhuma chave na bolsa{left_out(nodes)}; o herói segue caçando"
+                )
                 return GATE_CHECK_S
             found, spot = await self._ui.hunt_spot()
             await self._ui.close_panel()

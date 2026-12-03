@@ -7,6 +7,10 @@ Seletores: painel `.slWin.slPanel-hunts` (dock AVENTURA → Caçadas), aba `MASM
 `.slNumInput` e `.slAtlasEnter`; HUD `.slHudCounts` ("Chefe automático · luta 1 de 20", "Voltando",
 "Portal Vermelho", "Auto-masmorra · corrida 4"); sair `.slHudQbLeave` + modal "Sair da caçada";
 recompensas `.slHudPopup` com FECHAR.
+
+Abas do painel (`button.slTab[data-tab]`, vistas na tela em 03/12): `hunts`, `dungeons`, `rift` e
+`dimensional`; a aberta tem `.slTabOn` e o painel lembra a última. As Masmorras Dimensionais
+(Nv 351+) usam os mesmos nós, o mesmo lado e o mesmo HUD das masmorras em grupo.
 """
 
 from __future__ import annotations
@@ -123,7 +127,59 @@ RETURN_HUNT_JS = (
 }"""
 )
 
-OPEN_DUNGEONS_JS = """async () => {
+TAB_DUNGEONS = "dungeons"
+TAB_DIMENSIONAL = "dimensional"
+
+# Abas e nós das masmorras, trecho comum: precisa de `sl` e do painel em `w`.
+# - A aba vai pelo `data-tab`; a "MASMORRAS" antiga também pelo texto (antes de 03/12 era só ele).
+# - O painel lembra a última aba: depois do clique espera a `.slTabOn` ser a pedida, senão os nós
+#   lidos ainda são os da aba anterior.
+# - Nó: "71 | Nv 351 | Cripta Sem Eco", e "AQUI | 68 | Nv 351 | Cripta Sem Eco" com o herói dentro
+#   dela (03/12: lido por posição, o nome virava "Nv 351" e as chaves 0). O nome vem do
+#   `aria-label`; as chaves são a parte só de dígitos; `data-state` é available, locked ou live.
+_DG_TABS = """
+  const tabOf = (id) => [...w.querySelectorAll('.slTab,button,[role=tab]')]
+    .find((b) => (b.dataset && b.dataset.tab === id)
+      || (id === 'dungeons' && /^masmorras$/i.test((b.innerText || '').trim())));
+  const onTab = () => {
+    const on = w.querySelector('.slTab.slTabOn');
+    return on && on.dataset && on.dataset.tab ? on.dataset.tab : null;
+  };
+  const showTab = async (id, tries) => {
+    let tab = null;
+    for (let i = 0; i < tries && !tab; i += 1) {
+      tab = tabOf(id);
+      if (!tab && i + 1 < tries) await sl(300);
+    }
+    if (!tab) return false;
+    if (onTab() !== id) tab.click();
+    for (let i = 0; i < 20; i += 1) {
+      await sl(300);
+      const now = onTab();
+      if (now === id || now === null) break;
+    }
+    return true;
+  };
+  const partsOf = (b) => (b.innerText || '').split('\\n').map((s) => s.trim()).filter(Boolean);
+  const nameOf = (b) => {
+    const p = partsOf(b);
+    return (b.getAttribute('aria-label') || '').trim() || p[p.length - 1] || '';
+  };
+  const readNodes = (id) => [...w.querySelectorAll('button.slDgNode')].map((b) => {
+    const p = partsOf(b);
+    const count = p.find((x) => /^[\\d.]+$/.test(x)) || '0';
+    return {
+      keys: parseInt(count.replace(/\\./g, ''), 10) || 0,
+      level: p.find((x) => /^Nv\\s/i.test(x)) || '',
+      name: nameOf(b),
+      tab: id,
+      state: (b.dataset && b.dataset.state) || '',
+    };
+  });
+"""
+
+OPEN_DUNGEONS_JS = (
+    """async () => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const panel = () => document.querySelector('.slWin.slPanel-hunts');
@@ -142,34 +198,42 @@ OPEN_DUNGEONS_JS = """async () => {
     if (!w) return {ok: false, why: 'sem_painel'};
     await sl(600);
   }
+"""
+    + _DG_TABS
+    + """
   // A janela nasce antes das abas: com a CPU no teto (30/11 06:49) os 600 ms não bastaram.
-  let tab = null;
-  for (let i = 0; i < 20 && !tab; i += 1) {
-    tab = [...w.querySelectorAll('.slTab,button,[role=tab]')]
-      .find((b) => /^masmorras$/i.test((b.innerText || '').trim()));
-    if (!tab) await sl(300);
+  if (!(await showTab('dungeons', 20))) return {ok: false, why: 'sem_aba'};
+  for (let i = 0; i < 20 && !w.querySelector('button.slDgNode'); i += 1) await sl(300);
+  const out = readNodes('dungeons');
+  // Masmorras Dimensionais: aba própria, só para quem já a tem (Nv 351+). Sem a aba, ou se ela
+  // não trocou (os nós lidos seriam os mesmos da aba anterior), ficam só as de cima.
+  if (tabOf('dimensional') && (await showTab('dimensional', 1))) {
+    for (let i = 0; i < 10 && !w.querySelector('button.slDgNode'); i += 1) await sl(300);
+    const seen = new Set(out.map((n) => n.name));
+    if (onTab() === 'dimensional') {
+      out.push(...readNodes('dimensional').filter((n) => n.name && !seen.has(n.name)));
+    }
   }
-  if (!tab) return {ok: false, why: 'sem_aba'};
-  tab.click();
-  let nodes = [];
-  for (let i = 0; i < 20 && !nodes.length; i += 1) {
-    await sl(300);
-    nodes = [...w.querySelectorAll('button.slDgNode')];
-  }
-  const out = nodes.map((b) => {
-    const p = (b.innerText || '').split('\\n').map((s) => s.trim()).filter(Boolean);
-    return {keys: parseInt((p[0] || '0').replace(/\\./g, ''), 10) || 0, level: p[1] || '', name: p[2] || ''};
-  });
   return {ok: true, nodes: out};
 }"""
+)
 
-ENTER_JS = """async ({name, benign}) => {
+ENTER_JS = (
+    """async ({name, tab, benign}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const w = document.querySelector('.slWin.slPanel-hunts');
   if (!w) return {ok: false, why: 'sem_painel'};
-  const node = [...w.querySelectorAll('button.slDgNode')]
-    .find((b) => (b.innerText || '').split('\\n').map((s) => s.trim()).includes(name));
+"""
+    + _DG_TABS
+    + """
+  if (tab && !(await showTab(tab, 10))) return {ok: false, why: 'sem_aba'};
+  let node = null;
+  for (let i = 0; i < 10 && !node; i += 1) {
+    node = [...w.querySelectorAll('button.slDgNode')]
+      .find((b) => nameOf(b) === name || partsOf(b).includes(name));
+    if (!node) await sl(300);
+  }
   if (!node) return {ok: false, why: 'sem_no'};
   node.click();
   await sl(900);
@@ -207,6 +271,7 @@ ENTER_JS = """async ({name, benign}) => {
     .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
   return {ok: true, why: group ? 'grupo' : 'chefe', detail: [label, n, ...modals], auto};
 }"""
+)
 
 # Botão do painel do grupo no HUD ("Ir para a caçada do grupo"), visto na tela em 29/11.
 GROUP_HUNT_JS = """async () => {
@@ -275,6 +340,9 @@ class Node:
     name: str
     keys: int
     level: str
+    # Aba do painel de onde o nó veio e o `data-state` dele (available, locked, live).
+    tab: str = TAB_DUNGEONS
+    state: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,12 +439,14 @@ class DungeonUI:
                     keys = item.get("keys")
                     nodes.append(
                         Node(str(item["name"]), keys if isinstance(keys, int) else 0,
-                             str(item.get("level") or ""))
+                             str(item.get("level") or ""),
+                             str(item.get("tab") or TAB_DUNGEONS), str(item.get("state") or ""))
                     )  # fmt: skip
         return result, nodes
 
-    async def enter(self, name: str) -> Result:
-        return _result(await self._page.evaluate(ENTER_JS, {"name": name, "benign": BENIGN_MODALS}))
+    async def enter(self, name: str, tab: str = TAB_DUNGEONS) -> Result:
+        arg = {"name": name, "tab": tab, "benign": BENIGN_MODALS}
+        return _result(await self._page.evaluate(ENTER_JS, arg))
 
     async def close_panel(self) -> Result:
         return _result(await self._page.evaluate(CLOSE_PANEL_JS))
