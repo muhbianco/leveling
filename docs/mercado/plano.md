@@ -1077,6 +1077,33 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
     Na leitura de 04/12 havia ~2.100 pedras a 1💎 na vitrine, e das 100 vendas mais recentes do
     mercado (48 min) 5 foram de Pedra em ouro (88 pedras a 273k–275k) e nenhuma de Pedra em 💎.
   - Trava: G4 Pedra só a 1💎 e em lote de 10, até o que há na bolsa.
+  - **Revisão do patch (04/12):**
+    - **Moeda conferida duas vezes.** 10 pedras a 1 de ouro dão o mesmo "Você receberá | 9" do
+      anúncio a 1💎, e a Pedra vale mais de 250k de ouro. Além do botão "Diamante" ligado, o
+      RESUMO tem de trazer a linha "Garantia do anúncio", que só vem com preço em 💎 (captura de
+      29/11). Os números do RESUMO valem inteiros: "×10" não passa por "×100", nem "| 9" por
+      "| 90".
+    - **Rede de baixo.** Se mesmo assim o jogo criar o anúncio de Pedra noutra moeda, o robô tenta
+      tirá-lo da vitrine na hora, não o põe no livro, desliga a chave Mercado e deixa um ALERTA
+      nos eventos. Com outro anúncio de mesmo nome e preço na tela a retirada é recusada
+      ("ambigua") e o alerta pede para tirar à mão.
+    - **Garantia de 1💎.** Sem 1💎 livre na carteira (tudo à venda no câmbio) a Pedra espera, com
+      nota no painel; a trava recusa com G3. O jogo recusaria o anúncio, e uma janela de erro
+      pararia o mercado. A baixa do livro já conta essa garantia (`_held_outside`).
+    - **Olhada de 5 min só com lote.** A olhada rápida de materiais existia para anunciar a bolsa
+      inteira. Com o resto de 1 a 9 pedras parado na bolsa ela rodaria a volta inteira das buscas
+      a cada 5 min para sempre; agora só vem com 10 ou mais pedras. Sem lote, 30 min.
+    - A taxa é calculada em conta inteira (`MARKET_FEE_PERCENT`), sem arredondamento de ponto
+      flutuante.
+  - **Em aberto, para o dono:**
+    - **Liquidez.** A leitura de 04/12 do próprio patch: ~2.100 pedras a 1💎 na vitrine e
+      nenhuma venda de Pedra em 💎 nas 100 mais recentes. Anúncio que não vende volta pelo correio
+      em 2 dias e é anunciado de novo.
+    - **O ouro das chaves não volta em ouro.** As chaves seguem compradas com ouro (até 200) e a
+      Pedra só sai em 💎, que fica na carteira fora dos lotes do câmbio. Se a Pedra não vender, o
+      ouro gasto em chave fica parado em pedra; se vender, vira 💎 que o robô não gira.
+    - **Um anúncio por lote.** Durante o auto-masmorra a bolsa enche aos poucos e cada 10 pedras
+      viram um anúncio, cada um com 1💎 de garantia e uma vaga (a conta tem 50, o câmbio usa 12).
 - **Chaves:** alvo de 200 somadas (bolsa + o que falta chegar dos pedidos do robô). Teto 0,818 ×
   Pedra; 1 acima do melhor pedido alheio; sem rival, 70% do teto. A falta se divide entre as
   chaves, da mais barata para a mais cara. Ouro: acima da base e fora das recompras que esperam.

@@ -70,6 +70,9 @@ class FakeBrowser:
     stray_last: bool = False
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     my_orders: list[dict[str, Any]] = field(default_factory=list)
+    # O jogo cria o anúncio de item nesta moeda, seja qual for a pedida (o pior caso da Pedra a
+    # 1💎: sair a 1 de ouro).
+    sell_coin: str | None = None
     # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
     opened_by: str = "dock"
 
@@ -163,7 +166,7 @@ class FakeBrowser:
             qty = arg["quantity"] or 25
             self.calls.append(f"anunciar:{arg['name']}:{qty}x{arg['quote']}:{arg['currency']}"
                               f":{arg['receive']}")  # fmt: skip
-            coin = "DIAMOND" if arg["currency"] == "Diamante" else "GOLD"
+            coin = self.sell_coin or ("DIAMOND" if arg["currency"] == "Diamante" else "GOLD")
             listing = {
                 "id": str(next(_ids)), "kind": "MARKET_KIND_ITEM", "mine": True,
                 "status": "MARKET_STATUS_ACTIVE", "currency": f"MARKET_CURRENCY_{coin}",
@@ -731,6 +734,53 @@ async def test_materials_sell_stones_and_ask_keys_at_the_ceiling(world: World) -
     w.clock.now += 31 * 60
     await w.runner.tick()
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
+
+
+async def test_stones_waiting_for_a_lot_do_not_bring_the_five_minute_look(world: World) -> None:
+    # Com Pedra na bolsa os materiais olham a cada 5 min (é para anunciar). Em lotes de 10 o
+    # resto fica na bolsa: sem um lote, vale a olhada de 30 min, não a volta inteira pelas
+    # buscas a cada 5 min para sempre (revisão de 04/12).
+    w = world
+    w.feed.view.materials["pedra-encantamento"] = 7
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert "vitrine:Pedra de Encantamento" in w.browser.calls
+    assert not [c for c in w.browser.calls if c.startswith("anunciar:")]
+    assert any(n.startswith("7 pedras ficam na bolsa até juntar 10")
+               for n in w.runner.status()["materials_notes"])  # fmt: skip
+    w.browser.calls.clear()
+    w.clock.now = max(w.clock.now + 6 * 60, w.runner.state.next_read_at + 1)
+    await w.runner.tick()
+    assert "open" in w.browser.calls  # olhou o câmbio
+    assert not [c for c in w.browser.calls if c.startswith("vitrine:")]
+    # Juntou 10: a olhada de 5 min volta e o lote vai.
+    w.feed.view.materials["pedra-encantamento"] = 12
+    w.browser.calls.clear()
+    w.clock.now = max(w.clock.now + 6 * 60, w.runner.state.next_read_at + 1)
+    await w.runner.tick()
+    assert "anunciar:Pedra de Encantamento:10x1:Diamante:9" in w.browser.calls
+
+
+async def test_a_stone_listing_created_in_gold_stops_the_market(world: World) -> None:
+    # O pior caso da Pedra a 1💎: o anúncio sair a 1 de ouro. O formulário confere a moeda duas
+    # vezes; se o jogo criar mesmo assim, o robô tenta tirar da vitrine, não põe no livro,
+    # desliga a chave Mercado e avisa (revisão de 04/12).
+    w = world
+    w.browser.sell_coin = "GOLD"
+    await w.runner.tick()
+    await settle(w)
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert "anunciar:Pedra de Encantamento:20x1:Diamante:18" in w.browser.calls
+    assert "cancelar:Pedra de Encantamento:1" in w.browser.calls
+    assert w.ledger.open_goods("anuncio") == []
+    alert = next(m for m in events(w) if "ALERTA" in m)
+    assert "20 pedras a 1 em ouro" in alert and "NÃO consegui tirar" in alert
+    assert w.flags.flags.market is False
+    # Nada de chave depois do alerta: a olhada de materiais parou ali.
+    assert not [c for c in w.browser.calls if c.startswith("pedir:")]
 
 
 async def test_materials_use_the_fixed_rule_without_a_stone_in_gold(world: World) -> None:

@@ -250,7 +250,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       olhada.
     - **Pedra:** sempre a 1💎 cada (dono, 04/12), por 2 dias, em lotes de 10: a taxa de 10% em 💎
       arredonda para cima por anúncio (7 pedras rendem 6💎, 10 rendem 9💎); o resto espera juntar
-      10. Anúncio de Pedra do robô em ouro sai da vitrine. O preço em ouro (1 abaixo do menor
+      10 (e a olhada de 5 min dos materiais só vem com um lote na bolsa). O anúncio prende 1💎 de
+      garantia: sem 1💎 livre, espera. A moeda é conferida duas vezes no formulário (botão ligado e
+      linha da garantia); anúncio criado noutra moeda desliga a chave Mercado com um ALERTA.
+      Anúncio de Pedra do robô em ouro sai da vitrine. O preço em ouro (1 abaixo do menor
       anúncio de outro jogador, piso 150k; o isolado mais de 10% abaixo da mediana dos 5 mais
       baratos não conta) só dá o teto da chave. Cancelar pedido de chave com outro igual (nome e
       preço, pode ser do dono) não cancela nenhum.

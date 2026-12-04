@@ -20,7 +20,8 @@
   04/12: 1 pedra rende 0💎, 7 rendem 6💎, 10 rendem 9💎). O resto fica na bolsa até juntar 10.
   Não há o que reprecificar (1💎 é o menor preço). Anúncio de Pedra do robô em ouro sai da vitrine
   (um por olhada); as pedras voltam pelo correio e vão a 1💎. O anúncio em 💎 prende 1💎 de
-  garantia, devolvida no fim.
+  garantia, devolvida no fim: sem 1💎 livre na carteira a Pedra espera (o jogo recusaria, e uma
+  janela de erro pararia o mercado).
 - **Preço da Pedra em ouro:** continua lido, só para o teto da chave: 1 abaixo do menor anúncio em
   ouro de outro jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta),
   com piso de 150k. A chave segue pelo valor em ouro da Pedra, o conservador: em 04/12 havia
@@ -72,7 +73,7 @@ FIXED_STONE_PRICE = 350_000
 # por anúncio, `ceil(total * 0,10)`; com 10, 20, 30... ela é exatamente 10%).
 STONE_DIAMOND_PRICE = 1
 STONE_DIAMOND_LOT = 10
-MARKET_FEE_SHARE = 0.10
+MARKET_FEE_PERCENT = 10
 # Anúncio de Pedra mais de 10% abaixo da mediana dos 5 mais baratos não dá o preço (30/11): um
 # anúncio isolado barato (despejo ou isca, mesmo de 1 pedra) puxaria a bolsa inteira para baixo, e
 # a retirada depois de 6 h seguiria a queda. É a mesma ideia da isca no câmbio.
@@ -146,6 +147,10 @@ class Snapshot:
     requests: tuple[Mine, ...] = ()
     listing_headroom: int = 0
     order_headroom: int = 0
+    # 💎 livre na carteira e a garantia que o anúncio em 💎 prende (devolvida no fim). O padrão é
+    # não ter: sem saber da carteira, a Pedra não vai.
+    free_diamonds: int = 0
+    deposit: int = 1
     # def_id -> anúncios de outros jogadores na vitrine (lidos com a busca em "Menor preço").
     key_offers: Mapping[str, tuple[KeyOffer, ...]] = field(default_factory=dict)
     # O câmbio vem primeiro: ouro que as recompras esperando ainda não têm, e se o câmbio tem vaga
@@ -203,7 +208,7 @@ class Action:
 
 def diamond_net(total: int) -> int:
     """O que um anúncio em 💎 de `total` rende depois da taxa (`ceil`, como no formulário)."""
-    return total - math.ceil(total * MARKET_FEE_SHARE - 1e-9)
+    return total - (total * MARKET_FEE_PERCENT + 99) // 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +265,9 @@ def plan(s: Snapshot) -> Plan:
         rest = s.stones - lot
         if lot and s.listing_headroom < 1:
             notes.append(f"{s.stones} pedras na bolsa e nenhuma vaga de anúncio")
+        elif lot and s.free_diamonds < s.deposit:
+            notes.append(f"{lot} pedras esperam {s.deposit}💎 livre na carteira (garantia do "
+                         "anúncio)")  # fmt: skip
         elif lot:
             net = diamond_net(lot * STONE_DIAMOND_PRICE)
             actions.append(Action(Kind.SELL, STONE, STONE_NAME, lot, STONE_DIAMOND_PRICE,
@@ -436,8 +444,9 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     """Trava dos materiais, de novo e por conta própria (o plano pode vir de outro lugar):
     G4 chave só até o teto, total até 200 e dentro do ouro que sobra; G3 nada de chave com o câmbio
     precisando de ouro; G6 compra só anúncio de chave de Pedra que está na vitrine com esse preço e
-    quantidade; Pedra nunca abaixo de 150k nem além do que há na bolsa; G5 cancela só o que o robô
-    criou; até 3 ações por olhada. O teto vem da mesma `reference` do plano (com a regra fixa)."""
+    quantidade; Pedra só a 1💎, em lote de 10, até o que há na bolsa e com 1💎 livre para a
+    garantia; G5 cancela só o que o robô criou; até 3 ações por olhada. O teto vem da mesma
+    `reference` do plano (com a regra fixa)."""
     allowed: list[Action] = []
     refused: list[Refusal] = []
     _, ceiling, _ = reference(s)
@@ -494,6 +503,8 @@ def _problem(
             return "G4", f"Pedra em 💎 só em lotes de {STONE_DIAMOND_LOT} (taxa arredondada)"
         if s.stones is None or action.quantity > s.stones:
             return "G4", "mais pedras do que há na bolsa"
+        if s.free_diamonds < s.deposit:
+            return "G3", "sem cristal livre para a garantia do anúncio"
         if listings < 1:
             return "G8", "sem vaga de anúncio"
         return None

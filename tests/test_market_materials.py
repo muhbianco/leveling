@@ -34,6 +34,7 @@ def snap(**kw: object) -> Snapshot:
         key_bids={OGRO: 175_000, MINOTAURO: 225_000},
         listing_headroom=10,
         order_headroom=20,
+        free_diamonds=50,
     )
     return replace(base, **kw)  # type: ignore[arg-type]
 
@@ -97,6 +98,23 @@ def test_stones_in_the_bag_go_to_the_vitrine_at_one_diamond_in_lots_of_ten() -> 
     assert kinds(no_search) == [("anunciar", "pedra-encantamento", 30, 1)]
     assert materials.diamond_net(10) == 9 and materials.diamond_net(7) == 6
     assert materials.diamond_net(1) == 0 and materials.diamond_net(30) == 27
+    # Conta inteira (revisão de 04/12): o lote de 10 paga 10% exatos em qualquer tamanho, e
+    # fora dele a taxa sobe para o inteiro de cima.
+    assert all(materials.diamond_net(n * 10) == n * 9 for n in range(1, 5001))
+    assert materials.diamond_net(11) == 9 and materials.diamond_net(19) == 17
+
+
+def test_stones_wait_for_a_free_diamond_for_the_listing_deposit() -> None:
+    # O anúncio em 💎 prende 1💎 de garantia: com a carteira sem cristal livre (tudo à venda no
+    # câmbio) o jogo recusaria, e uma janela de erro pararia o mercado. A Pedra espera.
+    broke = materials.plan(snap(stones=25, keys=None, free_diamonds=0))
+    assert not [a for a in broke.actions if a.kind is Kind.SELL]
+    assert "20 pedras esperam 1💎 livre na carteira (garantia do anúncio)" in broke.notes
+    one = materials.plan(snap(stones=25, keys=None, free_diamonds=1))
+    assert kinds(one)[0] == ("anunciar", "pedra-encantamento", 20, 1)
+    # Sem saber da carteira (o padrão do instantâneo), não vai.
+    assert materials.Snapshot(now=NOW, gold_budget=0, stones=20, keys=None, key_names={},
+                              offers=None, listing_headroom=5).free_diamonds == 0  # fmt: skip
 
 
 def test_robot_stone_listing_in_gold_leaves_the_vitrine_one_per_look() -> None:
@@ -247,6 +265,7 @@ def test_guard_on_stones() -> None:
     assert check([sell(25)], stones=25) == ["G4"]  # fora do lote de 10 (taxa arredondada)
     assert check([sell(30)], stones=25) == ["G4"]  # mais do que há na bolsa
     assert check([sell(20)], stones=25, listing_headroom=0) == ["G8"]
+    assert check([sell(20)], stones=25, free_diamonds=0) == ["G3"]  # sem 1💎 para a garantia
     other = Action(Kind.SELL, "cinto-de-mago", "Cinto de Mago", 1, 1_000_000, "t")
     assert check([other], stones=25) == ["G6"]
 

@@ -866,8 +866,11 @@ MY_ORDERS_JS = """async ({until}) => {
 # trazer o preço (`quote`), "x<quantidade>" (o sinal de vezes) e, com `receive`, "Você receberá |
 # <líquido>": "Pedra de Encantamento | x10 | Preço unitário | 1 | Total | 10 | Taxa do mercado
 # (10%) | i | - | 1 | Garantia do anúncio | i | 1 | devolvida | Você receberá | 9". O preço em 💎
-# não traz o nome da moeda: confere que o botão dela ficou ligado.
-SELL_ITEM_JS = """async ({name, price, quote, currency, quantity, receive, until}) => {
+# não traz o nome da moeda, e 10 pedras a 1 de ouro dariam o mesmo "Você receberá | 9": a moeda se
+# confere duas vezes, pelo botão dela ligado e, com `deposit`, pela linha "Garantia do anúncio" (a
+# garantia só vem em anúncio com preço em 💎: captura de 29/11, ver `_held_outside` no runner). Os
+# números valem inteiros, não como começo de outro (revisão de 04/12).
+SELL_ITEM_JS = """async ({name, price, quote, currency, quantity, receive, deposit, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
@@ -940,11 +943,20 @@ SELL_ITEM_JS = """async ({name, price, quote, currency, quantity, receive, until
   const t = md.innerText;
   const i = t.indexOf('RESUMO');
   const res = i < 0 ? '' : t.slice(i, i + 420).replace(/\\n/g, ' | ');
+  // Número inteiro, não o começo de outro: "x10" não vale por "x100", nem "| 9" por "| 90".
+  const edge = (c) => !/[\\d.]/.test(c);
+  const has = (w) => {
+    for (let k = res.indexOf(w); k >= 0; k = res.indexOf(w, k + 1)) {
+      if (edge(res.charAt(k - 1)) && edge(res.charAt(k + w.length))) return true;
+    }
+    return false;
+  };
   const want = [quote];
   if (quantity && quantity > 1) want.push('\\u00d7' + quantity);
   if (receive !== null && receive !== undefined) want.push('Você receberá | ' + receive);
+  if (deposit) want.push('Garantia do anúncio');
   const on = coinOn();
-  if (!on || want.some((w) => !res.includes(w))) {
+  if (!on || want.some((w) => !has(w))) {
     await cancel();
     return {ok: false, why: 'resumo', detail: [on ? res : 'moeda ' + currency + ' desligada']};
   }
@@ -1217,7 +1229,8 @@ class MarketUI:
         if currency == DIAMOND and quantity:
             receive = br_number(diamond_net(unit * quantity))
         arg = {"name": name, "price": unit, "quote": br_number(unit), "currency": coin,
-               "quantity": quantity, "receive": receive}  # fmt: skip
+               "quantity": quantity, "receive": receive,
+               "deposit": currency == DIAMOND}  # fmt: skip
         return await self._run(SELL_ITEM_JS, arg, ACT_BUDGET_S)
 
     async def cancel_listing(self, name: str, unit: int) -> StepResult:

@@ -950,8 +950,11 @@ class MarketRunner:
         wallet = view.wallet
         stones = view.materials.get(model.STONE, 0) if view.materials_at else None
         since = now - self._materials_at
+        # A olhada de 5 min é para anunciar: só com um lote de 10 na bolsa. O resto que espera
+        # juntar 10 não pede a volta inteira pelas buscas a cada 5 min (revisão de 04/12).
+        lot = stones is not None and stones >= materials.STONE_DIAMOND_LOT
         if wallet is None or not (
-            since >= MATERIALS_EVERY_S or (stones and since >= MATERIALS_STONES_EVERY_S)
+            since >= MATERIALS_EVERY_S or (lot and since >= MATERIALS_STONES_EVERY_S)
         ):
             return
         self._materials_at = now
@@ -1055,6 +1058,9 @@ class MarketRunner:
         limit = (view.config.order_limit if view.config and view.config.order_limit
                  else ORDER_LIMIT)  # fmt: skip
         open_orders = sum(1 for o in view.my_orders if o.open)
+        # O anúncio de Pedra em 💎 prende a garantia (1💎, a mesma do câmbio) do cristal livre.
+        deposit = view.config.diamond_deposit if view.config and view.config.diamond_deposit else 1
+        free_diamonds = view.wallet.diamonds - self._settings.market_base_diamonds
         return materials.Snapshot(
             now=now,
             gold_budget=max(0, budget),
@@ -1067,6 +1073,8 @@ class MarketRunner:
             requests=requests,
             listing_headroom=max(0, view.listing_limit - view.listing_active),
             order_headroom=max(0, limit - open_orders) if mine_ok else 0,
+            free_diamonds=max(0, free_diamonds),
+            deposit=deposit,
             key_offers=key_offers,
             rebuy_shortfall=max(0, reserved - max(0, working)),
             exchange_short=exchange_short,
@@ -1194,15 +1202,25 @@ class MarketRunner:
             await self._event(f"Mercado: não anunciei ({step.why} {step.detail}): {label}")
             return False
 
+        def stone(x: model.Listing) -> bool:
+            return x.kind == model.ITEM and (x.def_id == action.def_id or x.name == action.name)
+
         def match() -> model.Listing | None:
-            hits = (x for x in self._created if x.kind == model.ITEM and x.unit_price == action.unit
-                    and x.currency == action.currency
-                    and (x.def_id == action.def_id or x.name == action.name))  # fmt: skip
+            hits = (x for x in self._created if stone(x) and x.unit_price == action.unit
+                    and x.currency == action.currency)  # fmt: skip
             return next(hits, None)
 
-        await self._wait(lambda: match() is not None, self.confirm_wait_s)
+        def stray() -> model.Listing | None:
+            return next((x for x in self._created if stone(x) and x.currency != action.currency),
+                        None)  # fmt: skip
+
+        await self._wait(lambda: match() is not None or stray() is not None, self.confirm_wait_s)
         created = match()
         if created is None:
+            wrong = stray()
+            if wrong is not None:
+                await self._wrong_currency(wrong, label)
+                return None
             await self._event(f"Mercado: anunciei e o jogo não confirmou: {label}")
             return None
         await asyncio.to_thread(
@@ -1210,6 +1228,27 @@ class MarketRunner:
             action.unit, created.created_ms, created.expires_ms,
         )  # fmt: skip
         return True
+
+    async def _wrong_currency(self, wrong: model.Listing, label: str) -> None:
+        """O jogo criou o anúncio de Pedra noutra moeda: a 1 de ouro, no lugar de 1💎, a Pedra sai
+        quase de graça. O formulário já confere a moeda duas vezes antes do clique; se mesmo assim
+        acontecer, tira o anúncio da vitrine na hora (o que der: com outro anúncio igual na tela a
+        tela recusa), desliga a chave Mercado e avisa. Não entra no livro nem tenta de novo."""
+        self._canceled.discard(wrong.id)
+        step = await self._do("tirar o anúncio na moeda errada", lambda: self._ui.cancel_listing(
+            wrong.name or model.STONE_NAME, wrong.unit_price))  # fmt: skip
+        out = step.ok and await self._wait(lambda: wrong.id in self._canceled, self.confirm_wait_s)
+        coin = "💎" if wrong.currency == model.DIAMOND else "ouro"
+        fate = ("tirei da vitrine" if out
+                else "NÃO consegui tirar: tire à mão em Minhas vendas")  # fmt: skip
+        logger.error("market stone listing %s created in the wrong currency (%s)", wrong.id,
+                     wrong.currency)  # fmt: skip
+        await self._event(
+            f"Mercado: ALERTA: pedi {label} e o jogo criou o anúncio {wrong.id} com "
+            f"{wrong.quantity} pedras a {_br(wrong.unit_price)} em {coin}; {fate}. Chave Mercado "
+            "desligada até o dono ver"
+        )
+        await self._flags.set(market=False)
 
     async def _buy_keys(self, action: materials.Action, label: str) -> bool | None:
         """Compra chave anunciada na vitrine (G6): busca o nome de novo para o cartão estar na

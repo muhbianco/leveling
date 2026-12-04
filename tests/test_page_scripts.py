@@ -854,7 +854,7 @@ let segs = [];
 const makeSegs = () => {
   segs = [btn('Mochila', 'mkSegBt mkSegFonte on'), btn('Sombras', 'mkSegBt mkSegFonte'),
     ...['Ouro', 'Diamante'].map((c) => btn(c, 'mkSegBt' + (st.coin === c ? ' on' : ''), () => {
-      log.push('moeda:' + c); st.coin = c; makeSegs();
+      log.push('moeda:' + c); if (!st.stuck) st.coin = c; makeSegs();
     }))];
 };
 makeSegs();
@@ -880,6 +880,7 @@ const resumo = () => {
   return 'RESUMO\\nVoc\\u00ea est\\u00e1 anunciando:\\nPedra de Encantamento\\n'
     + (q > 1 ? '\\u00d7' + q + '\\nPre\\u00e7o unit\\u00e1rio\\n' + br(unit) + '\\n' : '')
     + 'Total\\n' + br(total) + '\\nTaxa do mercado (10%)\\ni\\n\\u2212\\n' + br(fee)
+    + (st.coin === 'Diamante' && !st.bare ? '\\nGarantia do an\\u00fancio\\ni\\n1\\ndevolvida' : '')
     + '\\nVoc\\u00ea receber\\u00e1\\n' + br(total - fee) + '\\nCancelar\\nCONFIRMAR AN\\u00daNCIO';
 };
 const md = {
@@ -948,6 +949,43 @@ def test_stones_are_listed_at_one_diamond_in_lots_with_the_net_checked(tmp_path:
     # Líquido diferente do esperado (taxa mudou): não anuncia.
     out = _sell(tmp_path, "st.max = 25;", {**stone, "quantity": 10, "receive": "10"})
     assert out["r"]["why"] == "resumo" and "confirmar" not in out["log"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_stones_never_go_out_in_gold_by_mistake(tmp_path: Path) -> None:
+    # 10 pedras a 1 de ouro dão o mesmo "Você receberá | 9" do anúncio a 1💎, e a Pedra vale mais
+    # de 250k de ouro: a moeda se confere pelo botão ligado e pela linha da garantia, que só vem
+    # com preço em 💎 (revisão de 04/12).
+    stone = {"name": "Pedra de Encantamento", "price": 1, "quote": "1", "currency": "Diamante",
+             "quantity": 10, "receive": "9", "deposit": True}  # fmt: skip
+    # O clique na moeda não pegou: o formulário segue em Ouro.
+    out = _sell(tmp_path, "st.max = 25; st.stuck = true;", stone)
+    assert out["r"] == {"ok": False, "why": "resumo", "detail": ["moeda Diamante desligada"]}
+    assert out["log"][-1] == "cancelar" and "confirmar" not in out["log"]
+    # O botão diz Diamante e o RESUMO veio sem a garantia (é o de um anúncio em ouro).
+    out = _sell(tmp_path, "st.max = 25; st.bare = true;", stone)
+    assert out["r"]["why"] == "resumo" and "confirmar" not in out["log"]
+    assert "Garantia" not in out["r"]["detail"][0]
+    # Com a garantia no RESUMO, vai.
+    out = _sell(tmp_path, "st.max = 25;", stone)
+    assert out["r"]["ok"] is True and out["log"][-1] == "confirmar"
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_summary_numbers_match_whole_not_as_a_prefix(tmp_path: Path) -> None:
+    # "| 9" não passa por "| 90", nem "x10" por "x100" (revisão de 04/12).
+    stone = {"name": "Pedra de Encantamento", "currency": "Diamante", "deposit": True}
+    # 10 pedras a 10💎 rendem 90💎: quem esperava 9 não confirma.
+    ten = {**stone, "price": 10, "quote": "10", "quantity": 10, "receive": "9"}
+    out = _sell(tmp_path, "st.max = 200;", ten)
+    assert out["r"]["why"] == "resumo" and "Você receberá | 90" in out["r"]["detail"][0]
+    assert "confirmar" not in out["log"]
+    # O campo de quantidade ficou com 100 e o roteiro esperava 10.
+    setup = "st.max = 200; qty.onset = () => { st.qty = '100'; };"
+    out = _sell(tmp_path, setup, {**stone, "price": 1, "quote": "1", "quantity": 10,
+                                  "receive": "90"})  # fmt: skip
+    assert out["r"]["why"] == "resumo" and "\u00d7100" in out["r"]["detail"][0]
+    assert "confirmar" not in out["log"]
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
