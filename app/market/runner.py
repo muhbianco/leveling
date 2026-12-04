@@ -916,8 +916,9 @@ class MarketRunner:
             goods = await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING)
             whose = ("do robô" if any(g.game_id == event.listing_id for g in goods)
                      else "da conta (não do robô)")  # fmt: skip
+            paid = f"{event.net}💎" if event.currency == model.DIAMOND else _br(event.net)
             await self._event(f"Mercado: anúncio {whose} vendeu {event.quantity} pedras por "
-                              f"{_br(event.net)} (líquido)")  # fmt: skip
+                              f"{paid} (líquido)")  # fmt: skip
         if event is not None:
             await asyncio.to_thread(
                 self.ledger.record_fill, event.listing_id, event.kind, event.def_id,
@@ -968,8 +969,8 @@ class MarketRunner:
                 logger.info("materials refused %s: %s", refusal.code, refusal.detail)
             notes = list(proposed.notes)
             if proposed.stone_price is not None and not proposed.fixed:  # a regra fixa já tem nota
-                notes.append(f"Pedra a {_br(proposed.stone_price)}; teto da chave "
-                             f"{_br(proposed.key_ceiling or 0)}")  # fmt: skip
+                notes.append(f"Pedra a {_br(proposed.stone_price)} em ouro (referência da chave); "
+                             f"teto da chave {_br(proposed.key_ceiling or 0)}")  # fmt: skip
             self.state.materials_notes = notes
             self.state.materials_read_at = now
             done = await self._materials_execute(allowed, snap) if allowed else []
@@ -1140,7 +1141,8 @@ class MarketRunner:
             if listing is None or not listing.active:
                 continue
             out.append(materials.Mine(good.game_id, good.def_id, model.STONE_NAME, good.unit,
-                                      listing.quantity, good.created_ms))  # fmt: skip
+                                      listing.quantity, good.created_ms,
+                                      listing.currency))  # fmt: skip
         return tuple(out)
 
     async def _materials_execute(
@@ -1186,13 +1188,15 @@ class MarketRunner:
 
     async def _sell_stones(self, action: materials.Action, label: str) -> bool | None:
         self._created.clear()
-        step = await self._do(label, lambda: self._ui.sell_item(action.name, action.unit))
+        step = await self._do(label, lambda: self._ui.sell_item(
+            action.name, action.unit, action.currency, action.quantity))  # fmt: skip
         if not step.ok:
             await self._event(f"Mercado: não anunciei ({step.why} {step.detail}): {label}")
             return False
 
         def match() -> model.Listing | None:
             hits = (x for x in self._created if x.kind == model.ITEM and x.unit_price == action.unit
+                    and x.currency == action.currency
                     and (x.def_id == action.def_id or x.name == action.name))  # fmt: skip
             return next(hits, None)
 
@@ -1489,7 +1493,8 @@ def _key_name(good: Good) -> str:
 
 def _describe_material(a: materials.Action) -> str:
     if a.kind is materials.Kind.SELL:
-        return f"anunciar {a.quantity} pedras a {_br(a.unit)}"
+        price = f"{a.unit}💎" if a.currency == model.DIAMOND else _br(a.unit)
+        return f"anunciar {a.quantity} pedras a {price}"
     if a.kind is materials.Kind.DELIST:
         return f"tirar da vitrine {a.quantity} pedras a {_br(a.unit)} ({a.reason})"
     if a.kind is materials.Kind.REQUEST:

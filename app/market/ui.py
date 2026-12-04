@@ -15,7 +15,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from app.market.materials import diamond_net
 from app.market.modals import ModalInfo, builtin_arg
+from app.market.model import DIAMOND, GOLD
 
 STEP_TIMEOUT_S = 30.0
 # Prazo de cada passo na página. Com o container no teto de CPU (WebGL em software), um passo leva
@@ -858,8 +860,14 @@ MY_ORDERS_JS = """async ({until}) => {
   return {ok: true};
 }"""
 
-# Anunciar um item da mochila: tudo o que houver ("Máx"), em ouro, por 2 dias.
-SELL_ITEM_JS = """async ({name, price, quote, until}) => {
+# Anunciar um item da mochila por 2 dias, em `currency` ("Ouro" ou "Diamante", o botão
+# `button.mkSegBt` do formulário). `quantity` nulo = tudo ("Máx"); com número, vai no campo de
+# quantidade (o `input.slInput` que não é o de preço). O RESUMO (lido em 04/12, Pedra em 💎) tem de
+# trazer o preço (`quote`), "x<quantidade>" (o sinal de vezes) e, com `receive`, "Você receberá |
+# <líquido>": "Pedra de Encantamento | x10 | Preço unitário | 1 | Total | 10 | Taxa do mercado
+# (10%) | i | - | 1 | Garantia do anúncio | i | 1 | devolvida | Você receberá | 9". O preço em 💎
+# não traz o nome da moeda: confere que o botão dela ficou ligado.
+SELL_ITEM_JS = """async ({name, price, quote, currency, quantity, receive, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
@@ -908,20 +916,38 @@ SELL_ITEM_JS = """async ({name, price, quote, until}) => {
   }
   hits[0].click();
   await sl(1200);
-  const gold = [...md.querySelectorAll('button.mkSegBt')].find((x) => txt(x) === 'Ouro');
-  if (gold && !gold.classList.contains('on')) { gold.click(); await sl(300); }
+  // O clique na moeda redesenha os botões (04/12): o "ligado" se lê de novo, não no botão clicado.
+  const coins = () => [...md.querySelectorAll('button.mkSegBt')].filter((x) => txt(x) === currency);
+  const coinOn = () => coins().some((x) => x.classList.contains('on'));
+  if (!coins().length) { await cancel(); return {ok: false, why: 'sem_moeda', detail: [currency]}; }
+  if (!coinOn()) { coins()[0].click(); await sl(300); }
   const priceIn = md.querySelector('input.mkPrecoInput');
   if (!priceIn) { await cancel(); return {ok: false, why: 'sem_preco'}; }
   setV(priceIn, price);
   await sl(300);
-  const max = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Máx');
-  if (max) { max.click(); await sl(300); }
+  if (quantity) {
+    const qty = [...md.querySelectorAll('input.slInput')]
+      .filter((x) => vis(x) && !x.classList.contains('mkPrecoInput'))[0];
+    if (!qty) { await cancel(); return {ok: false, why: 'sem_quantidade'}; }
+    setV(qty, quantity);
+  } else {
+    const max = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Máx');
+    if (max) max.click();
+  }
+  await sl(300);
   const two = [...md.querySelectorAll('button')].find((x) => txt(x) === '2 DIAS');
   if (two) { two.click(); await sl(400); }
   const t = md.innerText;
   const i = t.indexOf('RESUMO');
-  const res = i < 0 ? '' : t.slice(i, i + 300).replace(/\\n/g, ' | ');
-  if (!res.includes(quote)) { await cancel(); return {ok: false, why: 'resumo', detail: [res]}; }
+  const res = i < 0 ? '' : t.slice(i, i + 420).replace(/\\n/g, ' | ');
+  const want = [quote];
+  if (quantity && quantity > 1) want.push('\\u00d7' + quantity);
+  if (receive !== null && receive !== undefined) want.push('Você receberá | ' + receive);
+  const on = coinOn();
+  if (!on || want.some((w) => !res.includes(w))) {
+    await cancel();
+    return {ok: false, why: 'resumo', detail: [on ? res : 'moeda ' + currency + ' desligada']};
+  }
   const go = [...md.querySelectorAll('button')].find((x) => txt(x) === 'CONFIRMAR ANÚNCIO');
   if (!go || go.disabled) { await cancel(); return {ok: false, why: 'sem_confirmar'}; }
   if (Date.now() > until) { await cancel(); return {ok: false, why: 'prazo'}; }
@@ -1181,9 +1207,17 @@ class MarketUI:
     async def my_orders(self) -> StepResult:
         return await self._run(MY_ORDERS_JS, {}, READ_BUDGET_S)
 
-    async def sell_item(self, name: str, unit: int) -> StepResult:
-        """Anuncia tudo o que há do item na mochila, por `unit` de ouro cada, por 2 dias."""
-        arg = {"name": name, "price": unit, "quote": br_number(unit)}
+    async def sell_item(
+        self, name: str, unit: int, currency: str = GOLD, quantity: int | None = None
+    ) -> StepResult:
+        """Anuncia o item da mochila por 2 dias: `quantity` (ou tudo, sem ela) a `unit` cada, na
+        moeda `currency`. Em 💎 confere no RESUMO o líquido depois da taxa arredondada."""
+        coin = "Diamante" if currency == DIAMOND else "Ouro"
+        receive = None
+        if currency == DIAMOND and quantity:
+            receive = br_number(diamond_net(unit * quantity))
+        arg = {"name": name, "price": unit, "quote": br_number(unit), "currency": coin,
+               "quantity": quantity, "receive": receive}  # fmt: skip
         return await self._run(SELL_ITEM_JS, arg, ACT_BUDGET_S)
 
     async def cancel_listing(self, name: str, unit: int) -> StepResult:

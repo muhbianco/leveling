@@ -821,3 +821,139 @@ def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> N
     arg = json.dumps({"name": "Cripta Sem Eco", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
     out = _hunts(tmp_path, "", f"({dungeon_ui.ENTER_JS})({arg})")
     assert out["log"] == ["aba:dungeons"] and out["r"] == {"ok": False, "why": "sem_no"}
+
+
+# Formulário "Anunciar no mercado" (04/12, lido no jogo com 7 Pedras na mochila): moeda em
+# `button.mkSegBt` (o clique redesenha os botões, e o botão clicado continua sem `on`), preço em
+# `input.mkPrecoInput`, quantidade no outro `input.slInput`, RESUMO com a taxa de 10% arredondada
+# para cima e, com quantidade acima da mochila, "Escolha uma quantidade entre 1 e N.".
+_SELL_DOM = """
+const log = [];
+const st = {coin: 'Ouro', price: '', qty: '1', max: 7, opened: false, closed: false};
+globalThis.setTimeout = (f) => setImmediate(f);
+globalThis.Event = class { constructor(t) { this.type = t; } };
+class HTMLInputElement {
+  constructor(cls, onset) {
+    this._v = '';
+    this.onset = onset || (() => {});
+    this.classList = {contains: (c) => cls.split(' ').includes(c)};
+  }
+  getBoundingClientRect() { return {width: 100}; }
+  dispatchEvent() { this.onset(this._v); }
+}
+Object.defineProperty(HTMLInputElement.prototype, 'value', {
+  get() { return this._v; }, set(v) { this._v = String(v); }, configurable: true,
+});
+globalThis.HTMLInputElement = HTMLInputElement;
+const btn = (text, cls, onclick) => ({
+  innerText: text, disabled: false, getBoundingClientRect: () => ({width: 50}),
+  classList: {contains: (c) => cls.split(' ').includes(c)},
+  click: onclick || (() => log.push('clique:' + text)),
+});
+let segs = [];
+const makeSegs = () => {
+  segs = [btn('Mochila', 'mkSegBt mkSegFonte on'), btn('Sombras', 'mkSegBt mkSegFonte'),
+    ...['Ouro', 'Diamante'].map((c) => btn(c, 'mkSegBt' + (st.coin === c ? ' on' : ''), () => {
+      log.push('moeda:' + c); st.coin = c; makeSegs();
+    }))];
+};
+makeSegs();
+const search = new HTMLInputElement('mkBuscaInput');
+const price = new HTMLInputElement('slInput mkPrecoInput', (v) => { st.price = v; });
+const qty = new HTMLInputElement('slInput', (v) => { st.qty = v; });
+const tile = btn('Pedra de Encantamento\\nComum\\n\\u00d77', 'mkTile', () => log.push('item'));
+const fixed = [
+  btn('M\\u00e1x', '', () => { log.push('max'); st.qty = String(st.max); }),
+  btn('2 DIAS', '', () => log.push('2dias')),
+  btn('Cancelar', '', () => { log.push('cancelar'); st.closed = true; }),
+  btn('CONFIRMAR AN\\u00daNCIO', '', () => { log.push('confirmar'); st.closed = true; }),
+];
+const br = (n) => String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.');
+const resumo = () => {
+  const q = Number(st.qty);
+  if (!(q >= 1 && q <= st.max)) {
+    return 'RESUMO\\n\\nEscolha uma quantidade entre 1 e ' + st.max + '.';
+  }
+  const unit = Number(st.price);
+  const total = q * unit;
+  const fee = Math.ceil(total * 0.1);
+  return 'RESUMO\\nVoc\\u00ea est\\u00e1 anunciando:\\nPedra de Encantamento\\n'
+    + (q > 1 ? '\\u00d7' + q + '\\nPre\\u00e7o unit\\u00e1rio\\n' + br(unit) + '\\n' : '')
+    + 'Total\\n' + br(total) + '\\nTaxa do mercado (10%)\\ni\\n\\u2212\\n' + br(fee)
+    + '\\nVoc\\u00ea receber\\u00e1\\n' + br(total - fee) + '\\nCancelar\\nCONFIRMAR AN\\u00daNCIO';
+};
+const md = {
+  get innerText() { return 'ANUNCIAR NO MERCADO\\n' + resumo(); },
+  getBoundingClientRect: () => ({width: st.closed ? 0 : 600}),
+  querySelector: (sel) => {
+    if (sel === 'input.mkBuscaInput') return search;
+    if (sel === 'input.mkPrecoInput') return price;
+    throw new Error('seletor inesperado no formulário: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'button') return [...segs.slice(0, 2), tile, ...segs.slice(2), ...fixed];
+    if (sel === '.mkTile, button') return [tile, ...segs, ...fixed];
+    if (sel === 'button.mkSegBt') return segs;
+    if (sel === 'input.slInput') return [price, qty];
+    if (sel === '.mkTile') return [tile];
+    throw new Error('seletor inesperado no formulário: ' + sel);
+  },
+};
+const win = {querySelector: (sel) => {
+  if (sel === 'button.mkCriarBt') return btn('ANUNCIAR', 'mkCriarBt', () => { st.opened = true; });
+  throw new Error('seletor inesperado na janela: ' + sel);
+}};
+globalThis.document = {
+  querySelector: (sel) => {
+    if (sel === '.slWin.slPanel-market') return win;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel === '.slModal.mkModalCard') return st.opened && !st.closed ? [md] : [];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _sell(tmp_path: Path, setup: str, arg: dict[str, Any]) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "sell.js"
+    arg = {**arg, "until": 9_999_999_999_999}
+    source.write_text(
+        _SELL_DOM + setup + f"\n({ui.SELL_ITEM_JS})({json.dumps(arg)})"
+        ".then((r) => console.log(JSON.stringify({r, log})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_stones_are_listed_at_one_diamond_in_lots_with_the_net_checked(tmp_path: Path) -> None:
+    stone = {"name": "Pedra de Encantamento", "price": 1, "quote": "1", "currency": "Diamante"}
+    out = _sell(tmp_path, "st.max = 25;", {**stone, "quantity": 10, "receive": "9"})
+    # A moeda liga mesmo com o botão redesenhado depois do clique (04/12: o primeiro rascunho lia
+    # o `on` no botão clicado e cancelava tudo).
+    assert out["log"] == ["item", "moeda:Diamante", "2dias", "confirmar"]
+    assert out["r"]["ok"] is True and "Você receberá | 9" in out["r"]["detail"][0]
+    # Mais do que há na mochila: o jogo pede outra quantidade, o RESUMO não bate e cancela.
+    out = _sell(tmp_path, "", {**stone, "quantity": 10, "receive": "9"})
+    assert out["log"][-1] == "cancelar" and "confirmar" not in out["log"]
+    assert out["r"]["why"] == "resumo"
+    # Líquido diferente do esperado (taxa mudou): não anuncia.
+    out = _sell(tmp_path, "st.max = 25;", {**stone, "quantity": 10, "receive": "10"})
+    assert out["r"]["why"] == "resumo" and "confirmar" not in out["log"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_items_in_gold_still_go_with_max(tmp_path: Path) -> None:
+    arg = {"name": "Pedra de Encantamento", "price": 258_496, "quote": "258.496",
+           "currency": "Ouro", "quantity": None, "receive": None}  # fmt: skip
+    out = _sell(tmp_path, "", arg)
+    assert out["log"] == ["item", "max", "2dias", "confirmar"]
+    assert out["r"]["ok"] is True

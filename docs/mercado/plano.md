@@ -1057,11 +1057,26 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
   cada 30 min, ou a cada 5 com pedra na bolsa.
 - **Leitura pelo protocolo:** a tela só dispara a busca; a vitrine vem em `MarketPage`, os pedidos
   de todo mundo em `MarketOrderPage` e os do robô em `MarketMyOrders`.
-- **Pedra:** tudo o que está na bolsa, por 2 dias, a 1 abaixo do menor anúncio em ouro de outro
-  jogador (piso 150k). Anúncio isolado mais de 10% abaixo da mediana dos 5 mais baratos não dá o
-  preço (30/11, revisão: um anúncio de 1 pedra puxaria a bolsa inteira). Anúncio do robô mais de 5%
-  acima disso por 6 h sai e volta mais barato. Cancelar pedido de chave com outro igual na tela
-  (mesmo nome e preço, pode ser do dono) recusa ("ambiguo"), como já fazia o anúncio.
+- **Pedra (até 03/12):** tudo o que está na bolsa, por 2 dias, a 1 abaixo do menor anúncio em ouro
+  de outro jogador (piso 150k). Anúncio isolado mais de 10% abaixo da mediana dos 5 mais baratos
+  não dá o preço (30/11, revisão: um anúncio de 1 pedra puxaria a bolsa inteira). Anúncio do robô
+  mais de 5% acima disso por 6 h saía e voltava mais barato. Cancelar pedido de chave com outro
+  igual na tela (mesmo nome e preço, pode ser do dono) recusa ("ambiguo"), como já fazia o anúncio.
+- **Pedra a 1💎 (04/12, dono: "acho que não vale mais a pena vender pedra de encantamento no ouro.
+  vamos sempre vender a 1 diamante cada").**
+  - Sempre 1💎 cada, por 2 dias, em lotes de 10. A taxa de 10% em 💎 arredonda para cima por
+    anúncio (`ceil(total × 0,10)`, lido no formulário e no bundle em 04/12): 1 pedra rende 0💎, 7
+    rendem 6💎, 10 rendem 9💎. O resto fica na bolsa até juntar 10. O anúncio prende 1💎 de
+    garantia, devolvida no fim.
+  - O RESUMO tem de mostrar ×quantidade, o preço e "Você receberá | <líquido>", com o botão da
+    moeda ligado (relido depois do clique: ele redesenha os botões).
+  - Anúncio de Pedra do robô em ouro sai da vitrine, um por olhada; o em 💎 fica (1💎 é o menor
+    preço, não há o que reprecificar). A venda em 💎 não depende da busca da vitrine.
+  - O 💎 das vendas chega pelo correio e fica na carteira, fora dos lotes do câmbio.
+  - O preço em ouro continua lido só para o teto da chave (0,818 × Pedra em ouro), o conservador.
+    Na leitura de 04/12 havia ~2.100 pedras a 1💎 na vitrine, e das 100 vendas mais recentes do
+    mercado (48 min) 5 foram de Pedra em ouro (88 pedras a 273k–275k) e nenhuma de Pedra em 💎.
+  - Trava: G4 Pedra só a 1💎 e em lote de 10, até o que há na bolsa.
 - **Chaves:** alvo de 200 somadas (bolsa + o que falta chegar dos pedidos do robô). Teto 0,818 ×
   Pedra; 1 acima do melhor pedido alheio; sem rival, 70% do teto. A falta se divide entre as
   chaves, da mais barata para a mais cara. Ouro: acima da base e fora das recompras que esperam.
@@ -1101,8 +1116,8 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
     - A falta vai primeiro para a chave que temos menos.
     - `pesca_fracao` do cérebro fica no esquema, sem efeito.
   - **Regra fixa sem referência.** Vitrine lida e sem anúncio de Pedra em ouro de outro jogador:
-    chave a 180.000 e Pedra à venda a 350.000. Volta a regra pela Pedra quando aparece anúncio.
-    Busca que não voltou não usa a regra fixa: nada de chave nem de Pedra.
+    chave a 180.000 (e, até 03/12, Pedra à venda a 350.000). Volta a regra pela Pedra quando
+    aparece anúncio. Busca que não voltou não usa a regra fixa: nada de chave.
   - **Log da vitrine.** Cada busca vai ao log com quantos anúncios em ouro vieram e o menor preço,
     ou com o motivo da falha. Motivo: em 01/12 o preço da Pedra sumiu por horas e não dava para
     saber se a vitrine estava vazia ou se a busca falhava.
