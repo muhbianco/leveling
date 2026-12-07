@@ -969,18 +969,31 @@ SELL_ITEM_JS = """async ({name, price, quote, currency, quantity, receive, depos
 }"""
 
 # Tirar um anúncio de item da vitrine (Minhas vendas): só com exatamente uma linha ativa com o
-# nome e o preço (o resto é do dono).
-CANCEL_LISTING_JS = """async ({name, quote, until}) => {
+# nome e o preço (o resto é do dono). Com `quantity` (anúncio de Pedra em 💎, 06/12: o preço é
+# "1", que aparece em quase toda linha) o preço e a quantidade valem como números inteiros, como no
+# RESUMO do anúncio, e até `maxRows` linhas iguais podem ser todas do robô (cancela a primeira).
+CANCEL_LISTING_JS = """async ({name, quote, quantity, maxRows, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const edge = (c) => !/[\\d.]/.test(c);
+  const has = (t, w) => {
+    for (let k = t.indexOf(w); k >= 0; k = t.indexOf(w, k + 1)) {
+      if (edge(t.charAt(k - 1)) && edge(t.charAt(k + w.length))) return true;
+    }
+    return false;
+  };
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
   const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Minhas vendas'));
   if (tab) { tab.click(); await sl(800); }
-  const rows = [...w.querySelectorAll('.mkLinha.st-ativo')]
-    .filter((r) => txt(r).startsWith(name) && txt(r).includes(quote));
-  if (!rows.length) return {ok: false, why: 'nao_achei'};
-  if (rows.length > 1) return {ok: false, why: 'ambigua'};
+  const named = [...w.querySelectorAll('.mkLinha.st-ativo')].filter((r) => txt(r).startsWith(name));
+  const rows = named.filter((r) => (quantity
+    ? has(txt(r), quote) && has(txt(r), String(quantity))
+    : txt(r).includes(quote)));
+  if (!rows.length) {
+    return {ok: false, why: 'nao_achei', detail: named.slice(0, 4).map((r) => txt(r).slice(0, 100))};
+  }
+  if (rows.length > Math.max(1, maxRows || 1)) return {ok: false, why: 'ambigua'};
   const btn = rows[0].querySelector('button.mkCancelar')
     || [...rows[0].querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
   if (!btn) return {ok: false, why: 'sem_cancelar'};
@@ -1233,9 +1246,13 @@ class MarketUI:
                "deposit": currency == DIAMOND}  # fmt: skip
         return await self._run(SELL_ITEM_JS, arg, ACT_BUDGET_S)
 
-    async def cancel_listing(self, name: str, unit: int) -> StepResult:
-        return await self._run(CANCEL_LISTING_JS, {"name": name, "quote": br_number(unit)},
-                               ACT_BUDGET_S)  # fmt: skip
+    async def cancel_listing(
+        self, name: str, unit: int, quantity: int | None = None, max_rows: int = 1
+    ) -> StepResult:
+        """Tira o anúncio da vitrine. Com `quantity`, preço e quantidade conferidos como números
+        inteiros na linha, e até `max_rows` linhas iguais (todas do robô)."""
+        arg = {"name": name, "quote": br_number(unit), "quantity": quantity, "maxRows": max_rows}
+        return await self._run(CANCEL_LISTING_JS, arg, ACT_BUDGET_S)
 
     async def new_request(self, name: str, unit: int, quantity: int) -> StepResult:
         arg = {"name": name, "price": unit, "quantity": quantity, "quote": br_number(unit)}

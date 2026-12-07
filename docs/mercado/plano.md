@@ -1104,6 +1104,29 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
       ouro gasto em chave fica parado em pedra; se vender, vira 💎 que o robô não gira.
     - **Um anúncio por lote.** Durante o auto-masmorra a bolsa enche aos poucos e cada 10 pedras
       viram um anúncio, cada um com 1💎 de garantia e uma vaga (a conta tem 50, o câmbio usa 12).
+- **Pedra de volta ao ouro (06/12, dono: "vamos reverter aquela decisão de vender pedra de
+  encantamento em cristal, não está vendendo. vamos voltar a seguir a regra antiga, olhar o valor e
+  anunciar. a compra de chaves segue igual").**
+  - O que a 1💎 deu: de 04/12 14:07 a 06/12 05:56 venderam 100 pedras em 5 anúncios (10, 10, 60,
+    10, 10), 90💎 líquidos; os de 10 saíram em 5 a 42 min (um em 20 h). Depois parou: em 06/12 à
+    noite havia 100 pedras a 1💎 na vitrine (30 há 27 h, 60 há 18 h, 10 há 2 h), com a bolsa
+    recebendo ~88 por dia contra ~47 vendidas. O dono tirou todas à mão em 06/12 à noite.
+  - Volta a regra de até 03/12: tudo o que está na bolsa, por 2 dias, a 1 abaixo do menor anúncio
+    em ouro de outro jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não
+    conta), piso 150k; sem nenhum, a regra fixa (Pedra a 350.000). Anúncio do robô em ouro mais
+    de 5% acima disso por 6 h sai e volta no preço do momento. A olhada de 5 min volta a vir com
+    qualquer pedra na bolsa (em ouro não há lote).
+  - Anúncio do robô em 💎 sai da vitrine (dono, 06/12, quando o robô ainda no código velho
+    anunciou de novo a 1💎 as pedras que ele tinha tirado: "vamos precisar cancelar mesmo"),
+    todos, do mais antigo para o mais novo, até o teto de 3 ações da olhada; as pedras voltam
+    pelo correio e vão em ouro. Na tela, o preço "1" aparece em quase toda linha ("1d"): em 💎 o
+    cancelamento confere preço e quantidade como números inteiros, e as linhas iguais (dois
+    anúncios de 10 a 1💎) só se aceitam se forem todas do robô (`maxRows`); qualquer uma delas que
+    o jogo cancelar conta. Sem a linha, o evento traz o que a tela mostrou.
+  - Fica do patch 15: o formulário com moeda e quantidade (o botão "Ouro" ligado é conferido, e o
+    jogo pode lembrar a última moeda), a rede de baixo (anúncio criado noutra moeda: tira, desliga
+    a chave Mercado e deixa um ALERTA) e o evento de venda em 💎 para o que ainda vender.
+  - Trava: G4 Pedra só em ouro, nunca abaixo de 150k nem além da bolsa. Chaves sem mudança.
 - **Chaves:** alvo de 200 somadas (bolsa + o que falta chegar dos pedidos do robô). Teto 0,818 ×
   Pedra; 1 acima do melhor pedido alheio; sem rival, 70% do teto. A falta se divide entre as
   chaves, da mais barata para a mais cara. Ouro: acima da base e fora das recompras que esperam.

@@ -14,24 +14,20 @@
   barato que o nosso pedido da mesma chave tira o pedido (a falta volta para a compra).
 - **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio sem ouro para as compras
   dele, o pedido de chave que mais segura ouro sai (um por olhada) e nada de chave é comprado.
-- **Pedras: sempre a 1💎 cada** (dono, 04/12: "não vale mais a pena vender pedra de encantamento
-  no ouro. vamos sempre vender a 1 diamante cada"). A bolsa vai à vitrine por 2 dias, em 💎, em
-  múltiplos de 10: a taxa de 10% em 💎 arredonda para cima por anúncio (lido no formulário em
-  04/12: 1 pedra rende 0💎, 7 rendem 6💎, 10 rendem 9💎). O resto fica na bolsa até juntar 10.
-  Não há o que reprecificar (1💎 é o menor preço). Anúncio de Pedra do robô em ouro sai da vitrine
-  (um por olhada); as pedras voltam pelo correio e vão a 1💎. O anúncio em 💎 prende 1💎 de
-  garantia, devolvida no fim: sem 1💎 livre na carteira a Pedra espera (o jogo recusaria, e uma
-  janela de erro pararia o mercado).
-- **Preço da Pedra em ouro:** continua lido, só para o teto da chave: 1 abaixo do menor anúncio em
-  ouro de outro jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta),
-  com piso de 150k. A chave segue pelo valor em ouro da Pedra, o conservador: em 04/12 havia
-  ~2.100 pedras a 1💎 na vitrine e nenhuma das 100 vendas mais recentes do mercado foi de Pedra em
-  💎 (5 de Pedra em ouro, 88 pedras, em 48 min).
+- **Pedras em ouro, pelo preço da vitrine** (dono, 06/12: "vamos reverter aquela decisão de vender
+  pedra de encantamento em cristal, não está vendendo. vamos voltar a seguir a regra antiga, olhar
+  o valor e anunciar"; a 1💎 cada, de 04 a 06/12, vendeu 100 pedras em ~2 dias e o resto parou).
+  Tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em ouro de outro
+  jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta), com piso de
+  150k. Anúncio do robô em ouro parado mais de 5% acima disso por 6 h sai da vitrine (as pedras
+  voltam pelo correio e são anunciadas de novo no preço do momento). Anúncio do robô em 💎 sai da
+  vitrine, todos, até o teto de ações da olhada (dono, 06/12: "vamos precisar cancelar mesmo"); as
+  pedras voltam e vão em ouro.
 - **Regra fixa (dono, 01/12):** vitrine lida nesta olhada e sem anúncio de Pedra em ouro de outro
   jogador para dar o preço: chave a 180.000 (no lugar de 0,818 x Pedra; o resto igual: pedido no
-  teto, anúncio até o teto). Vale só sem preço de referência: o anúncio de outro jogador voltando,
-  volta a regra pela Pedra. Busca que não voltou (não se sabe se há referência) não usa a regra
-  fixa: nada de chave.
+  teto, anúncio até o teto) e Pedra à venda a 350.000. Vale só sem preço de referência: o anúncio
+  de outro jogador voltando, volta a regra pela Pedra. Busca que não voltou (não se sabe se há
+  referência) não usa a regra fixa: nada de chave nem de Pedra.
 - Chave cujo id na bolsa ainda não foi confirmado pelo protocolo (nome e id juntos num pedido ou
   anúncio) não é comprada: com o id errado a bolsa leria 0 e o robô compraria sem parar.
 - **As 200 são teto de verdade** (dono, 03/12, ao tirar a base: "pedidos de chaves de no máximo
@@ -55,7 +51,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.market.model import DIAMOND, GOLD, STONE, STONE_NAME
+from app.market.model import GOLD, STONE, STONE_NAME
 
 KEY_TARGET = 200
 KEY_CEILING_SHARE = 0.818
@@ -67,12 +63,9 @@ STONE_FLOOR = 150_000
 REQUEST_GAP_SHARE = 0.02
 # Regra fixa do dono (01/12), só sem anúncio de Pedra em ouro de outro jogador na vitrine lida.
 FIXED_KEY_CEILING = 180_000
-# Só a cotação de referência da regra fixa (painel e cérebro): a Pedra não é mais vendida em ouro.
 FIXED_STONE_PRICE = 350_000
-# Pedra à venda em 💎 (dono, 04/12): 1💎 cada, em lotes de 10 (a taxa de 10% arredonda para cima
-# por anúncio, `ceil(total * 0,10)`; com 10, 20, 30... ela é exatamente 10%).
-STONE_DIAMOND_PRICE = 1
-STONE_DIAMOND_LOT = 10
+# Taxa da vitrine (10%, arredondada para cima por anúncio, `ceil(total * 0,10)`: lido no formulário
+# em 04/12). Só o anúncio em 💎 confere o líquido no formulário (`ui.sell_item`).
 MARKET_FEE_PERCENT = 10
 # Anúncio de Pedra mais de 10% abaixo da mediana dos 5 mais baratos não dá o preço (30/11): um
 # anúncio isolado barato (despejo ou isca, mesmo de 1 pedra) puxaria a bolsa inteira para baixo, e
@@ -81,6 +74,9 @@ STONE_REFERENCE_ROWS = 5
 STONE_OUTLIER_SHARE = 0.10
 # Pedido de chave fora do topo sobe para 1 acima do rival, no máximo 1 vez por hora por pedido.
 REQUEST_MIN_AGE_S = 60 * 60.0
+# Anúncio de Pedra do robô mais de 5% acima do preço do momento por 6 h sai da vitrine.
+LISTING_REPRICE_SHARE = 0.05
+LISTING_MIN_AGE_S = 6 * 60 * 60.0
 # Por olhada de materiais (um par cancelar + postar conta 2).
 MAX_ACTIONS = 3
 # Pedido menor que isso não vale o clique.
@@ -147,10 +143,6 @@ class Snapshot:
     requests: tuple[Mine, ...] = ()
     listing_headroom: int = 0
     order_headroom: int = 0
-    # 💎 livre na carteira e a garantia que o anúncio em 💎 prende (devolvida no fim). O padrão é
-    # não ter: sem saber da carteira, a Pedra não vai.
-    free_diamonds: int = 0
-    deposit: int = 1
     # def_id -> anúncios de outros jogadores na vitrine (lidos com a busca em "Menor preço").
     key_offers: Mapping[str, tuple[KeyOffer, ...]] = field(default_factory=dict)
     # O câmbio vem primeiro: ouro que as recompras esperando ainda não têm, e se o câmbio tem vaga
@@ -198,7 +190,7 @@ class Action:
     # Postagem que só vale se o cancelamento deste `ref` acontecer.
     after: int | None = None
     seller: str = ""
-    # Moeda do anúncio de Pedra (04/12: sempre 💎); o resto é em ouro.
+    # Moeda do anúncio de Pedra (ouro; em 💎 só de 04 a 06/12); o resto é em ouro.
     currency: str = GOLD
 
     @property
@@ -257,35 +249,35 @@ def plan(s: Snapshot) -> Plan:
     price, ceiling, fixed = reference(s)
     if fixed:
         notes.append(f"sem Pedra em ouro na vitrine: regra fixa (chave até "
-                     f"{_br(FIXED_KEY_CEILING)})")  # fmt: skip
+                     f"{_br(FIXED_KEY_CEILING)}, Pedra a {_br(FIXED_STONE_PRICE)})")  # fmt: skip
 
-    # 1. Pedras da bolsa: a 1💎 cada, em lotes de 10 (dono, 04/12).
+    # 1. Pedras da bolsa: todas à venda em ouro, no preço do momento (dono, 06/12: de volta ao
+    # ouro).
     if s.stones:
-        lot = s.stones - s.stones % STONE_DIAMOND_LOT
-        rest = s.stones - lot
-        if lot and s.listing_headroom < 1:
+        if price is None:
+            notes.append(f"{s.stones} pedras na bolsa esperam a cotação da vitrine")
+        elif s.listing_headroom < 1:
             notes.append(f"{s.stones} pedras na bolsa e nenhuma vaga de anúncio")
-        elif lot and s.free_diamonds < s.deposit:
-            notes.append(f"{lot} pedras esperam {s.deposit}💎 livre na carteira (garantia do "
-                         "anúncio)")  # fmt: skip
-        elif lot:
-            net = diamond_net(lot * STONE_DIAMOND_PRICE)
-            actions.append(Action(Kind.SELL, STONE, STONE_NAME, lot, STONE_DIAMOND_PRICE,
-                                  f"vender {lot} pedras a {STONE_DIAMOND_PRICE}💎 (rende {net}💎)",
-                                  currency=DIAMOND))  # fmt: skip
-        if rest:
-            notes.append(f"{rest} pedras ficam na bolsa até juntar {STONE_DIAMOND_LOT} (a taxa "
-                         f"em 💎 arredonda para cima: {rest} renderiam "
-                         f"{diamond_net(rest * STONE_DIAMOND_PRICE)}💎)")  # fmt: skip
+        else:
+            actions.append(Action(Kind.SELL, STONE, STONE_NAME, s.stones, price,
+                                  f"vender {s.stones} pedras a {_br(price)}"))  # fmt: skip
 
-    # 2. Anúncio de Pedra do robô em ouro sai da vitrine (um por olhada): as pedras voltam pelo
-    # correio e vão a 1💎. O em 💎 fica (1💎 é o menor preço, não há o que reprecificar).
-    for mine in sorted(s.listings, key=lambda m: m.created_ms):
-        if mine.currency == GOLD:
-            actions.append(Action(Kind.DELIST, mine.def_id, mine.name, mine.quantity, mine.unit,
-                                  f"a {_br(mine.unit)} em ouro; Pedra agora só a 1💎",
-                                  ref=mine.ref))  # fmt: skip
-            break
+    # 2. Anúncio do robô em 💎 (04 a 06/12) sai da vitrine, todos, até o teto de ações da olhada
+    # (dono, 06/12: "vamos precisar cancelar mesmo"): as pedras voltam pelo correio e vão em ouro.
+    # Sem nenhum, o em ouro parado acima do mercado sai (um por olhada).
+    diamonds = sorted((m for m in s.listings if m.currency != GOLD), key=lambda m: m.created_ms)
+    for mine in diamonds:
+        actions.append(Action(Kind.DELIST, mine.def_id, mine.name, mine.quantity, mine.unit,
+                              f"a {mine.unit}💎; Pedra de volta ao ouro (dono, 06/12)",
+                              ref=mine.ref, currency=mine.currency))  # fmt: skip
+    if price is not None and not diamonds:
+        for mine in sorted(s.listings, key=lambda m: m.created_ms):
+            age = s.now - mine.created_ms / 1000
+            if mine.unit > price * (1 + LISTING_REPRICE_SHARE) and age >= LISTING_MIN_AGE_S:
+                actions.append(Action(Kind.DELIST, mine.def_id, mine.name, mine.quantity,
+                                      mine.unit, f"a {_br(mine.unit)}, acima do mercado "
+                                      f"({_br(price)})", ref=mine.ref))  # fmt: skip
+                break
 
     # 3. Chaves.
     if ceiling is None:
@@ -444,9 +436,9 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     """Trava dos materiais, de novo e por conta própria (o plano pode vir de outro lugar):
     G4 chave só até o teto, total até 200 e dentro do ouro que sobra; G3 nada de chave com o câmbio
     precisando de ouro; G6 compra só anúncio de chave de Pedra que está na vitrine com esse preço e
-    quantidade; Pedra só a 1💎, em lote de 10, até o que há na bolsa e com 1💎 livre para a
-    garantia; G5 cancela só o que o robô criou; até 3 ações por olhada. O teto vem da mesma
-    `reference` do plano (com a regra fixa)."""
+    quantidade; Pedra só em ouro, nunca abaixo de 150k nem além do que há na bolsa; G5 cancela só
+    o que o robô criou; até 3 ações por olhada. O teto vem da mesma `reference` do plano (com a
+    regra fixa)."""
     allowed: list[Action] = []
     refused: list[Refusal] = []
     _, ceiling, _ = reference(s)
@@ -497,14 +489,12 @@ def _problem(
     if action.kind is Kind.SELL:
         if action.def_id != STONE:
             return "G6", "o robô só anuncia Pedra de Encantamento"
-        if action.currency != DIAMOND or action.unit != STONE_DIAMOND_PRICE:
-            return "G4", f"Pedra só a {STONE_DIAMOND_PRICE}💎 (dono, 04/12)"
-        if action.quantity % STONE_DIAMOND_LOT:
-            return "G4", f"Pedra em 💎 só em lotes de {STONE_DIAMOND_LOT} (taxa arredondada)"
+        if action.currency != GOLD:
+            return "G4", "Pedra só em ouro (dono, 06/12)"
+        if action.unit < STONE_FLOOR:
+            return "G4", f"Pedra abaixo do piso ({_br(STONE_FLOOR)})"
         if s.stones is None or action.quantity > s.stones:
             return "G4", "mais pedras do que há na bolsa"
-        if s.free_diamonds < s.deposit:
-            return "G3", "sem cristal livre para a garantia do anúncio"
         if listings < 1:
             return "G8", "sem vaga de anúncio"
         return None

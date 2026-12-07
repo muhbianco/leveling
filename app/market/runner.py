@@ -950,11 +950,9 @@ class MarketRunner:
         wallet = view.wallet
         stones = view.materials.get(model.STONE, 0) if view.materials_at else None
         since = now - self._materials_at
-        # A olhada de 5 min é para anunciar: só com um lote de 10 na bolsa. O resto que espera
-        # juntar 10 não pede a volta inteira pelas buscas a cada 5 min (revisão de 04/12).
-        lot = stones is not None and stones >= materials.STONE_DIAMOND_LOT
+        # A olhada de 5 min é para anunciar: com qualquer pedra na bolsa (em ouro não há lote).
         if wallet is None or not (
-            since >= MATERIALS_EVERY_S or (lot and since >= MATERIALS_STONES_EVERY_S)
+            since >= MATERIALS_EVERY_S or (stones and since >= MATERIALS_STONES_EVERY_S)
         ):
             return
         self._materials_at = now
@@ -972,8 +970,8 @@ class MarketRunner:
                 logger.info("materials refused %s: %s", refusal.code, refusal.detail)
             notes = list(proposed.notes)
             if proposed.stone_price is not None and not proposed.fixed:  # a regra fixa já tem nota
-                notes.append(f"Pedra a {_br(proposed.stone_price)} em ouro (referência da chave); "
-                             f"teto da chave {_br(proposed.key_ceiling or 0)}")  # fmt: skip
+                notes.append(f"Pedra a {_br(proposed.stone_price)}; teto da chave "
+                             f"{_br(proposed.key_ceiling or 0)}")  # fmt: skip
             self.state.materials_notes = notes
             self.state.materials_read_at = now
             done = await self._materials_execute(allowed, snap) if allowed else []
@@ -1058,9 +1056,6 @@ class MarketRunner:
         limit = (view.config.order_limit if view.config and view.config.order_limit
                  else ORDER_LIMIT)  # fmt: skip
         open_orders = sum(1 for o in view.my_orders if o.open)
-        # O anúncio de Pedra em 💎 prende a garantia (1💎, a mesma do câmbio) do cristal livre.
-        deposit = view.config.diamond_deposit if view.config and view.config.diamond_deposit else 1
-        free_diamonds = view.wallet.diamonds - self._settings.market_base_diamonds
         return materials.Snapshot(
             now=now,
             gold_budget=max(0, budget),
@@ -1073,8 +1068,6 @@ class MarketRunner:
             requests=requests,
             listing_headroom=max(0, view.listing_limit - view.listing_active),
             order_headroom=max(0, limit - open_orders) if mine_ok else 0,
-            free_diamonds=max(0, free_diamonds),
-            deposit=deposit,
             key_offers=key_offers,
             rebuy_shortfall=max(0, reserved - max(0, working)),
             exchange_short=exchange_short,
@@ -1230,10 +1223,11 @@ class MarketRunner:
         return True
 
     async def _wrong_currency(self, wrong: model.Listing, label: str) -> None:
-        """O jogo criou o anúncio de Pedra noutra moeda: a 1 de ouro, no lugar de 1💎, a Pedra sai
-        quase de graça. O formulário já confere a moeda duas vezes antes do clique; se mesmo assim
-        acontecer, tira o anúncio da vitrine na hora (o que der: com outro anúncio igual na tela a
-        tela recusa), desliga a chave Mercado e avisa. Não entra no livro nem tenta de novo."""
+        """O jogo criou o anúncio de Pedra noutra moeda (em 💎 no lugar de ouro, ou o contrário): o
+        preço não vale nada na outra moeda. O formulário já confere a moeda antes do clique; se
+        mesmo assim acontecer, tira o anúncio da vitrine na hora (o que der: com outro anúncio
+        igual na tela a tela recusa), desliga a chave Mercado e avisa. Não entra no livro nem
+        tenta de novo."""
         self._canceled.discard(wrong.id)
         step = await self._do("tirar o anúncio na moeda errada", lambda: self._ui.cancel_listing(
             wrong.name or model.STONE_NAME, wrong.unit_price))  # fmt: skip
@@ -1303,23 +1297,36 @@ class MarketRunner:
         if ref is None:
             return False
         listing = action.kind is materials.Kind.DELIST
+        diamond = listing and action.currency != model.GOLD
+        # Pedra em 💎 (06/12): os anúncios do robô a 1💎 com a mesma quantidade são linhas iguais
+        # na tela; o jogo cancela a primeira, e qualquer uma delas que cancelar é do robô.
+        twins = [ref]
+        if diamond:
+            same = [m.ref for m in await self._robot_listings()
+                    if m.currency == action.currency and m.unit == action.unit
+                    and m.quantity == action.quantity]  # fmt: skip
+            twins = same if ref in same else [ref, *same]
         if listing:
-            self._canceled.discard(ref)
-            step = await self._do(label, lambda: self._ui.cancel_listing(action.name, action.unit))
+            self._canceled.difference_update(twins)
+            step = await self._do(label, lambda: self._ui.cancel_listing(
+                action.name, action.unit, action.quantity if diamond else None,
+                len(twins)))  # fmt: skip
         else:
             self._orders_canceled.discard(ref)
             step = await self._do(label, lambda: self._ui.cancel_request(action.name, action.unit))
         if not step.ok:
-            await self._event(f"Mercado: não cancelei ({step.why}): {label}")
+            seen = f" {step.detail}" if step.detail else ""
+            await self._event(f"Mercado: não cancelei ({step.why}{seen}): {label}")
             return None if step.why == "sem_confirmacao" else False
         confirmed = self._canceled if listing else self._orders_canceled
-        if not await self._wait(lambda: ref in confirmed, self.confirm_wait_s):
+        if not await self._wait(lambda: any(i in confirmed for i in twins), self.confirm_wait_s):
             await self._event(f"Mercado: cancelei e o jogo não confirmou: {label}")
             return None
-        await asyncio.to_thread(
-            self.ledger.close_good, GOOD_LISTING if listing else GOOD_REQUEST, ref,
-            OrderStatus.CLOSED, self._clock(),
-        )  # fmt: skip
+        for done in [i for i in twins if i in confirmed]:
+            await asyncio.to_thread(
+                self.ledger.close_good, GOOD_LISTING if listing else GOOD_REQUEST, done,
+                OrderStatus.CLOSED, self._clock(),
+            )  # fmt: skip
         return True
 
     # --- estado ----------------------------------------------------------------------------------
@@ -1535,7 +1542,8 @@ def _describe_material(a: materials.Action) -> str:
         price = f"{a.unit}💎" if a.currency == model.DIAMOND else _br(a.unit)
         return f"anunciar {a.quantity} pedras a {price}"
     if a.kind is materials.Kind.DELIST:
-        return f"tirar da vitrine {a.quantity} pedras a {_br(a.unit)} ({a.reason})"
+        price = f"{a.unit}💎" if a.currency == model.DIAMOND else _br(a.unit)
+        return f"tirar da vitrine {a.quantity} pedras a {price} ({a.reason})"
     if a.kind is materials.Kind.REQUEST:
         return f"pedir {a.quantity} {a.name} a {_br(a.unit)}"
     if a.kind is materials.Kind.BUY:

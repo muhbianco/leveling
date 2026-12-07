@@ -995,3 +995,79 @@ def test_items_in_gold_still_go_with_max(tmp_path: Path) -> None:
     out = _sell(tmp_path, "", arg)
     assert out["log"] == ["item", "max", "2dias", "confirmar"]
     assert out["r"]["ok"] is True
+
+
+# "Minhas vendas" com anúncios de Pedra do robô a 1💎 (06/12) e um em ouro: o preço "1" aparece em
+# quase toda linha ("1d"), então em 💎 preço e quantidade valem como números inteiros.
+_MY_SALES_DOM = """
+const log = [];
+const modals = [];
+function row(i, text) {
+  const btn = {innerText: 'Cancelar', click: () => {
+    log.push('linha:' + i);
+    const confirm = {innerText: 'Cancelar anúncio', click: () => { log.push('confirmou'); }};
+    modals.push({innerText: 'CANCELAR ANÚNCIO?', querySelectorAll: () => [confirm]});
+  }};
+  return {innerText: text, querySelector: (sel) => (sel === 'button.mkCancelar' ? btn : null),
+          querySelectorAll: () => [btn]};
+}
+const rows = [];
+const tab = {innerText: 'Minhas vendas', click: () => { log.push('aba'); }};
+const win = {querySelectorAll: (sel) => {
+  if (sel === '.slTab') return [tab];
+  if (sel === '.mkLinha.st-ativo') return rows;
+  throw new Error('seletor inesperado na janela: ' + sel);
+}};
+globalThis.document = {
+  querySelector: (sel) => (sel === '.slWin.slPanel-market' ? win : null),
+  querySelectorAll: (sel) => {
+    if (sel === '.slModal') return modals;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _cancel_listing(tmp_path: Path, rows: list[str], arg: dict[str, Any]) -> dict[str, Any]:
+    assert NODE is not None
+    setup = "".join(f"rows.push(row({i}, {json.dumps(t)}));\n" for i, t in enumerate(rows))
+    full = {"name": "Pedra de Encantamento", "until": 4102444800000, **arg}
+    source = tmp_path / "cancel.js"
+    source.write_text(
+        _MY_SALES_DOM + setup + f"\n({ui.CANCEL_LISTING_JS})({json.dumps(full)})"
+        ".then((r) => console.log(JSON.stringify({r, log})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_cancel_listing_in_diamonds_matches_price_and_quantity_as_whole_numbers(
+    tmp_path: Path,
+) -> None:
+    rows = ["Pedra de Encantamento \u00d710 1 cada 1d 23h Cancelar",
+            "Pedra de Encantamento \u00d760 1 cada 1d 20h Cancelar",
+            "Pedra de Encantamento \u00d725 194.998 cada 1d 23h Cancelar",
+            "Cinto de Mago \u00d71 1 cada 1d 2h Cancelar"]  # fmt: skip
+    out = _cancel_listing(tmp_path, rows, {"quote": "1", "quantity": 60, "maxRows": 1})
+    assert out["r"] == {"ok": True} and out["log"] == ["aba", "linha:1", "confirmou"]
+    out = _cancel_listing(tmp_path, rows, {"quote": "1", "quantity": 10, "maxRows": 1})
+    assert out["log"] == ["aba", "linha:0", "confirmou"]  # o 10 não é o começo do 100
+    # Sem a linha: não cancela nada e conta o que viu, para achar a diferença.
+    out = _cancel_listing(tmp_path, rows, {"quote": "1", "quantity": 30, "maxRows": 1})
+    assert out["r"]["why"] == "nao_achei" and out["log"] == ["aba"]
+    assert out["r"]["detail"][0].startswith("Pedra de Encantamento \u00d710")
+    # Duas linhas iguais: só cancela se as duas forem do robô (maxRows).
+    twins = [rows[0], rows[0].replace("23h", "22h"), rows[2]]
+    out = _cancel_listing(tmp_path, twins, {"quote": "1", "quantity": 10, "maxRows": 1})
+    assert out["r"] == {"ok": False, "why": "ambigua"} and out["log"] == ["aba"]
+    out = _cancel_listing(tmp_path, twins, {"quote": "1", "quantity": 10, "maxRows": 2})
+    assert out["log"] == ["aba", "linha:0", "confirmou"]
+    # Em ouro, como sempre: nome e preço.
+    out = _cancel_listing(tmp_path, rows, {"quote": "194.998", "quantity": None, "maxRows": 1})
+    assert out["log"] == ["aba", "linha:2", "confirmou"]
