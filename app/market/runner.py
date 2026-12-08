@@ -25,6 +25,7 @@ import contextlib
 import enum
 import functools
 import logging
+import sqlite3
 import statistics
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -61,7 +62,8 @@ from app.market.model import (
     Side,
     Sold,
 )
-from app.market.ui import TAB_EXCHANGE, TAB_MINE, MarketUI, Page, StepResult
+from app.market.study import MarketStudy
+from app.market.ui import TAB_EXCHANGE, TAB_HISTORY, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
 from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso, write_json_atomic
@@ -81,6 +83,10 @@ HOUR_S = 3_600.0
 MATERIALS_EVERY_S = 30 * 60.0
 MATERIALS_STONES_EVERY_S = 5 * 60.0
 ORDER_LIMIT = 20  # pedidos de compra abertos por conta (MarketConfig.order_limit, laboratório)
+# Estudo do mercado (08/12): a aba Histórico (últimas 100 vendas do mercado inteiro, ~3 s) entra na
+# olhada a cada 10 min. `tape_reads.gap` diz se 100 vendas não bastaram entre duas leituras.
+HISTORY_EVERY_S = 10 * 60.0
+HISTORY_WAIT_S = 8.0
 GROWTH = 2.0
 # Post sem confirmação (estouro de tempo ou o jogo calado): o próximo ciclo procura a ordem em
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
@@ -160,8 +166,16 @@ class MarketRunner:
         probe_path: Path | None = None,
         rules: ModalRules | None = None,
         knobs: Callable[[float], BrainKnobs] | None = None,
+        study: MarketStudy | None = None,
     ) -> None:
         self._settings = settings
+        # Estudo do mercado (08/12): só grava o que a olhada já leu, mais a aba Histórico a cada
+        # 10 min. Falha dele nunca para o trading: avisa uma vez e segue.
+        self._study = study
+        self._history_tried_at = 0.0
+        self._history_off = False
+        self._tape_at = 0.0
+        self._study_warned = False
         # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
         # aqui. O arquivo existindo, não roda de novo.
         self._probe_path = probe_path
@@ -298,6 +312,7 @@ class MarketRunner:
         if not await self._read():
             s.next_read_at = now + GATE_CHECK_S * 2
             return
+        await self._record_study()
         await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
@@ -456,6 +471,8 @@ class MarketRunner:
             book_ok = await self._wait(lambda: self.feed.view.book_at >= started)
             mine_step = await self._do("aba Minhas vendas", lambda: self._ui.show_tab(TAB_MINE))
             mine_ok = mine_step.ok and await self._wait(lambda: self.feed.view.mine_at >= started)
+            if book_ok and mine_ok and self._history_due():
+                await self._read_history(started)
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
                 await self._ui.close_market()  # sem trocar o passo: o erro aponta o que falhou
@@ -464,6 +481,47 @@ class MarketRunner:
             return False
         self.state.last_read_at = utcnow_iso()
         return True
+
+    def _history_due(self) -> bool:
+        return (
+            self._study is not None
+            and not self._history_off
+            and self._clock() - self._history_tried_at >= HISTORY_EVERY_S
+        )
+
+    async def _read_history(self, started: float) -> None:
+        """A aba Histórico, só para o estudo: falhar aqui não estraga a olhada. Sem a aba no
+        jogo, desliga até o keeper reiniciar."""
+        self._history_tried_at = self._clock()
+        step = await self._do("aba Histórico", lambda: self._ui.show_tab(TAB_HISTORY))
+        if step.why == "sem_aba":
+            self._history_off = True
+            await self._event("Estudo do mercado: o jogo não mostrou a aba Histórico; a coleta "
+                              "segue só com o book")  # fmt: skip
+            return
+        if step.ok and not await self._wait(
+            lambda: self.feed.view.history_at >= started, HISTORY_WAIT_S
+        ):
+            logger.info("market history did not arrive in %.0f s", HISTORY_WAIT_S)
+
+    async def _record_study(self) -> None:
+        """Grava no estudo o book que a olhada leu e o histórico, se chegou um novo."""
+        if self._study is None:
+            return
+        study, view = self._study, self.feed.view
+        try:
+            await asyncio.to_thread(study.record_book, view.book_at, view.book,
+                                    view.book_truncated, view.hunter)  # fmt: skip
+            if view.history_at > self._tape_at:
+                self._tape_at = view.history_at
+                sales = [model.sale(x) for x in view.history]
+                await asyncio.to_thread(study.record_tape, view.history_at, sales)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.warning("market study write failed: %s", type(exc).__name__)
+            if not self._study_warned:
+                self._study_warned = True
+                await self._event(f"Estudo do mercado: não gravei ({type(exc).__name__}); o "
+                                  "trading segue igual")  # fmt: skip
 
     async def _wait(self, ready: Callable[[], bool], seconds: float | None = None) -> bool:
         # Prazo no relógio monotônico do laço: o relógio de parede (injetável) mede o mercado,

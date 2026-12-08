@@ -243,6 +243,13 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     não define o preço da compra nem o meio do book. Um lance solto de 10💎 a 800.000, com o resto
     a 710.201, levou a recompra a 800.001, e venderam 11💎 nela depois que ele baixou
     (`docs/mercado/plano.md`, seção 4b).
+  - **Estudo do mercado (08/12, `study.py`, `study_report.py`):** só coleta, nada age no jogo.
+    A cada olhada grava o book em `slots/<n>/study.db`, um arquivo à parte do `market.db`: cada
+    ordem da 1ª à última vez vista, o nível de verdade de cada lado e quando sumiu. A cada 10 min
+    a olhada abre também a aba Histórico (~3 s), que traz as últimas 100 vendas do mercado
+    inteiro, com vendedor e comprador. Retenção de 60 dias. Se a gravação falhar, avisa uma vez
+    e o trading segue. Relatório (só leitura, com o keeper no ar):
+    `docker exec <container> python -m app.market.study_report --db /data/slots/1/study.db --days 7`.
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.

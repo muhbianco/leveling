@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,6 +30,7 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.market.modals import ModalRules
 from app.market.runner import MarketRunner
+from app.market.study import MarketStudy
 from app.oidc import OidcClient
 from app.routines.dungeons import DungeonRunner
 from app.routines.flags import FlagStore
@@ -49,6 +51,15 @@ from app.takeover import TakeoverRelay, TakeoverService
 from app.whatsapp import WuzapiMessenger
 
 logger = logging.getLogger("app")
+
+
+def _open_study(path: Path) -> MarketStudy | None:
+    """Estudo do mercado (08/12): arquivo à parte; sem ele o trading segue igual."""
+    try:
+        return MarketStudy.open(path)
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("market study disabled (%s): %s", path.name, type(exc).__name__)
+        return None
 
 
 def _log_supervisor_end(task: asyncio.Task[None]) -> None:
@@ -135,10 +146,11 @@ def runtime_factory(
             brain: BrainRunner | None = None
             if has_market:
                 board = KnobBoard()
+                study = await asyncio.to_thread(_open_study, slot_dir / "study.db")
                 market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger,
                                       flags, ui_lock, paused_by=dungeons.pause_reason,
                                       probe_path=slot_dir / "probe-forms-2.json", rules=rules,
-                                      knobs=board.knobs)  # fmt: skip
+                                      knobs=board.knobs, study=study)  # fmt: skip
                 # A chave vem do arquivo de segredos, relida a cada uso (nunca do Env da stack).
                 secrets_file = cfg.secrets_file
                 advisor = ClaudeAdvisor(lambda: read_secrets(secrets_file).anthropic_api_key,

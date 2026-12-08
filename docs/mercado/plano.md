@@ -654,6 +654,46 @@ pivô dentro desses tetos, nunca além.
     preço da compra; conta a partir de Y".
   - Custo aceito: quando um comprador sozinho sobe o mercado de verdade, o robô fica em segundo
     até outros lances chegarem perto dele.
+- **Estudo do mercado (08/12, dono: "cria uma estrutura pra gente conseguir estudar o mercado ...
+  começar a encher ordem de player sempre que valer a pena, ao invés de só criar ordem ...
+  'Dominância de mercado'").** Uma semana só de coleta; a decisão vem depois, com os números.
+  - **Hipótese:** ordem solta é oportunidade, não só risco. Quando alguém põe um lance bem acima do
+    resto, em vez de cobrir a gente vende nele (enche a ordem pelo "Trocar"). Em 08/12 seriam
+    10💎 a 800.000 com a recompra a ~710k: ~0,9M na hora. Quando alguém põe uma venda bem abaixo,
+    a gente compra nela e revende no nível. No câmbio não há taxa, e quem toma leva a ordem
+    inteira.
+  - **O que é coletado** (`app/market/study.py`, arquivo `slots/<n>/study.db`, fora do
+    `market.db`, retenção de 60 dias). Nada disso clica além da aba Histórico.
+    - `book_reads`: cada olhada (2 a 15 min com o mercado ligado). Guarda os topos e o nível de
+      verdade dos dois lados (a regra do salto, espelhada na venda), os 💎 em cada lado e as
+      ordens novas e sumidas.
+    - `book_orders`: cada ordem vista, com jogador, tamanho, preço, 1ª e última vez vista, o nível
+      do lado dela e o topo do outro lado quando apareceu, e quando sumiu antes de vencer.
+    - `tape`: a aba Histórico (últimas 100 vendas do mercado inteiro, com vendedor e comprador),
+      lida a cada 10 min (~3 s a mais na olhada). Ordem sumida com venda aqui foi enchida, e o
+      histórico diz por quem. Sem venda, foi cancelada ou trocada.
+    - `tape_reads`: cada leitura do histórico, com `gap` quando 100 vendas não cobriram o
+      intervalo (aí a leitura fica mais frequente).
+  - **Relatório** (`python -m app.market.study_report --db /data/slots/1/study.db --days 7`, só
+    leitura):
+    - cobertura por hora;
+    - perfil por hora do dia (níveis, spread, profundidade, negócios por dia);
+    - ordens soltas (mais de 2,5% fora do nível do lado delas): duração, fim (enchida por quem,
+      trocada por outra do mesmo jogador, cancelada, vencida) e quanto daria tomar cada uma
+      contra o nível;
+    - quem solta ordens assim;
+    - quem enche as nossas, com "isca provável" quando quem encheu tinha uma ordem solta do mesmo
+      lado na hora anterior.
+  - **Buracos conhecidos:**
+    - sem olhada não há dado: mercado desligado, keeper desligado, pausa das masmorras;
+    - a ordem que nasce e some entre duas olhadas não aparece;
+    - a convenção dos campos de uma venda de câmbio no histórico (ouro × 💎 em `quantity` e
+      `total`) segue a do anúncio e ainda não foi vista ao vivo. A amostra crua no fim do
+      relatório serve para conferir.
+  - **Para decidir em ~15/12:** quantas ordens soltas por dia e de que tamanho; quanto duram (dá
+    para tomar na mesma olhada?); quanto renderiam; se somem enchidas por outros (concorrência)
+    ou trocadas (isca); quem são os repetentes; e o risco de tomar: vender cristal num lance
+    alto deixa o lote para recomprar no nível, e se o nível cair junto o ganho some.
 - **Volta ao topo de 0,3% na compra (03/12, dono: "ok, pode apertar pra 0,3").** Às 11:15 a compra
   estava a 765.001 com o lance seguinte a 761.000 (0,5% acima do necessário) e, com a folga de 1%,
   ficava. A venda continua com 1%. Se o cérebro mexer em `volta_topo`, o valor dele vale para os

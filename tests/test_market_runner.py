@@ -20,6 +20,7 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger, LotState
 from app.market.model import Side
 from app.market.runner import MarketRunner
+from app.market.study import MarketStudy
 from app.policy import Phase
 from app.routines.flags import FlagStore
 from app.state import StateStore
@@ -78,6 +79,9 @@ class FakeBrowser:
     sell_coin: str | None = None
     # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
     opened_by: str = "dock"
+    # Aba Histórico (estudo, 08/12): as vendas que ela manda; sem a aba, o jogo não a mostra.
+    history: list[dict[str, Any]] = field(default_factory=list)
+    history_tab: bool = True
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
@@ -99,6 +103,11 @@ class FakeBrowser:
                 mine = decoded("market_mine")
                 mine["market_response"]["mine"]["listings"].extend(self.extra_mine)
                 self.feed.on_frame(encode(mine))
+            elif name == ui.TAB_HISTORY:
+                if not self.history_tab:
+                    return {"ok": False, "why": "sem_aba"}
+                sales = {"market_response": {"history": {"sales": self.history}}}
+                self.feed.on_frame(encode(sales))
             return {"ok": True}
         if script == ui.CLOSE_MARKET_JS:
             self.calls.append("close")
@@ -263,7 +272,12 @@ OLD_BASE = (100, 30_000_000)
 NO_BASE = (0, 0)
 
 
-def build(tmp_path: Path, mode: str = "live", base: tuple[int, int] = OLD_BASE) -> World:
+def build(
+    tmp_path: Path,
+    mode: str = "live",
+    base: tuple[int, int] = OLD_BASE,
+    study: MarketStudy | None = None,
+) -> World:
     settings = Settings(
         market_emails="mear.mind@gmail.com",
         market_game_users="Mear",
@@ -285,7 +299,8 @@ def build(tmp_path: Path, mode: str = "live", base: tuple[int, int] = OLD_BASE) 
     asyncio.run(flags.set(market=True))
     paused: list[str | None] = [None]
     runner = MarketRunner(settings, 1, browser, slot, store, feed, ledger, flags,
-                          asyncio.Lock(), paused_by=lambda: paused[0], clock=clock)  # fmt: skip
+                          asyncio.Lock(), paused_by=lambda: paused[0], clock=clock,
+                          study=study)  # fmt: skip
     runner.data_wait_s = runner.confirm_wait_s = 0.3  # o jogo de mentira responde na hora
     return World(runner, feed, browser, slot, store, clock, ledger, flags, paused)
 
@@ -321,6 +336,96 @@ def free_shadow(tmp_path: Path) -> Iterator[World]:
 
 def events(w: World) -> list[str]:
     return [e.message for e in w.store.events(100)]
+
+
+# --- estudo do mercado (08/12) -------------------------------------------------------------------
+
+
+def tape_sale(sid: int, at_ms: int) -> dict[str, Any]:
+    return {"id": str(sid), "listing_id": "599428", "kind": "MARKET_KIND_EXCHANGE",
+            "currency": "MARKET_CURRENCY_DIAMOND", "quantity": "8800011", "unit_price": "800001",
+            "total": "11", "sold_at_ms": str(at_ms), "seller_name": "mear",
+            "buyer_name": "paradox69"}  # fmt: skip
+
+
+def study_rows(path: Path, sql: str) -> list[Any]:
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def studied(tmp_path: Path) -> Iterator[World]:
+    study = MarketStudy.open(tmp_path / "study.db")
+    w = build(tmp_path, "shadow", study=study)
+    yield w
+    study.close()
+    w.ledger.close()
+
+
+@pytest.fixture
+def broken_study(tmp_path: Path) -> Iterator[World]:
+    study = MarketStudy.open(tmp_path / "study.db")
+    study.close()  # conexão fechada: toda gravação falha
+    w = build(tmp_path, "shadow", study=study)
+    yield w
+    w.ledger.close()
+
+
+async def test_the_study_keeps_every_book_read_and_the_history_every_10_min(
+    studied: World, tmp_path: Path
+) -> None:
+    w = studied
+    w.browser.history = [tape_sale(1, 1_799_999_000_000)]
+    await w.runner.tick()
+    assert w.browser.calls[1:] == ["open", "tab:Câmbio", "tab:Minhas vendas",
+                                   "tab:Histórico", "close"]  # fmt: skip
+    w.browser.calls.clear()
+    w.clock.now += 300  # 5 min: o book sim, o histórico não
+    await w.runner.tick()
+    assert "tab:Histórico" not in w.browser.calls and "tab:Câmbio" in w.browser.calls
+    w.browser.history.append(tape_sale(2, 1_800_000_200_000))
+    w.clock.now += 360  # 11 min do primeiro: o histórico de novo
+    await w.runner.tick()
+    assert "tab:Histórico" in w.browser.calls
+    db = tmp_path / "study.db"
+    assert len(study_rows(db, "SELECT at FROM book_reads")) == 3
+    assert study_rows(db, "SELECT id, seller, buyer FROM tape ORDER BY id") == [
+        (1, "mear", "paradox69"), (2, "mear", "paradox69")]  # fmt: skip
+    assert [r[0] for r in study_rows(db, "SELECT new FROM tape_reads ORDER BY at")] == [1, 1]
+    assert study_rows(db, "SELECT value FROM meta WHERE key = 'hunter'") == [("mear",)]
+    assert study_rows(db, "SELECT COUNT(*) FROM book_orders")[0][0] > 0
+
+
+async def test_without_the_history_tab_the_look_goes_on_with_the_book(
+    studied: World, tmp_path: Path
+) -> None:
+    w = studied
+    w.browser.history_tab = False
+    await w.runner.tick()
+    assert w.runner.status()["state"] == "sombra"
+    w.browser.calls.clear()
+    w.clock.now += 700
+    await w.runner.tick()
+    assert "tab:Histórico" not in w.browser.calls  # desligado até o keeper reiniciar
+    told = [m for m in events(w) if m.startswith("Estudo do mercado")]
+    assert told == ["Estudo do mercado: o jogo não mostrou a aba Histórico; a coleta segue "
+                    "só com o book"]  # fmt: skip
+    assert len(study_rows(tmp_path / "study.db", "SELECT at FROM book_reads")) == 2
+
+
+async def test_a_broken_study_never_stops_the_look(broken_study: World) -> None:
+    w = broken_study
+    await w.runner.tick()
+    w.clock.now += 700
+    await w.runner.tick()
+    assert w.runner.status()["state"] == "sombra"
+    told = [m for m in events(w) if m.startswith("Estudo do mercado")]
+    assert told == ["Estudo do mercado: não gravei (ProgrammingError); o trading segue igual"]
 
 
 # --- sombra -----------------------------------------------------------------------------------

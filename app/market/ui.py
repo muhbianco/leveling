@@ -1124,6 +1124,8 @@ CANCEL_REQUEST_JS = """async ({name, quote, until}) => {
 
 TAB_EXCHANGE = "Câmbio"
 TAB_MINE = "Minhas vendas"
+# Últimas 100 vendas do mercado inteiro, com vendedor e comprador (laboratório de 29/11: 3 s).
+TAB_HISTORY = "Histórico"
 
 
 def br_number(value: int) -> str:

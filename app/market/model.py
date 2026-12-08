@@ -204,6 +204,47 @@ def buy_order(raw: Mapping[str, Any]) -> BuyOrder:
 
 
 @dataclass(frozen=True, slots=True)
+class Sale:
+    """Uma venda do mercado inteiro (`MarketSale`, aba Histórico: as últimas 100). `seller` é quem
+    anunciou e `buyer` quem levou. No câmbio os campos seguem o anúncio (como o fill do livro: na
+    compra de 💎, `quantity` é o ouro e `total` os 💎); o estudo guarda crus e deriva depois."""
+
+    id: int
+    listing_id: int
+    kind: str
+    def_id: str
+    currency: str
+    quantity: int
+    unit_price: int
+    total: int
+    fee: int
+    net: int
+    sold_at_ms: int
+    seller: str
+    buyer: str
+    buy_order_id: int
+
+
+def sale(raw: Mapping[str, Any]) -> Sale:
+    return Sale(
+        id=as_int(raw.get("id")),
+        listing_id=as_int(raw.get("listing_id")),
+        kind=as_str(raw.get("kind")),
+        def_id=as_str(raw.get("def_id")),
+        currency=as_str(raw.get("currency")),
+        quantity=as_int(raw.get("quantity")),
+        unit_price=as_int(raw.get("unit_price")),
+        total=as_int(raw.get("total")),
+        fee=as_int(raw.get("fee")),
+        net=as_int(raw.get("net")),
+        sold_at_ms=as_int(raw.get("sold_at_ms")),
+        seller=as_str(raw.get("seller_name")),
+        buyer=as_str(raw.get("buyer_name")),
+        buy_order_id=as_int(raw.get("buy_order_id")),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class MarketConfig:
     order_limit: int
     listing_limit: int
