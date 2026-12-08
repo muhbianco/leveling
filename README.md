@@ -239,6 +239,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     caro que ainda dá lucro no preço do degrau (30/11); sem nenhum com lucro, o que pode pivotar; a recompra sobe quando perde o topo (até 3 por olhada, teto na
     venda - 1); as 6 vagas de compra vão primeiro para os lotes maiores. Na alta, ou sem 3 dias de
     série, no máximo metade do cristal de giro fica vendido ou à venda.
+  - **Salto na compra (08/12):** lance sem companhia (até 30💎 de rivais entre ele e 2,5% abaixo)
+    não define o preço da compra nem o meio do book. Um lance solto de 10💎 a 800.000, com o resto
+    a 710.201, levou a recompra a 800.001, e venderam 11💎 nela depois que ele baixou
+    (`docs/mercado/plano.md`, seção 4b).
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.

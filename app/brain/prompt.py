@@ -60,6 +60,10 @@ Regras do dono que não mudam:
   {engine.BID_TIER_GAP} do melhor lance) só uma compra do robô cobre o topo; as outras ficam 1
   acima do nível de baixo, no máximo {engine.BID_TIER_MAX_DROP} abaixo do topo. Compra do robô
   abaixo do topo nesse caso é o esperado, não lote travado nem topo perdido;
+- salto: lance sem companhia (até {engine.BID_TIER_THIN}💎 de rivais entre ele e {engine.BID_JUMP}
+  abaixo) não define o preço da compra nem o meio do book; a conta começa no primeiro lance que
+  tem. Lance solto acima do resto é isca (sobe, o robô vai atrás, ele baixa e vende na nossa),
+  mesmo longe da venda; compra do robô abaixo dele é o esperado;
 - pivô (aceitar perda) só em lote travado: venda até 5% de perda, recompra até 3% acima da venda;
 - o lucro vem do giro: comprar barato, vender caro, sem segurar cristal para sempre. O objetivo
   principal do dono é manter o lucro girando;

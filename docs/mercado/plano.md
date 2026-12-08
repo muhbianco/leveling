@@ -632,6 +632,28 @@ pivô dentro desses tetos, nunca além.
     guerra de +1 fica só com a que cobre o topo (que segue com o teto de 3 reposições por hora).
   - Isca e teto da recompra seguem valendo por cima; o painel mostra "compra em dois níveis"
     quando a regra está agindo.
+- **Salto na compra (08/12, dono: "mais uma ordem completamente fora. Bem acima dos outros").**
+  - O que houve: às 09:30 o paradox69 pôs 10💎 a 800.000, 12,6% acima de todo o resto (710.201,
+    com 170💎). A recompra do lote 117 era a única compra da classe, então era a que cobre o topo,
+    e foi a 800.001. Ele baixou o dele para 720.000, e às 09:39 venderam 11💎 na nossa: ~0,99M
+    pagos a mais (89.799 por 💎). O cérebro viu às 09:34 e achou que não era isca, porque a isca só
+    olhava a distância até a venda (1%). Em 06/12 foi igual, com um lance de 891.177 e o seguinte a
+    836.015.
+  - Regra: lance de verdade tem companhia. O topo da compra só define preço com **mais de 30💎** de
+    rivais (de qualquer tamanho, ele incluído) entre ele e **2,5% abaixo**. Sem isso ele sai da
+    conta e o lance seguinte é testado do mesmo jeito (dois lances soltos de 10💎 também não
+    puxam). Vale para todas as compras, a que cobre o topo inclusive.
+  - O meio do book (a referência da faixa da trava, ±15%) também ignora o lance solto. Sem isso
+    a trava barrava a compra no nível de verdade: com o paradox69 o meio subia de ~805k para ~850k.
+    Efeito ao lado: o caso de 29/11 (lance de 809.000 acima da venda de uma baleia) deixa de
+    prender a compra de 10💎 no piso da faixa (692.709) e ela fica 1 acima do rival dela (681.014).
+  - Book ralo (nenhum lance com companhia): vale o topo de sempre, e as regras de dois níveis
+    seguem como estavam.
+  - A compra que já subiu atrás do lance solto desce na olhada seguinte pela volta ao topo
+    (0,3%), depois dos 10 min da ordem nova. O plano anota "salto: lance solto a X não define o
+    preço da compra; conta a partir de Y".
+  - Custo aceito: quando um comprador sozinho sobe o mercado de verdade, o robô fica em segundo
+    até outros lances chegarem perto dele.
 - **Volta ao topo de 0,3% na compra (03/12, dono: "ok, pode apertar pra 0,3").** Às 11:15 a compra
   estava a 765.001 com o lance seguinte a 761.000 (0,5% acima do necessário) e, com a folga de 1%,
   ficava. A venda continua com 1%. Se o cérebro mexer em `volta_topo`, o valor dele vale para os

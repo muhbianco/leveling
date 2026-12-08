@@ -540,7 +540,8 @@ def test_a_bid_above_a_whale_ask_does_not_drag_the_rebuys() -> None:
     # 18:12 de 29/11: lance de 809.000 acima da venda de 750.000 de uma baleia. Passar dele
     # cruzaria o book; as recompras foram a 749.999 (sem chegar ao topo) e encheram lá, com o
     # topo alcançável em 681.013. Agora o 50 passa o tubarão do_marin (37💎) e o 10 fica 1 acima do
-    # 681.013, preso no piso da faixa da trava (o meio inclui a isca).
+    # 681.013. Até 08/12 o 10 ficava preso no piso da faixa da trava (692.709: o meio incluía a
+    # isca); o meio agora ignora o lance solto (salto), e a faixa sai do caminho.
     lots = [lot(9, 50, 750_267, LotState.BUYING, sale=799_999),
             lot(8, 10, 750_267, LotState.BUYING, sale=799_999)]  # fmt: skip
     book = [o(Side.ASK, 50, 750_000, "baleia"), o(Side.ASK, 10, 818_987, "a"),
@@ -548,9 +549,9 @@ def test_a_bid_above_a_whale_ask_does_not_drag_the_rebuys() -> None:
             o(Side.BID, 10, 681_013, "r")]  # fmt: skip
     actions = engine.plan(snap(book, lots, wallet=RICH, trend=FLAT)).actions
     assert next(a for a in actions if a.lot_id == 9).unit == 702_704
-    reference = (818_987 + 809_000) / 2
+    assert engine.mid(book) == (818_987 + 681_013) / 2  # sem a isca de 809.000
     ten = next(a for a in actions if a.lot_id == 8)
-    assert ten.unit == math.ceil(reference * (1 - engine.LADDER_BAND)) == 692_709
+    assert ten.unit == 681_014
     lots = lots[:1]
     # Com o meio mais perto, sem a faixa no caminho: exatamente 1 acima do 681.013.
     book = [o(Side.ASK, 50, 750_000, "baleia"), o(Side.ASK, 10, 770_000, "a"),
@@ -626,7 +627,8 @@ def test_bid_price_has_two_levels_only_under_a_thin_top() -> None:
     # Topo fino sem nada abaixo: não há onde ficar, vai no topo.
     alone = [x for x in book if x.side is Side.ASK or x.seller == "kazumitsu"]
     assert competitive_unit(alone, Side.BID, 10, tier=1) == 775_001
-    # Book ralo: o nível de baixo está longe, a compra fica a 2,5% do topo, não lá embaixo.
+    # Book ralo: o nível de baixo está longe, a compra fica a 2,5% do topo, não lá embaixo. Nenhum
+    # lance tem companhia (mais de 30💎 até 2,5% abaixo), então o salto (08/12) não vale aqui.
     sparse = [x for x in book if x.side is Side.ASK or x.seller in ("kazumitsu", "whisky")]
     assert competitive_unit(sparse, Side.BID, 10, tier=1) == math.floor(775_000 * 0.975) == 755_625
     # Amigo no nível de baixo: empata com ele, não passa.
@@ -681,6 +683,71 @@ def test_only_the_bid_on_top_fights_the_plus_one_war() -> None:
            for x in book]  # fmt: skip
     moved = engine.plan(replace(s, book=tuple(far))).actions
     assert (Kind.POST, 763_001) in [(a.kind, a.unit) for a in moved if a.after == 61]
+
+
+# --- salto (08/12) ------------------------------------------------------------------------------
+# 09:30 de 08/12: o paradox69 pôs 10💎 a 800.000 com o resto a 710.201 (170💎). A recompra do lote
+# 117 foi a 800.001, ele baixou para 720.000 e às 09:39 venderam 11💎 nela.
+
+
+_jump_ids = itertools.count(900_000)
+
+
+def j(side: Side, diamonds: int, unit: int, seller: str) -> ExchangeOrder:
+    """Ordem com id próprio, sem passar pelo contador comum (o `o` gasta um id dele mesmo com
+    `id=`): os 20 lances a mais levavam os ids de outros testes até as ordens do robô deles (501,
+    502...), e a ordem do rival sumia do book como se fosse nossa."""
+    return ExchangeOrder(id=next(_jump_ids), side=side, diamonds=diamonds, gold=unit * diamonds,
+                         seller=seller, mine=False, status=ACTIVE, created_ms=0,
+                         expires_ms=0)  # fmt: skip
+
+
+def jump_book(*extra: ExchangeOrder) -> list[ExchangeOrder]:
+    return [
+        j(Side.ASK, 10, 899_400, "sardinha"), j(Side.ASK, 50, 905_000, "tubarao"),
+        j(Side.BID, 10, 800_000, "paradox69"),
+        *(j(Side.BID, 10, 710_201, "jamira") for _ in range(7)),
+        *(j(Side.BID, 10, 710_201, "jamiro") for _ in range(10)),
+        j(Side.BID, 10, 710_000, "outro"),
+        *extra,
+    ]  # fmt: skip
+
+
+def test_a_loose_bid_far_above_the_rest_does_not_set_the_price() -> None:
+    book = jump_book()
+    for size in (5, 10, 15):
+        assert competitive_unit(book, Side.BID, size) == 710_202
+        assert competitive_unit(book, Side.BID, size, tier=1) == 710_202
+    assert engine.bid_jump(book) == (800_000, 710_201)
+    # Dois lances soltos (20💎 nos 2,5% abaixo do de cima) também não puxam.
+    assert competitive_unit(jump_book(j(Side.BID, 10, 790_000, "par")), Side.BID, 10) == 710_202
+    # Com companhia (mais de 30💎 até 2,5% abaixo) é nível de verdade: a compra cobre.
+    backed = jump_book(j(Side.BID, 25, 790_000, "par"))
+    assert competitive_unit(backed, Side.BID, 10) == 800_001
+    assert engine.bid_jump(backed) is None
+    # Venda não muda: o salto é regra da compra.
+    assert competitive_unit(book, Side.ASK, 10) == 899_399
+
+
+def test_the_rebuy_that_followed_a_loose_bid_steps_back_down() -> None:
+    lots = [lot(117, 10, 806_802, LotState.BUYING, sale=899_399)]
+    mine = bid_order(599_428, 11, 800_001, lot_id=117)
+    # Sem ouro de giro: só a recompra se mexe, com o ouro dela mesma.
+    s = snap(jump_book(), lots, wallet=Wallet(gold=30_000_000, diamonds=323), robot=[mine],
+             trend=FLAT)  # fmt: skip
+    proposed = engine.plan(s)
+    cancel, post = proposed.actions[:2]
+    assert (cancel.kind, cancel.listing_id) == (Kind.CANCEL, 599_428)
+    assert (post.kind, post.after, post.unit) == (Kind.POST, 599_428, 710_202)
+    assert post.reason == "compra acima do necessário"
+    assert ("salto: lance solto a 800.000 não define o preço da compra; conta a partir de "
+            "710.201") in proposed.notes  # fmt: skip
+    allowed, refused = guard.check(proposed, s)
+    assert len(allowed) == 2 and not refused
+    assert (post.diamonds, post.gold) == (12, 12 * 710_202)  # o ouro dos 11 a 800.001 paga 12
+    # Sem o salto (o paradox69 com companhia), a recompra fica cobrindo o topo.
+    backed = replace(s, book=tuple(jump_book(j(Side.BID, 25, 790_000, "par"))))
+    assert not [a for a in engine.plan(backed).actions if 599_428 in (a.listing_id, a.after)]
 
 
 def test_a_bid_glued_to_the_lowest_ask_is_bait() -> None:

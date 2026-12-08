@@ -19,6 +19,8 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
   1% do maior lance) não define preço, e o robô nunca chega a 1% do outro lado (29/11 18:45: o
   lance de 744.900 com venda a 745.000 levou as compras de 681k a 744.901, e às 19:19 venderam
   45💎 nelas);
+- salto (08/12): lance sem companhia (até 30💎 de rivais nos 2,5% abaixo dele) não define o preço
+  da compra (o paradox69 a 800.000 com o resto a 710.201: venderam 11💎 na nossa a 800.001);
 - as vagas de compra vão primeiro para os lotes maiores;
 - na alta (ou sem série ainda) no máximo metade do cristal de giro fica vendido ou à venda, e as
   vendas novas sobem em escada a partir do topo (29/11: o robô ficou 76% em ouro com o cristal
@@ -102,6 +104,14 @@ BID_STEP_BACK_SHARE = 0.003
 BID_TIER_GAP = 0.005
 BID_TIER_THIN = 30
 BID_TIER_MAX_DROP = 0.025
+# Salto (dono, 08/12: "mais uma ordem completamente fora"). Às 09:30 o paradox69 pôs 10💎 a 800.000,
+# 12,6% acima de todo o resto (710.201, com 170💎). A recompra, sozinha na classe e por isso a que
+# cobre o topo, foi a 800.001; ele baixou o dele para 720.000 e às 09:39 venderam 11💎 na nossa:
+# ~0,99M a mais. Em 06/12 foi igual com um lance de 891.177 e o seguinte a 836.015. Lance de verdade
+# tem companhia: o topo só define preço com mais de `BID_TIER_THIN`💎 de rivais até `BID_JUMP`
+# abaixo dele. Sem isso ele sai da conta (e o seguinte é testado do mesmo jeito: dois lances soltos
+# não puxam), para todas as compras. Book sem nenhum nível assim (ralo): vale o topo, como antes.
+BID_JUMP = 0.025
 # Isca (dono, 29/11: "proteção contra isca"): lance a menos de 1% da menor venda (ou venda a menos
 # de 1% do maior lance) não é topo para disputar. Cobrir ele é comprar pelo preço de venda: às 18:45
 # um lance de 744.900, com venda a 745.000, levou as nossas compras de 681k a 744.901; ele sumiu às
@@ -301,7 +311,13 @@ def best(orders: Iterable[ExchangeOrder], side: Side, accessible: bool = True) -
 
 
 def mid(orders: Sequence[ExchangeOrder]) -> float | None:
-    ask, bid = best(orders, Side.ASK), best(orders, Side.BID)
+    """Meio do book entre os topos acessíveis (até 30💎). Lance solto acima do resto (salto, 08/12)
+    não entra: com o paradox69 a 800.000 e o resto a 710.201, o meio subia 45k e a faixa da trava
+    (±15%) barrava a compra no nível de verdade."""
+    bids = [o for o in orders if o.side is Side.BID and o.active]
+    real = _real_bid_top(bids)
+    ask = best(orders, Side.ASK)
+    bid = best((o for o in bids if real is None or o.price <= real), Side.BID)
     if ask is None or bid is None:
         return None
     return (ask + bid) / 2
@@ -344,20 +360,15 @@ def competitive_unit(
     venda colada no maior lance) nem entra na conta, e o alvo nunca passa dessa linha. Só ele colado
     lá: o robô fica na linha (o mais competitivo que ela deixa).
 
+    Salto (só na compra, 08/12): lance sem companhia (`_real_bid_top`) não define preço; a conta
+    segue do primeiro lance que tem mais de `BID_TIER_THIN`💎 de rivais até `BID_JUMP` abaixo dele.
+
     `tier` (só na compra, 03/12): 0 é a compra que cobre o topo; 1 são as outras, que com o topo
     fino ficam 1 acima do nível de baixo (`BID_TIER_GAP`, `BID_TIER_THIN`, `BID_TIER_MAX_DROP`). Sem
     topo fino ou sem nível abaixo, as duas dão o mesmo preço."""
-    rivals = [o for o in market if o.side is side and o.active and not o.mine]
+    rivals, line = _contenders(market, side, bait)
     if not rivals:
         return None
-    other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
-    line: int | None = None
-    if other_side is not None:
-        line = (math.ceil(other_side * (1 + bait)) if side is Side.ASK
-                else math.floor(other_side * (1 - bait)))  # fmt: skip
-        rivals = [
-            o for o in rivals if (o.price > line if side is Side.ASK else o.price < line)
-        ] or rivals
     mine = size_class(size)
     peers = (
         [o for o in rivals if size_class(o.diamonds) == mine]
@@ -374,6 +385,10 @@ def competitive_unit(
     if bound is not None:
         beatable = [o for o in peers if (o.price > bound if side is Side.ASK else o.price < bound)]
         reach = beatable or peers
+    if side is Side.BID:
+        real = _real_bid_top(rivals)
+        if real is not None:
+            reach = [o for o in reach if o.price <= real] or reach
     pals = [o.price for o in reach if o.seller.casefold() in friends]
     page = rows(market, side)
     if side is Side.ASK:
@@ -410,6 +425,44 @@ def competitive_unit(
     if line is not None:
         target = max(target, line) if side is Side.ASK else min(target, line)
     return target if target > 0 else None
+
+
+def _contenders(
+    market: Sequence[ExchangeOrder], side: Side, bait: float
+) -> tuple[list[ExchangeOrder], int | None]:
+    """Os rivais de `side` que contam para o preço e a linha da isca (None sem o outro lado):
+    rival a menos de `bait` do outro lado do book sai, a não ser que sejam todos."""
+    rivals = [o for o in market if o.side is side and o.active and not o.mine]
+    other_side = best(market, Side.BID if side is Side.ASK else Side.ASK, accessible=False)
+    if not rivals or other_side is None:
+        return rivals, None
+    line = (math.ceil(other_side * (1 + bait)) if side is Side.ASK
+            else math.floor(other_side * (1 - bait)))  # fmt: skip
+    kept = [o for o in rivals if (o.price > line if side is Side.ASK else o.price < line)]
+    return kept or rivals, line
+
+
+def _real_bid_top(bids: Sequence[ExchangeOrder]) -> float | None:
+    """O lance mais alto que tem companhia: mais de `BID_TIER_THIN`💎 de rivais (de qualquer
+    tamanho, ele incluído) entre ele e `BID_JUMP` abaixo. Os de cima dele são salto e não definem
+    preço. None = nenhum lance tem (book ralo): vale o topo de sempre."""
+    for top in sorted({o.price for o in bids}, reverse=True):
+        floor = top * (1 - BID_JUMP)
+        if sum(o.diamonds for o in bids if floor <= o.price <= top) > BID_TIER_THIN:
+            return top
+    return None
+
+
+def bid_jump(
+    market: Sequence[ExchangeOrder], bait: float = BAIT_SPREAD
+) -> tuple[float, float] | None:
+    """(maior lance, lance que vale) quando o topo da compra é salto; None quando não é."""
+    rivals, _ = _contenders(market, Side.BID, bait)
+    real = _real_bid_top(rivals)
+    if real is None:
+        return None
+    top = max(o.price for o in rivals)
+    return (top, real) if top > real else None
 
 
 def _level_below(bids: Sequence[ExchangeOrder]) -> float | None:
@@ -931,6 +984,11 @@ def plan(snap: Snapshot) -> Plan:
             thin, lower = f"{top - 1:,}".replace(",", "."), f"{low:,}".replace(",", ".")
             notes.append(f"compra em dois níveis: topo fino a {thin}, uma compra cobre; "
                          f"as outras ficam a {lower}")  # fmt: skip
+    jump = bid_jump(market, k.bait_spread)
+    if jump is not None:
+        high, real = (f"{math.floor(p):,}".replace(",", ".") for p in jump)
+        notes.append(f"salto: lance solto a {high} não define o preço da compra; "
+                     f"conta a partir de {real}")  # fmt: skip
     if not actions:
         notes.append("nada a fazer: ordens no lugar ou sem capital de giro livre")
     if free_gold < 0 or free_diamonds < 0:  # o laço acima não deixa, mas fica o registro
