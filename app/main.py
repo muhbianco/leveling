@@ -35,6 +35,7 @@ from app.oidc import OidcClient
 from app.routines.dungeons import DungeonRunner
 from app.routines.flags import FlagStore
 from app.routines.manager import Routines
+from app.routines.mine import MineRunner
 from app.routines.turn import DungeonTurn
 from app.slots import (
     AccountStore,
@@ -138,17 +139,26 @@ def runtime_factory(
             # Cérebro (F5): regras de janela e ajustes em vigor, os mesmos para as duas rotinas.
             rules = ModalRules()
             slot_id = record.id
+            # Mina vermelha (08/12): em toda vaga, como as masmorras; enquanto ela está com o herói
+            # as masmorras esperam e o mercado pausa (a mesma tela).
+            mine = MineRunner(cfg, driver, supervisor, store, feed, flags, ui_lock,
+                              day_path=slot_dir / "mine.json",
+                              listed_hunter=has_market)  # fmt: skip
             dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock,
                                      spot_path=slot_dir / "hunt-return.json", rules=rules,
                                      blocked_by=lambda: turn.blocked_by(slot_id),
-                                     listed_hunter=has_market)  # fmt: skip
+                                     listed_hunter=has_market,
+                                     busy_with=mine.busy_reason)  # fmt: skip
+            mine.wait_for(lambda: "masmorras gastando chaves" if dungeons.active else None)
             market: MarketRunner | None = None
             brain: BrainRunner | None = None
             if has_market:
                 board = KnobBoard()
                 study = await asyncio.to_thread(_open_study, slot_dir / "study.db")
                 market = MarketRunner(cfg, record.id, driver, supervisor, store, feed, ledger,
-                                      flags, ui_lock, paused_by=dungeons.pause_reason,
+                                      flags, ui_lock,
+                                      paused_by=lambda: (mine.pause_reason()
+                                                         or dungeons.pause_reason()),
                                       probe_path=slot_dir / "probe-forms-2.json", rules=rules,
                                       knobs=board.knobs, study=study)  # fmt: skip
                 # A chave vem do arquivo de segredos, relida a cada uso (nunca do Env da stack).
@@ -159,7 +169,7 @@ def runtime_factory(
                                     cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
                 await brain.load()
             routines = Routines(flags, market, dungeons, store, brain, slot_id=record.id,
-                                ledger=ledger, turn=turn)  # fmt: skip
+                                ledger=ledger, turn=turn, mine=mine)  # fmt: skip
             if not store.power.desired_on:
                 # Desligou antes de as rotinas ouvirem (o supervisor já roda) ou o arquivo é de
                 # antes de 02/12 (keeper desligado com rotina ligada): tudo desliga junto.

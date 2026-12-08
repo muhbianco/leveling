@@ -142,8 +142,9 @@ keeper também sai e espera o dono.
 
 - **Só fica conectado.** Nenhum script injetado na página, nenhum clique dentro do jogo e nenhum
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
-  Exceção: as rotinas de mercado e masmorras (mercado só na conta do dono; masmorras em toda vaga
-  desde 01/12, uma vaga por vez; ver "Rotinas do dono").
+  Exceção: as rotinas de mercado, masmorras e mina vermelha (mercado só na conta do dono;
+  masmorras em toda vaga desde 01/12, uma vaga por vez; mina vermelha em toda vaga desde 08/12;
+  ver "Rotinas do dono").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -184,12 +185,15 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   DOM (`element.click()`, `isTrusted=false`; nada fica injetado).
 - **O que continua igual:** sem disfarce, sem simular presença e sem responder anti-AFK. AFK,
   modal desconhecido ou janela aberta = não mexe.
-- **Três chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
+- **Chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
   `/data/slots/<n>/routines.json` e desligadas até o dono ligar:
   - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro; Pedra de Encantamento à venda em ouro e chaves
     das 4 masmorras de Pedra compradas até 200 com o ouro que sobra.
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
+  - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12): uma viagem
+    por dia ao portal vermelho da mina, de madrugada, com todos os bilhetes vermelhos (ver "Mina
+    vermelha" abaixo).
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -220,6 +224,41 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   masmorra: `ulimits: nice: 20` no serviço deixa o nice descer sem privilégio (até 0, nunca
   abaixo). Nas vagas sem mercado o feed não recebe os quadros do jogo (sem contagem de Pedra na
   corrida), para não decodificar o jogo dos outros no processo do mercado.
+- **Mina vermelha (`app/routines/mine.py`, `mine_ui.py`; 08/12):** dono: "um toogle que vai fazer
+  os portais vermelho de madrugada, onde tem menos players" e "o foco vai ser o veio vermelho".
+  - **Quando:** uma vez por dia, a partir da hora escolhida no painel (Brasília), numa janela de
+    2 h; o dia fica em `/data/slots/<n>/mine.json` (sobrevive a reinício, com a viagem em
+    andamento e a caçada de onde o herói saiu).
+  - **Entrada:** sai da caçada (guarda qual, como as masmorras), abre Mineração → Portal vermelho,
+    a sala da própria faixa (nunca a de baixo, que entra como invasor) e um bilhete vermelho.
+    Nunca compra bilhete nem usa o Dourado; sem bilhete vermelho, o dia fica feito e o herói volta.
+  - **Todos os bilhetes** (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
+    grupo"): cada um até o fim (dono: "3 rubras eh pouco. vamos jogar até o fim"); acabou um,
+    fecha o resumo e entra com o próximo; sem mais nenhum, volta.
+  - **Dentro:** modo Hostil (dono: "vamos jogar sempre no hostil": o AUTO larga a pedra e ataca
+    quem aparecer). Os veios vêm do próprio cliente do
+    jogo (o `miningPush` que ele já recebe), só lidos; o clique num veio é o do próprio jogo
+    (`world.mine.click`, o que o toque no canvas chama), e o servidor leva o herói até ele, na
+    tela ou não (com o navegador a 100% a câmera mostra pouco do mapa). A rubra (as grandes e a
+    comum) é o alvo: pronta, vai nela com o AUTO encadeando as 2 cargas; voltando (~5 min), faz no
+    intervalo 1 lunar e 1 âmbar (dono: "1 rubra, 1 lunar, 1 ambar por ciclo"; olha 2 veios à
+    frente, ~4 min 45 s dos 5) e, sem nenhum que caiba, um cristal perto dela. Veio grande com
+    alguém na vaga é cheio (a carga dele leva ~1:40); veio com rival em cima fica de fora, e veio a
+    menos de 500 do chefe acordado também (dono: "ignore boss, vai pros veios"; a Fornalha Viva
+    acorda na Hora Vermelha, 13:00 e 20:30, ao lado da rubra do centro, e derruba quem está ali).
+  - **Caiu:** troca de sala assim que o jogo deixa ("Trocar de sala em 29s"; 08/12 o herói caiu 2
+    vezes seguidas para o mesmo caçador renascendo na mesma sala); com pedra rara na bag o jogo não
+    troca, e ele renasce. AFK: para sem clicar.
+  - **Saída:** cada bilhete acaba (1 h): o jogo tira o herói e mostra o "FIM DA MINERAÇÃO"
+    (a bag vai para a mochila); sem mais bilhete, volta para a caçada do grupo (ou a guardada).
+  - **Enquanto isso** o mercado pausa e as masmorras esperam. A rotina de masmorras também não mexe
+    com o herói na mina por conta do dono (o "Sair" da mina é o botão da caçada e perde o bilhete).
+  - **Medido em 08/12:** portal azul (2 h, com o dono, AUTO e cliques na mão) 5.485 pedrinhas, 5
+    âmbar, 3 rubras e 1 lunar; 2º azul (~1 h, com este ciclo) 53 cargas coloridas, 10 âmbar, 3
+    lunares e 1 rubra. No vermelho o veio grande dá ~250 pedrinhas e 70% de chance da pedra por
+    carga (o azul, 50 e 20%); às 18h45 e às 20h30 a Praça estava disputada (quedas para caçadores
+    Nv 463 e 549 e para a Fornalha Viva): de madrugada é o horário certo, e a Hora Vermelha
+    (13:00 e 20:30) é o pior.
 - **Mercado (`MARKET_MODE=live`):**
   - **Lê pelo protocolo, age pela tela.** Os quadros do WebSocket que o cliente já recebe são
     decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope

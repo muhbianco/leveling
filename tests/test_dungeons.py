@@ -51,6 +51,8 @@ class Game:
     afk: bool = False
     # Luta do Coliseu (html.twBattle): o HUD some.
     arena: bool = False
+    # Herói na mina (html.slInMine, 08/12): o "Sair" ali sai da mina e perde o bilhete.
+    mining: bool = False
     left_by_owner_at: float | None = None
     calls: list[str] = field(default_factory=list)
     entered: list[str] = field(default_factory=list)
@@ -102,8 +104,9 @@ class Game:
                 self.modals.append(COLISEUM)
             inside, hud = self.hud()
             in_hunt = inside or self.hunting is not None
-            return {"afk": self.afk, "modals": list(self.modals), "hud": hud, "inHunt": in_hunt,
-                    "inDg": inside, "arena": self.arena}  # fmt: skip
+            return {"afk": self.afk, "modals": list(self.modals), "hud": hud,
+                    "inHunt": in_hunt and not self.mining, "inDg": inside, "arena": self.arena,
+                    "inMine": self.mining}  # fmt: skip
         if script == dui.CLOSE_MODALS_JS:
             self.calls.append("close-modals")
             self.close_args.append(arg)
@@ -840,3 +843,17 @@ async def test_unknown_modals_close_by_escape_only_without_a_viewer(make: Any) -
     w.runner._slot.viewers = 1
     await w.runner.tick()
     assert w.game.close_args[-1]["esc"] is False
+
+
+async def test_hero_in_the_mine_is_left_alone(make: Any) -> None:
+    # 08/12: o "Sair" da mina é o mesmo botão da caçada; sair perde o bilhete.
+    w = make({"Ogro Tirano": 2}, hunting="op-1", mining=True)
+    await w.runner.tick()
+    assert w.runner.state.state == "esperando" and "mina" in w.runner.state.reason
+    assert w.game.calls == [] and w.game.entered == []
+
+
+async def test_dungeons_wait_while_the_red_mine_routine_has_the_hero(make: Any) -> None:
+    w = make({"Ogro Tirano": 2}, runner_opts={"busy_with": lambda: "o herói está na mina vermelha"})
+    await w.runner.tick()
+    assert "mina vermelha" in w.runner.state.reason and w.game.calls == []

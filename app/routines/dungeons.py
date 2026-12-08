@@ -197,8 +197,11 @@ class DungeonRunner:
         rules: ModalRules | None = None,
         blocked_by: Callable[[], int | None] = lambda: None,
         listed_hunter: bool = True,
+        busy_with: Callable[[], str | None] = lambda: None,
     ) -> None:
         self._settings = settings
+        # Outra rotina com o herói (a mina vermelha, 08/12): as masmorras esperam.
+        self._busy_with = busy_with
         # Uma vaga por vez nas masmorras (dono, 01/12): a vaga que tem a vez, quando é outra.
         self._blocked_by = blocked_by
         # Na vaga do mercado, só o caçador de MARKET_GAME_USERS; nas outras a chave é do jogador da
@@ -272,6 +275,9 @@ class DungeonRunner:
             return base
         if not self._flags.flags.dungeons:
             return FLAG_OFF
+        busy = self._busy_with()
+        if busy is not None:
+            return f"{busy}; as masmorras esperam"
         holder = self._blocked_by()
         if holder is not None:
             return f"masmorra ligada na instância {holder}: uma vaga por vez"
@@ -325,6 +331,12 @@ class DungeonRunner:
             # nem na cidade. Sair, entrar ou voltar agora mexeria no Coliseu: espera a luta acabar.
             self.active = False
             await self._set("esperando", "herói numa luta do Coliseu; as masmorras esperam")
+            return GATE_CHECK_S
+        if hud.in_mine:
+            # Na mina (a rotina da mina vermelha ou o dono no portal azul, 08/12): sair dela perde o
+            # bilhete. Espera o herói sair.
+            self.active = False
+            await self._set("esperando", "herói na mina; as masmorras esperam")
             return GATE_CHECK_S
         if hud.in_hunt and hud.in_dungeon:
             # Já dentro (reinício do keeper no meio, ou o dono entrou): acompanha até o fim.
@@ -489,7 +501,7 @@ class DungeonRunner:
 
     async def _wind_down_now(self) -> float | None:
         hud = await self._hud()
-        if hud.afk or hud.modals or (hud.in_arena and not hud.in_dungeon):
+        if hud.afk or hud.modals or hud.in_mine or (hud.in_arena and not hud.in_dungeon):
             return None
         if hud.in_hunt and not hud.in_dungeon:
             # Já numa caçada (o dono levou o herói): a volta não é mais nossa.

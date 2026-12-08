@@ -35,7 +35,9 @@ STATE_JS = """({benign}) => {
       .filter((m) => vis(m) && !benignRe.test(m.innerText) && !/Sair da caçada/i.test(m.innerText))
       .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' ')),
     hud: hudEl ? hudEl.innerText.replace(/\\n/g, ' | ') : '',
-    inHunt: shown('.slHudQbLeave'),
+    // Na mina (08/12) o "Sair" é o mesmo botão da caçada: lá ele sai da mina e perde o bilhete.
+    inHunt: shown('.slHudQbLeave') && !document.documentElement.classList.contains('slInMine'),
+    inMine: document.documentElement.classList.contains('slInMine'),
     inDg: shown('.slHudCountAuto'),
     // Luta do Coliseu (liga automática): o jogo marca o <html> com twBattle e esconde o HUD.
     arena: document.documentElement.classList.contains('twBattle'),
@@ -357,6 +359,8 @@ class HudState:
     in_dungeon: bool = False
     # Numa luta do Coliseu (`html.twBattle`): o HUD some, e a caçada segue rendendo por trás.
     in_arena: bool = False
+    # Dentro da mina (`html.slInMine`, 08/12): não é caçada; a rotina de masmorras não mexe.
+    in_mine: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,6 +408,7 @@ class DungeonUI:
             in_hunt=bool(raw.get("inHunt")),
             in_dungeon=bool(raw.get("inDg")),
             in_arena=bool(raw.get("arena")),
+            in_mine=bool(raw.get("inMine")),
         )
 
     async def close_modals(self, esc: bool = True) -> Result:

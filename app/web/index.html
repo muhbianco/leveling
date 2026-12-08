@@ -71,6 +71,13 @@
           <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
             <span class="knob"></span><span class="label">Masmorras</span>
           </button>
+          <button type="button" id="routine-mine" class="toggle" aria-pressed="false"
+                  title="Uma viagem por dia ao portal vermelho da mina, com todos os bilhetes vermelhos">
+            <span class="knob"></span><span class="label">Mina vermelha</span>
+          </button>
+          <label class="hour" for="mine-hour">às
+            <select id="mine-hour" aria-label="Hora da mina vermelha (Brasília)"></select>
+          </label>
           <!-- Não é rotina, é a moeda do lucro: a seta aponta para ela (dono, 02/12). -->
           <button type="button" id="routine-gold" class="toggle direction market-only">
             <span class="label">Lucro em</span>
@@ -101,6 +108,20 @@
           <div><dt>Feitas nesta sessão</dt><dd id="dungeon-done">—</dd></div>
           <div><dt>Portais vermelhos pulados · pedras</dt><dd id="dungeon-extra">—</dd></div>
         </dl>
+        <h2>Mina vermelha <span class="badge" id="mine-state">…</span></h2>
+        <p class="reason" id="mine-reason"></p>
+        <dl>
+          <div><dt>Agora</dt><dd id="mine-now">—</dd></div>
+          <div><dt>Nesta viagem</dt><dd id="mine-trip">—</dd></div>
+          <div><dt>Última viagem</dt><dd id="mine-last">—</dd></div>
+        </dl>
+        <p class="hint">Uma viagem por dia, na hora escolhida (Brasília): sai da caçada e joga
+          todos os bilhetes vermelhos, um depois do outro, até o fim de cada um (nunca compra
+          bilhete nem usa o Dourado), na sala da sua faixa, no modo Hostil. O foco é a rubra:
+          enquanto ela volta, faz 1 lunar e 1 âmbar que dão tempo. Se o herói cair, troca de sala
+          (ou renasce). Acabados os bilhetes, volta para a caçada do grupo. Enquanto isso o mercado pausa e as
+          masmorras esperam. Evite 13h e 20h: é a Hora Vermelha, com a Praça cheia e o chefe
+          acordado.</p>
         <p class="hint" id="dungeon-hint" hidden>Só com o keeper jogando. A rotina de masmorras
           gasta todas as chaves da bolsa (as de pedra primeiro), sai assim que o boss morre e
           desliga sozinha quando as chaves acabam. Só uma instância faz masmorra por vez: a que

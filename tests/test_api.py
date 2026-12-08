@@ -926,7 +926,13 @@ class FakeMarket:
         gold_profit: bool | None = None,
         brain: bool | None = None,
         brain_auto: bool | None = None,
+        mine: bool | None = None,
+        mine_hour: int | None = None,
     ) -> None:
+        if mine is not None:
+            self.flags["mine"] = mine
+        if mine_hour is not None:
+            self.flags["mine_hour"] = mine_hour  # type: ignore[assignment]
         if not self.has_market and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
@@ -997,6 +1003,21 @@ def test_routine_flags_are_set_by_the_owner_only(
     res = other.post("/api/routines", json={"market": False}, headers=write(other_csrf))
     assert res.status_code == 404
     assert market.flags["market"] is True
+
+
+def test_red_mine_switch_and_hour(client: TestClient, google: FakeGoogle, world: World) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    res = client.post("/api/routines", json={"mine": True, "mine_hour": 3}, headers=write(csrf))
+    assert res.status_code == 200
+    assert res.json()["flags"]["mine"] is True and res.json()["flags"]["mine_hour"] == 3
+    # Hora fora de 0 a 23: recusada antes de chegar na rotina.
+    bad = client.post("/api/routines", json={"mine_hour": 24}, headers=write(csrf))
+    assert bad.status_code == 422 and market.flags["mine_hour"] == 3
 
 
 def test_routines_do_not_switch_on_with_the_keeper_off(

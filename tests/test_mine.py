@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.config import Settings
+from app.market.feed import MarketFeed
+from app.policy import Phase
+from app.routines import dungeon_ui as dui
+from app.routines import mine_ui as mui
+from app.routines.flags import FlagStore
+from app.routines.mine import MineRunner, due
+from app.state import StateStore
+
+# 08/12/2026 04:00 em Brasília = 07:00 UTC.
+FOUR_AM = datetime(2026, 12, 8, 7, 0, tzinfo=UTC).timestamp()
+
+
+@dataclass
+class Clock:
+    now: float = FOUR_AM - 3600
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class FakeSlot:
+    phase: Phase = Phase.JOGANDO
+    viewers: int = 0
+
+
+@dataclass
+class Game:
+    """O jogo de mentira da mina: o bilhete vermelho dura `ticket_s` depois da entrada; `downs` são
+    os instantes (desde a entrada) em que o herói cai na Praça."""
+
+    clock: Clock
+    hunting: str | None = "op-7"
+    party_hunt: str | None = "op-7"
+    red_tickets: int = 1
+    ticket_s: float = 3600.0
+    downs: list[float] = field(default_factory=list)
+    afk: bool = False
+    # Rubras que entram na bag a cada N passos (0 = nunca).
+    rubra_every: int = 0
+    in_mine: bool = False
+    owner_inside: bool = False
+    entered_at: float = 0.0
+    is_down: bool = False
+    calls: list[str] = field(default_factory=list)
+    steps: int = 0
+    entry_steps: int = 0  # passos no início do bilhete atual (a bag é de cada bilhete)
+
+    def inside(self) -> bool:
+        if self.owner_inside:
+            return True
+        if self.in_mine and self.clock.now - self.entered_at >= self.ticket_s:
+            self.in_mine = False
+            self.calls.append("ticket-over")
+        if self.in_mine and self.downs and self.clock.now - self.entered_at >= self.downs[0]:
+            self.downs.pop(0)
+            self.is_down = True
+        return self.in_mine
+
+    async def evaluate(self, script: str, arg: Any = None) -> Any:
+        if script == dui.STATE_JS:
+            mine = self.inside()
+            return {"afk": self.afk, "modals": [], "hud": "", "arena": False,
+                    "inHunt": self.hunting is not None and not mine, "inDg": False,
+                    "inMine": mine}  # fmt: skip
+        if script == dui.HUNT_SPOT_JS:
+            self.calls.append("spot")
+            return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}"}
+        if script == dui.CLOSE_PANEL_JS:
+            return {"ok": True}
+        if script == dui.LEAVE_JS:
+            self.calls.append("leave-hunt")
+            self.hunting = None
+            return {"ok": True}
+        if script == dui.GROUP_HUNT_JS:
+            self.calls.append("group-hunt")
+            if self.party_hunt is None:
+                return {"ok": False, "why": "sem_botao_do_grupo"}
+            self.hunting = self.party_hunt
+            return {"ok": True}
+        if script == dui.RETURN_HUNT_JS:
+            self.calls.append(f"return:{arg['op']}")
+            self.hunting = arg["op"]
+            return {"ok": True}
+        if script == mui.HOOK_JS:
+            self.calls.append(f"hook:{arg['reset']}") if arg["reset"] else None
+            return {"ok": True, "veins": 46}
+        if script == mui.STATE_JS:
+            mine = self.inside()
+            return {"inMine": mine, "pvp": mine, "afk": self.afk, "modals": [], "plate": "",
+                    "card": "", "down": mine and self.is_down}  # fmt: skip
+        if script == mui.ENTER_RED_JS:
+            self.calls.append("enter-red")
+            if self.red_tickets < 1:
+                return {"ok": False, "why": "sem_bilhete_vermelho"}
+            self.red_tickets -= 1
+            self.in_mine, self.entered_at = True, self.clock.now
+            self.entry_steps = self.steps
+            return {"ok": True, "why": "Entrar 400+ · 1h", "detail": ["Entrar 400+ · 1h", "1"]}
+        if script == mui.CLOSE_PANEL_JS:
+            return {"ok": True}
+        if script == mui.STANCE_JS:
+            assert arg == {"war": True}
+            self.calls.append("hostil")
+            return {"ok": True, "why": "hostil"}
+        if script == mui.RISE_JS:
+            assert arg["swap"] is True
+            self.calls.append("rise")
+            self.is_down = False
+            return {"ok": True, "why": "trocou_de_sala",
+                    "detail": ["VOCÊ CAIU | DERRUBADO POR | Shikigami"]}  # fmt: skip
+        if script == mui.STEP_JS:
+            assert arg["focus"] == "rubra" and arg["fill"] == ["lunar", "ambar"]
+            self.steps += 1
+            if not self.inside():
+                return {"ok": True, "inMine": False}
+            here = self.steps - self.entry_steps
+            bag = here // self.rubra_every if self.rubra_every else 0
+            return {"ok": True, "inMine": True, "phase": "minerando rubra",
+                    "card": "Veio Rubro Grande 0:36 restantes 164 / 245 1 70%",
+                    "rares": {"pedra-rubra": self.steps // 600},
+                    "bag": {"pedra-rubra": bag, "pedrinha-da-mina": 900},
+                    "loads": self.steps // 60}  # fmt: skip
+        if script == mui.SUMMARY_JS:
+            self.calls.append("summary")
+            return {"ok": True, "detail": ["5.485 | Pedrinha da Mina", "3 | Pedra Rubra"]}
+        if script == mui.AUTO_ON_JS:
+            self.calls.append("auto-on")
+            return {"ok": True}
+        raise AssertionError("script inesperado")
+
+
+@dataclass
+class World:
+    runner: MineRunner
+    game: Game
+    flags: FlagStore
+    store: StateStore
+    clock: Clock
+    dir: Path
+
+
+def build(tmp_path: Path, flags: str = '{"mine": true}', **game: Any) -> World:
+    settings = Settings(
+        market_emails="mear.mind@gmail.com", market_game_users="Mear", market_mode="live",
+        data_dir=tmp_path,
+    )  # fmt: skip
+    clock = Clock()
+    feed = MarketFeed(clock)
+    feed.view.hunter = "mear"
+    g = Game(clock, **game)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    store = StateStore(tmp_path / "state.json")
+    (tmp_path / "routines.json").write_text(flags, encoding="utf-8")
+    store_flags = FlagStore(tmp_path / "routines.json")
+    store_flags.load()
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    runner = MineRunner(settings, g, FakeSlot(), store, feed, store_flags, asyncio.Lock(),
+                        clock=clock, sleep=sleep, day_path=tmp_path / "mine.json")  # fmt: skip
+    return World(runner, g, store_flags, store, clock, tmp_path)
+
+
+@pytest.fixture
+def make(tmp_path: Path) -> Iterator[Any]:
+    count = [0]
+
+    def _make(**kwargs: Any) -> World:
+        count[0] += 1
+        return build(tmp_path / str(count[0]), **kwargs)
+
+    yield _make
+
+
+def events(w: World) -> list[str]:
+    return [e.message for e in w.store.events(100)]
+
+
+def test_due_only_after_the_hour_inside_the_window_and_once_a_day() -> None:
+    assert not due(FOUR_AM - 60, 4, "")
+    assert due(FOUR_AM, 4, "")
+    assert due(FOUR_AM + 3600, 4, "")
+    assert not due(FOUR_AM + 2 * 3600 + 1, 4, "")  # janela de 2 h
+    assert not due(FOUR_AM + 60, 4, "2026-12-08")  # já foi hoje
+    assert due(FOUR_AM + 60, 4, "2026-12-07")
+    # Meia-noite de Brasília = 03:00 UTC.
+    assert due(datetime(2026, 12, 9, 3, 5, tzinfo=UTC).timestamp(), 0, "2026-12-08")
+
+
+async def test_waits_for_the_hour_without_touching_the_hero(make: Any) -> None:
+    w = make()
+    await w.runner.tick()
+    assert w.runner.state.state == "esperando"
+    assert "04:00" in w.runner.state.reason
+    assert w.game.calls == [] and not w.runner.active
+
+
+async def test_flag_off_never_touches_the_hero(make: Any) -> None:
+    w = make(flags='{"mine": false}')
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.runner.state.state == "parado" and w.game.calls == []
+
+
+async def run_trip(w: World, ticks: int = 20) -> None:
+    """Um tick joga um bilhete até o fim; o próximo entra com o seguinte ou volta."""
+    for _ in range(ticks):
+        await w.runner.tick()
+        if w.runner.state.last_day:
+            return
+    raise AssertionError(f"não terminou: {w.runner.status()}")
+
+
+async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt(
+    make: Any,
+) -> None:
+    w = make(red_tickets=2, downs=[600.0], rubra_every=400)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    # Saiu da caçada guardando de onde, zerou as contas da viagem e entrou no vermelho, no Hostil.
+    assert calls[:6] == ["spot", "leave-hunt", "hook:trip", "hook:ticket", "enter-red", "hostil"]
+    # Caiu uma vez na Praça: trocou de sala.
+    assert calls.count("rise") == 1 and w.runner.state.downs == 1
+    # Os dois bilhetes até o fim, cada um com o resumo; o terceiro não existe: volta para o grupo.
+    assert calls.count("ticket-over") == 2 and calls.count("summary") == 2
+    assert calls.count("enter-red") == 3 and calls.count("hostil") == 2
+    assert calls[-2:] == ["enter-red", "group-hunt"]
+    assert w.game.hunting == "op-7" and not w.runner.active
+    saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
+    assert saved["last_day"] == "2026-12-08" and saved["trip_day"] == ""
+    trip = saved["last_trip"]
+    assert trip["result"] == "ok" and trip["tickets"] == 2 and trip["downs"] == 1
+    # A bag de cada bilhete foi para a mochila: 3600 passos / 400 = 9 rubras por bilhete.
+    assert trip["kept"] == {"pedra-rubra": 18}
+    msgs = events(w)
+    assert any("entrei no portal vermelho, bilhete 1" in m for m in msgs)
+    assert any("entrei no portal vermelho, bilhete 2" in m for m in msgs)
+    assert any("caiu na Praça (1ª vez); troquei de sala" in m and "Shikigami" in m for m in msgs)
+    assert any("bilhete 2 acabou" in m for m in msgs)
+    assert any("bilhetes vermelhos acabaram; fim da viagem (2 bilhetes" in m for m in msgs)
+    # Mesmo dia: não volta.
+    calls_before = len(calls)
+    await w.runner.tick()
+    assert len(w.game.calls) == calls_before and w.runner.state.state == "esperando"
+
+
+async def test_market_pauses_and_dungeons_wait_during_the_trip(make: Any) -> None:
+    w = make(ticket_s=30.0)
+    w.clock.now = FOUR_AM + 60
+    seen: list[tuple[str | None, str | None]] = []
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None) -> Any:
+        if script == mui.STEP_JS:
+            seen.append((w.runner.pause_reason(), w.runner.busy_reason()))
+        return await original(script, arg)
+
+    w.game.evaluate = spy
+    await w.runner.tick()
+    # Entre um bilhete e outro a rotina segue com o herói; só solta na volta para a caçada.
+    assert seen and all(p and b for p, b in seen) and w.runner.pause_reason()
+    await run_trip(w)
+    assert w.runner.pause_reason() is None and w.runner.busy_reason() is None
+
+
+async def test_no_red_ticket_marks_the_day_and_returns_to_the_hunt(make: Any) -> None:
+    w = make(red_tickets=0)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert "enter-red" in w.game.calls and w.game.hunting == "op-7"
+    assert w.runner.state.last_day == "2026-12-08"
+    assert w.runner.state.last_trip["result"] == "sem bilhete vermelho"
+    assert w.runner.state.last_trip["tickets"] == 0
+    assert any("sem bilhete vermelho" in m for m in events(w))
+
+
+async def test_afk_stops_without_clicking(make: Any) -> None:
+    w = make(afk=True)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.runner.state.state == "parado" and "AFK" in w.runner.state.reason
+    assert w.game.calls == []
+
+
+async def test_owner_already_in_the_mine_is_left_alone(make: Any) -> None:
+    w = make(owner_inside=True)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.runner.state.state == "esperando" and w.game.calls == []
+    assert w.game.steps == 0
+
+
+async def test_keeper_restart_in_the_middle_follows_its_own_trip(make: Any) -> None:
+    w = make(ticket_s=120.0)
+    w.clock.now = FOUR_AM + 60
+    # Viagem começada antes do reinício (o arquivo do dia diz) e o herói dentro.
+    w.game.hunting = None
+    w.game.in_mine, w.game.entered_at = True, w.clock.now - 60
+    w.game.party_hunt, w.game.red_tickets = None, 0
+    (w.dir / "mine.json").write_text(
+        json.dumps({"last_day": "", "trip_day": "2026-12-08",
+                    "spot": {"op": "op-7", "dif": "d3", "name": "Arauto"},
+                    "trip": {"tickets": 1, "kept": {"pedra-rubra": 2}, "downs": 3}}),
+        encoding="utf-8",
+    )  # fmt: skip
+    await run_trip(w)
+    # Segue o bilhete em andamento (sem entrar de novo); acabou e não há outro: volta.
+    assert w.game.calls.count("enter-red") == 1 and w.game.steps > 0
+    assert w.game.calls[:3] == ["hostil", "ticket-over", "summary"]
+    # Sem grupo: volta para a caçada guardada antes do reinício.
+    assert w.game.calls[-2:] == ["group-hunt", "return:op-7"]
+    trip = w.runner.state.last_trip
+    assert trip["tickets"] == 1 and trip["downs"] == 3 and trip["kept"] == {"pedra-rubra": 2}
+
+
+async def test_turning_the_flag_off_mid_trip_leaves_the_auto_on(make: Any) -> None:
+    w = make()
+    w.clock.now = FOUR_AM + 60
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None) -> Any:
+        if script == mui.STEP_JS and w.game.steps == 5:
+            await w.flags.set(mine=False)
+        return await original(script, arg)
+
+    w.game.evaluate = spy
+    await w.runner.tick()
+    assert "auto-on" in w.game.calls and not w.runner.active
+    assert "AUTO" in w.runner.state.reason
+
+
+async def test_dungeons_busy_holds_the_trip(make: Any) -> None:
+    w = make()
+    w.runner.wait_for(lambda: "masmorras gastando chaves")
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.runner.state.state == "esperando" and w.game.calls == []
+
+
+async def test_flags_keep_the_hour_and_fall_back_to_four(tmp_path: Path) -> None:
+    path = tmp_path / "routines.json"
+    path.write_text('{"mine": true, "mine_hour": 3}', encoding="utf-8")
+    flags = FlagStore(path)
+    flags.load()
+    assert flags.flags.mine and flags.flags.mine_hour == 3
+    await flags.set(mine_hour=23)
+    assert json.loads(path.read_text(encoding="utf-8"))["mine_hour"] == 23
+    await flags.set(mine_hour=99)
+    assert flags.flags.mine_hour == 4
+    path.write_text('{"mine_hour": "x"}', encoding="utf-8")
+    flags.load()
+    assert flags.flags.mine_hour == 4 and not flags.flags.mine

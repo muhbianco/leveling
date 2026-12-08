@@ -555,7 +555,13 @@ function setProfitSide(gold) {
     : "A recompra gasta todo o ouro da venda: a sobra de cada volta fica em diamante";
 }
 
-const ROUTINE_SWITCHES = ["routine-market", "routine-dungeons", "routine-brain", "routine-brain-auto"];
+const ROUTINE_SWITCHES = [
+  "routine-market",
+  "routine-dungeons",
+  "routine-mine",
+  "routine-brain",
+  "routine-brain-auto",
+];
 
 // Keeper desligado = rotinas desligadas (02/12). Ligada por engano ainda dá para desligar.
 function lockRoutines(keeperOn) {
@@ -615,6 +621,39 @@ function renderDungeons(d) {
   const done = Object.entries(d.done || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
   $("dungeon-done").textContent = done.length ? done.join(" · ") : "—";
   $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;
+}
+// Mina vermelha (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
+const RARE_NAMES = { "pedra-rubra": "rubra", "lagrima-lunar": "lunar", "ambar-profundo": "âmbar" };
+function setMineHour(hour) {
+  const sel = $("mine-hour");
+  if (!sel.options.length) {
+    for (let h = 0; h < 24; h += 1) {
+      sel.append(new Option(`${String(h).padStart(2, "0")}:00`, String(h)));
+    }
+  }
+  if (document.activeElement !== sel) sel.value = String(hour ?? 4);
+}
+const rareText = (rares) =>
+  Object.entries(rares || {})
+    .map(([k, v]) => `${fmtInt(v)} ${RARE_NAMES[k] || k}`)
+    .join(" · ") || "nenhuma rara";
+function renderMine(n) {
+  const [label, tone] = MARKET_STATES[n.state] || [n.state, "off"];
+  const badge = $("mine-state");
+  badge.textContent = label;
+  badge.className = `badge ${tone}`;
+  const back = n.return_to ? ` · volta para a ${n.return_to}` : "";
+  $("mine-reason").textContent = `${n.reason || ""}${back}`;
+  $("mine-now").textContent = n.active ? `${n.phase || "—"}${n.card ? ` · ${n.card}` : ""}` : "—";
+  // Pegas (todas as cargas) e na bag (as que não caíram: é o que fica na saída).
+  const kept = (bag) => rareText(Object.fromEntries(Object.entries(bag || {}).filter(([k]) => k in RARE_NAMES)));
+  $("mine-trip").textContent = n.active
+    ? `bilhete ${fmtInt(n.tickets)} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas`
+    : "—";
+  const t = n.last_trip || {};
+  $("mine-last").textContent = n.last_day
+    ? `${n.last_day}: ${t.result === "ok" ? `${fmtInt(t.tickets)} bilhetes · ${fmtInt(t.loads)} cargas · guardou ${kept(t.kept)} · ${fmtInt(t.downs)} quedas` : t.result || "—"}`
+    : "—";
 }
 const BRAIN_STATES = {
   desligado: ["Desligado", "off"],
@@ -732,6 +771,8 @@ async function refreshMarket() {
     current.routines = m.flags || { market: false, dungeons: false, gold_profit: false };
     setToggle("routine-market", current.routines.market);
     setToggle("routine-dungeons", current.routines.dungeons);
+    setToggle("routine-mine", !!current.routines.mine);
+    setMineHour(current.routines.mine_hour);
     setProfitSide(!!current.routines.gold_profit);
     setToggle("routine-brain", !!current.routines.brain);
     setToggle("routine-brain-auto", !!current.routines.brain_auto);
@@ -748,6 +789,7 @@ async function refreshMarket() {
       : "";
     turn.hidden = !holder;
     if (m.dungeons) renderDungeons(m.dungeons);
+    if (m.mine) renderMine(m.mine);
     if (m.brain) renderBrain(m.brain);
     else $("brain").hidden = true;
     const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
@@ -972,6 +1014,13 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-dungeons").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.dungeons);
     setRoutine("dungeons", on);
+  });
+  $("routine-mine").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.mine);
+    setRoutine("mine", on);
+  });
+  $("mine-hour").addEventListener("change", (event) => {
+    setRoutine("mine_hour", Number(event.target.value));
   });
   $("routine-gold").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.gold_profit);

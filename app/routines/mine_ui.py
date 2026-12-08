@@ -1,0 +1,587 @@
+"""A mina pela página: scripts JS de uma execução, como os das masmorras. Aprendido na tela em 08/12
+(portal azul, com o dono), para a rotina da mina vermelha (`app.routines.mine`).
+
+O que é DOM e o que não é:
+- DOM: `<html>` com `slMine slInMine` dentro da mina (`slMinePve` só no portal azul); a placa
+  `.mnPlate` ("Tempo 22:28 | Bag 14/23 | AUTO Ligado") com `button.mnAuto`; o cartão `.mnCard`
+  do veio que o herói está minerando ("rubra | 0:21 | restantes | 32 / 50 | 1 | 20%", "a caminho",
+  "para voltar", "cheio" = as duas vagas do veio ocupadas).
+- O mapa é o Phaser (canvas). Os veios chegam pelo `miningPush` do próprio cliente do jogo
+  (`room`: id, kind, x, y, done/loads, respawn_ms, as duas vagas `left`/`right`). O gancho
+  (`HOOK_JS`) acha o jogo uma vez e só escuta: nada é enviado ao servidor por fora do jogo.
+- O clique num veio é o do próprio jogo (`world.mine.click`, o que o toque no canvas chama): o
+  servidor leva o herói até ele, na tela ou não. Clique no chão não anda na mina; as setas (WASD)
+  andam, mas presas entre paredes (testado em 08/12, ficou de fora).
+
+Regras do jogo vistas em 08/12 (portal azul):
+- Cada veio colorido (rubra, lunar, âmbar) tem 2 cargas de ~60 s (50 pedrinhas + 20% de chance da
+  pedra) e volta em ~300 s depois da última. O AUTO ligado encadeia a 2ª carga no mesmo veio e
+  depois vai para o veio mais perto (quase sempre cristal). Desligar o AUTO no meio da carga não
+  a interrompe: só não encadeia a próxima.
+- Vermelho (Praça, PvP): quem cai perde 25% das pedrinhas e metade das raras e fica caído até
+  clicar em "Renascer" (o bilhete corre); 60 s protegido depois; quem pega rara fica MARCADO (não
+  sai nem troca de sala). A bag da praça só é guardada na saída.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from app.market.ui import BENIGN_MODALS, Page
+from app.routines.dungeon_ui import Result, _result
+
+# Acha o jogo (o SceneManager do Phaser chama `processQueue` a cada quadro: um desvio de 1 quadro
+# guarda o `game` e sai) e assina o `miningPush` do cliente do jogo. Fica em `window.__lvlMine`:
+# os veios e as bolsas no chão (deltas do `room`, `full` = retrato inteiro), a última queda
+# (`down`), o resumo do fim e as raras de cada carga (`blow`). Idempotente.
+HOOK_JS = """async ({reset}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const M = (window.__lvlMine = window.__lvlMine || {veins: new Map(), bags: new Map(), rares: {},
+    loads: 0, downs: 0, summary: null, down: null, pushes: 0});
+  // A página vive dias: as contas são da viagem ("trip") e a bag, de cada bilhete ("ticket").
+  if (reset === 'trip') { M.rares = {}; M.loads = 0; M.downs = 0; }
+  if (reset === 'trip' || reset === 'ticket') M.bag = [];
+  if (!M.game) {
+    const url = performance.getEntriesByType('resource').map((e) => e.name)
+      .find((n) => /\\/vendor-phaser-[^/]*\\.js/.test(n));
+    if (!url) return {ok: false, why: 'sem_phaser'};
+    let mod = null;
+    try { mod = await import(url); } catch (e) { return {ok: false, why: 'import_falhou'}; }
+    const ns = Object.values(mod).find((v) => v && typeof v === 'object' && v.SceneManager);
+    const proto = ns && ns.SceneManager && ns.SceneManager.prototype;
+    if (!proto || typeof proto.processQueue !== 'function') {
+      return {ok: false, why: 'sem_scenemanager'};
+    }
+    const orig = proto.processQueue;
+    let got = null;
+    proto.processQueue = function (...a) { if (!got) got = this; return orig.apply(this, a); };
+    for (let i = 0; i < 20 && !got; i += 1) await sl(100);
+    proto.processQueue = orig;
+    if (!got || !got.game) return {ok: false, why: 'sem_quadro'};
+    M.game = got.game;
+  }
+  const world = M.game.scene.getScene('world');
+  if (!world) return {ok: false, why: 'sem_cena'};
+  const net = (world.mineFocus && world.mineFocus.d && world.mineFocus.d.net) || null;
+  if (!net || typeof net.onPush !== 'function') return {ok: false, why: 'sem_net'};
+  if (M.net !== net) {
+    if (M.off) { try { M.off(); } catch (e) { /* cliente antigo */ } }
+    M.net = net;
+    M.off = net.onPush('miningPush', (e) => {
+      try {
+        const t = e.event;
+        M.pushes += 1;
+        if (t.case === 'room') {
+          const v = t.value;
+          const now = performance.now();
+          if (v.full) { M.veins = new Map(); M.bags = new Map(); }
+          for (const x of v.veins) {
+            if (x.gone) M.veins.delete(x.id);
+            else M.veins.set(x.id, {vein: x, at: now});
+          }
+          for (const b of v.bags) { if (b.gone) M.bags.delete(b.id); else M.bags.set(b.id, b); }
+          M.pvp = !!v.pvp;
+          M.roomAt = now;
+        } else if (t.case === 'blow') {
+          const v = t.value;
+          if (v.bag && v.bag.length) M.bag = v.bag.map((x) => ({itemId: x.itemId, qty: x.qty}));
+          if (v.done) M.loads += 1;
+          if (v.rareId && v.rares) M.rares[v.rareId] = (M.rares[v.rareId] || 0) + Number(v.rares);
+        } else if (t.case === 'down') {
+          M.downs += 1;
+          M.down = {at: Date.now()};
+        } else if (t.case === 'summary') {
+          M.summary = {at: Date.now()};
+        }
+      } catch (err) { M.err = String(err); }
+    });
+  }
+  // Gancho posto com o herói já dentro (keeper reiniciado no meio): o `room` só traz o que mudou.
+  // O retrato inteiro é o Map que o próprio jogo remonta a cada `room` (new Map(anterior) chama o
+  // `set` de cada veio): um desvio do `Map.prototype.set` por até 4 s copia os que faltam.
+  if (document.documentElement.classList.contains('slInMine') && M.veins.size < 3) {
+    const orig = Map.prototype.set;
+    let full = null;
+    Map.prototype.set = function (k, v) {
+      try {
+        if (v && v.vein && /MineVein/.test(String(v.vein.$typeName || ''))) full = this;
+      } catch (e) { /* nada */ }
+      return orig.call(this, k, v);
+    };
+    try {
+      for (let i = 0; i < 40 && !full; i += 1) await sl(100);
+    } finally {
+      Map.prototype.set = orig;
+    }
+    if (full && full !== M.veins) {
+      full.forEach((e, id) => { if (!M.veins.has(id)) M.veins.set(id, {vein: e.vein, at: e.at}); });
+    }
+  }
+  return {ok: true, veins: M.veins.size};
+}"""
+
+# O que a rotina precisa ver a cada passo, só DOM (o gancho não é necessário).
+STATE_JS = """({benign}) => {
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const cls = document.documentElement.classList;
+  const benignRe = new RegExp(benign);
+  const plate = document.querySelector('.mnPlate');
+  const card = document.querySelector('.mnCard');
+  const rise = [...document.querySelectorAll('.mnDown')].find(vis)
+    || [...document.querySelectorAll('button')].filter(vis)
+      .find((b) => /^Renascer$/i.test((b.innerText || '').trim()));
+  return {
+    inMine: cls.contains('slInMine'),
+    pvp: cls.contains('slInMine') && !cls.contains('slMinePve'),
+    afk: [...document.querySelectorAll('.twAfk,.dbkAfk')].some(vis)
+      || [...document.querySelectorAll('.slModal')]
+        .some((m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText)),
+    modals: [...document.querySelectorAll('.slModal')]
+      .filter((m) => vis(m) && !benignRe.test(m.innerText))
+      .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' ')),
+    plate: plate && vis(plate) ? plate.innerText.replace(/\\n+/g, ' | ') : '',
+    card: card && vis(card) ? card.innerText.replace(/\\n+/g, ' | ') : '',
+    down: !!rise,
+  };
+}"""
+
+# Um passo do ciclo dentro da mina (chamado ~1 vez por segundo). O alvo é a rubra (dono, 08/12:
+# "o foco vai ser o veio vermelho, que só tem 1 no centro do mapa"): pronta, vai nela com o AUTO
+# ligado (as 2 cargas encadeadas); voltando (~300 s), faz no intervalo os coloridos de `fill` que
+# cabem antes dela renascer (a ida, as cargas e a volta; olha 2 veios à frente, para fazer um par
+# no intervalo) e, sem nenhum que caiba, espera num cristal perto dela. Minerando um colorido que
+# não é a rubra, o AUTO só fica ligado se mais uma carga ainda deixa chegar na rubra a tempo.
+# `speed` em unidades do mundo por segundo (~150 andando, medido em 08/12).
+#
+# O clique no veio é o do próprio jogo (`world.mine.click(x, y)`, o mesmo que o toque no canvas
+# chama depois de converter o ponto): o servidor leva o herói até o veio por onde der, com o veio na
+# tela ou não. Com o navegador a 100% a câmera mostra só ~1.400 x 850 do mundo (08/12: o caminho
+# por veios visíveis e setas ficava preso entre paredes); e o toque no canvas em cima de um rival,
+# na Praça, miraria nele.
+STEP_JS = """async ({focus, load, speed, slack, fill}) => {
+  const M = window.__lvlMine;
+  if (!M || !M.game) return {ok: false, why: 'sem_gancho'};
+  const cls = document.documentElement.classList;
+  if (!cls.contains('slInMine')) return {ok: true, inMine: false};
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const S = (M.step = M.step || {tgt: null, lastTap: 0, lastColored: 0, log: []});
+  const say = (m) => { S.log.push(m); if (S.log.length > 30) S.log.shift(); };
+  const world = M.game.scene.getScene('world');
+  if (!world || !world.mine || typeof world.mine.click !== 'function' || !window.__lvlPerf) {
+    return {ok: false, why: 'sem_mina'};
+  }
+  const own = window.__lvlPerf.inspect().own;
+  if (!own) return {ok: false, why: 'sem_heroi'};
+  const autoBtn = document.querySelector('button.mnAuto');
+  // "Desligado" contém "ligado": vale o aria-pressed/classe `off` do botão, e o texto exato.
+  const autoOn = () => !!autoBtn && (autoBtn.getAttribute('aria-pressed') === 'true'
+    || (!autoBtn.classList.contains('off') && !/Desligado/.test(autoBtn.innerText)));
+  const setAuto = (on) => {
+    if (autoBtn && autoOn() !== on) {
+      autoBtn.click();
+      say('AUTO ' + (on ? 'ligado' : 'desligado'));
+    }
+  };
+  const cardEl = document.querySelector('.mnCard');
+  const cardText = cardEl && vis(cardEl) ? cardEl.innerText.replace(/\\n+/g, ' ') : '';
+  const mm = cardText.match(/(\\d+):(\\d\\d)/);
+  const card = {
+    // "Veio Rubro Grande", "Veio Lunar Grande", "Veio Rico" (Praça, 08/12): pela cor, não
+    // pela 1ª palavra.
+    kind: /rubr/i.test(cardText) ? 'rubra' : /lunar/i.test(cardText) ? 'lunar'
+      : /âmbar|ambar/i.test(cardText) ? 'ambar' : /rico/i.test(cardText) ? 'rico'
+        : /cristal/i.test(cardText) ? 'cristal' : (cardText.split(' ')[0] || ''),
+    state: /restantes/.test(cardText) ? 'mine' : /a caminho/.test(cardText) ? 'walk'
+      : /para voltar/.test(cardText) ? 'back' : /cheio/.test(cardText) ? 'full'
+        : (cardText ? '?' : ''),
+    rem: mm ? Number(mm[1]) * 60 + Number(mm[2]) : 0,
+  };
+  const seat = (x) => (x && !x.coming && x.total > 0 ? 1 : 0);
+  const base = (k) => String(k || '').replace(/-grande$/, '');
+  const now = performance.now();
+  const veins = [];
+  M.veins.forEach((e) => {
+    const v = e.vein;
+    const left = v.respawnMs ? Math.max(0, (Number(v.respawnMs) - (now - e.at)) / 1000) : 0;
+    // Veio grande ("uma vaga só", Praça): com alguém na vaga, está cheio.
+    const seats = seat(v.left) + seat(v.right);
+    const free = /-grande$/.test(v.kind) && seats ? 0 : v.loads - v.done - seats;
+    veins.push({id: v.id, kind: base(v.kind), big: /-grande$/.test(v.kind), x: v.x, y: v.y, left,
+      free: Math.max(0, free), ready: !v.gone && free > 0 && left <= 0,
+      crowd: (v.crowd || []).length});
+  });
+  if (!veins.length) return {ok: true, inMine: true, phase: 'esperando os veios', card: cardText};
+  // Na Praça, veio com rival a menos de 110 fica de fora (vai brigar pela vaga, e é onde ele está).
+  const E = world.entities;
+  const ownKind = ((E.entries.get(E.own) || {}).actor || {}).kind;
+  const rivals = [];
+  for (const [id, e] of E.entries) {
+    const a = e.actor;
+    if (id !== E.own && a && a.kind === ownKind && a.alive !== false) rivals.push(a);
+  }
+  // Chefe acordado (a Fornalha Viva acorda na Hora Vermelha, 08/12 20:30, ao lado da rubra do
+  // centro): veio a menos de 500 dele fica de fora (dono: "ignore boss, vai pros veios").
+  const bossCard = [...document.querySelectorAll('.mnBoss')].find(vis);
+  const bossAt = bossCard && /ACORDAD/i.test(bossCard.innerText) && world.mine.bossMove;
+  const nearBoss = (v) => !!bossAt && Math.hypot(bossAt.x - v.x, bossAt.y - v.y) < 500;
+  const crowded = (v) => nearBoss(v)
+    || rivals.some((a) => Math.hypot(a.x - v.x, a.y - (v.y - 30)) < 110);
+  const click = (v) => {
+    S.lastTap = Date.now();
+    S.tgt = v.id;
+    return world.mine.click(v.x, v.y - 30) !== false;
+  };
+  const secs = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) * 1.2 / speed;
+  // A carga do veio grande leva ~1:40 (Praça, 08/12: "Veio Rubro Grande 1:38 restantes 0 / 263").
+  const loadOf = (v) => (v.big ? load * 1.6 : load);
+  // Na Praça há mais de uma rubra (3 grandes e 1 comum em 08/12): o alvo é a que fica livre
+  // primeiro contando a ida até ela.
+  const when = (v) => Math.max(v.free > 0 ? v.left : (v.left > 0 ? v.left : loadOf(v) + 15),
+    secs(own, v));
+  const focused = veins.filter((v) => v.kind === focus);
+  const safe = focused.filter((v) => !nearBoss(v));
+  const R = (safe.length ? safe : focused).sort((x, y) => when(x) - when(y))[0];
+  // A bag de agora vem em cada golpe (`blow.bag`): as raras que ainda estão nela (as caídas não).
+  const bag = {};
+  for (const st of M.bag || []) bag[st.itemId] = (bag[st.itemId] || 0) + Number(st.qty || 0);
+  const out = (phase, extra) => ({ok: true, inMine: true, phase, card: cardText, auto: autoOn(),
+    rares: M.rares, loads: M.loads, bag, log: S.log.slice(-6), ...(extra || {})});
+  // Minerando um colorido: a rubra encadeia as 2 cargas; os outros, só se ainda dá tempo.
+  if (card.state === 'mine' && card.kind !== 'cristal') {
+    S.lastColored = Date.now();
+    if (!R || card.kind === focus) { setAuto(true); return out('minerando ' + card.kind); }
+    const busy = R.left <= 0 && !R.ready;
+    const next = /grande/i.test(cardText) ? load * 1.6 : load;
+    const chain = busy || R.left >= card.rem + next + secs(own, R) - 5;
+    setAuto(chain);
+    return out('minerando ' + card.kind + (chain ? '' : ' (só esta carga)'));
+  }
+  // Entre duas cargas do mesmo veio o cartão some por um instante: o AUTO decide antes.
+  if (Date.now() - S.lastColored < 4000) return out('entre cargas');
+  const go = (T, why) => {
+    if (card.state === 'walk' && card.kind === T.kind && S.tgt === T.id) {
+      return out(why + ': a caminho');
+    }
+    if (Date.now() - S.lastTap < 2500) return out(why);
+    setAuto(false);
+    if (!click(T)) return out(why + ': o jogo não aceitou o clique');
+    say('alvo ' + T.kind + ' ' + T.id + ' (' + why + ')');
+    return out(why);
+  };
+  if (!R) {
+    setAuto(true);
+    return out('sem veio ' + focus + ' na sala: AUTO');
+  }
+  if (R.ready) {
+    if (crowded(R)) return out(focus + ' pronta, rival em cima: espero');
+    return go(R, focus + ' pronta');
+  }
+  const busy = R.left <= 0;
+  const until = busy ? loadOf(R) + 15 : R.left;
+  const label = focus + (busy ? ' ocupada' : ' em ' + Math.round(R.left) + 's');
+  const dR = Math.hypot(R.x - own.x, R.y - own.y);
+  // Cristal livre perto da rubra: onde esperar (clicar na rubra voltando só mostra o cartão).
+  const near = veins.filter((v) => v.kind === 'cristal' && v.ready && !v.crowd && !crowded(v))
+    .map((v) => ({v, d: Math.hypot(v.x - R.x, v.y - R.y)}))
+    .filter((x) => x.d < 900).sort((a, b) => a.d - b.d)[0];
+  const wait = (why) => {
+    if (card.state === 'mine' && card.kind === 'cristal' && dR < 1000) return out(why);
+    if (card.state === 'walk' && card.kind === 'cristal' && dR < 1000) return out(why);
+    if (near) {
+      if (Date.now() - S.lastTap > 3000) {
+        setAuto(false);
+        click(near.v);
+        say('cristal ' + near.v.id + ' perto da ' + focus);
+      }
+      return out(why);
+    }
+    // Sem cristal livre perto: o AUTO minera o mais perto.
+    setAuto(true);
+    return out(why + ': AUTO');
+  };
+  if (!busy && R.left <= secs(own, R) + 4) return wait(label + ': indo');
+  const fills = veins.filter((v) => (fill || ['lunar', 'ambar']).includes(v.kind)
+    && v.ready && !v.crowd && !crowded(v));
+  const loadsOf = (v) => [...new Set([Math.min(2, v.free), 1])].filter((n) => n > 0);
+  const opts = [];
+  for (const a of fills) {
+    for (const na of loadsOf(a)) {
+      const ta = secs(own, a) + na * loadOf(a);
+      if (ta + secs(a, R) <= until + slack) opts.push({v: a, n: na, total: na, t: ta + secs(a, R)});
+      for (const b of fills) {
+        if (b === a) continue;
+        for (const nb of loadsOf(b)) {
+          const t = ta + secs(a, b) + nb * loadOf(b) + secs(b, R);
+          if (t <= until + slack) opts.push({v: a, n: na, total: na + nb, t});
+        }
+      }
+    }
+  }
+  opts.sort((x, y) => (y.total - x.total) || (y.n - x.n) || (x.t - y.t));
+  if (opts.length) {
+    const o = opts[0];
+    return go(o.v, o.v.kind + ' x' + o.n + ' (' + o.total + ' cargas até a ' + label + ')');
+  }
+  // Nada cabe: num cristal perto da rubra até ela voltar.
+  return wait('esperando ' + label);
+}"""
+
+# Painel da Mineração (dock AVENTURA → "Mineração", `.slWin.slPanel-mining`, aba ENTRAR), visto
+# na tela em 08/12: os portais são `button.pgC.b`/`button.pgC.r` (radio, `aria-checked`); a seção
+# `section.pg` diz o escolhido em `data-gate` (pve/pvp); as salas da Praça são `button.pgB` (a da
+# faixa do herói tem `.pgYou` "VOCÊ · Nv 449"; as de baixo têm `.low` "invadir · 10 min"); os
+# bilhetes são `button.pgTkC.blue/.gold/.red` com a quantidade em `.x`; `button.goGate` "Entrar |
+# 400+ · 1h" entra. NUNCA: `.pgTkBuy` (compra o Dourado com diamante), o Dourado, uma sala `.low`.
+ENTER_RED_JS = """async ({benign}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const panel = () => document.querySelector('.slWin.slPanel-mining');
+  let w = panel();
+  if (!w) {
+    const dock = [...document.querySelectorAll('button.slHudDockBtn')]
+      .find((b) => b.dataset.cat === 'adventure');
+    if (!dock) return {ok: false, why: 'sem_dock'};
+    dock.click();
+    await sl(600);
+    const item = [...document.querySelectorAll('button.slHudDrawerItem')]
+      .filter(vis).find((b) => /^Minera[çc][ãa]o/i.test(text(b)));
+    if (!item) return {ok: false, why: 'sem_mineracao'};
+    item.click();
+    for (let i = 0; i < 30 && !(w = panel()); i += 1) await sl(250);
+    if (!w) return {ok: false, why: 'sem_painel'};
+    await sl(600);
+  }
+  const tab = [...w.querySelectorAll('.mnTabs button,.mnTabs [role=tab]')]
+    .find((b) => /^ENTRAR$/i.test(text(b)));
+  if (tab) { tab.click(); await sl(500); }
+  let sec = null;
+  for (let i = 0; i < 20 && !sec; i += 1) {
+    sec = w.querySelector('section.pg');
+    if (!sec) await sl(300);
+  }
+  if (!sec) return {ok: false, why: 'sem_portais'};
+  const red = w.querySelector('button.pgC.r');
+  if (!red) return {ok: false, why: 'sem_portal_vermelho'};
+  if (red.getAttribute('aria-checked') !== 'true') red.click();
+  for (let i = 0; i < 20; i += 1) {
+    await sl(300);
+    sec = w.querySelector('section.pg');
+    if (sec && sec.dataset.gate === 'pvp') break;
+  }
+  if (!sec || sec.dataset.gate !== 'pvp') return {ok: false, why: 'portal_nao_trocou'};
+  const own = [...sec.querySelectorAll('button.pgB')].find((b) => b.querySelector('.pgYou'));
+  if (!own) return {ok: false, why: 'sem_sala_da_faixa'};
+  if (own.classList.contains('low')) {
+    return {ok: false, why: 'sala_de_invasor', detail: [text(own)]};
+  }
+  if (own.getAttribute('aria-pressed') !== 'true') { own.click(); await sl(500); }
+  const tk = sec.querySelector('button.pgTkC.red');
+  const count = (b) => parseInt(text(b && b.querySelector('.x')).replace(/\\D/g, ''), 10) || 0;
+  if (!tk || tk.disabled || count(tk) < 1) return {ok: false, why: 'sem_bilhete_vermelho'};
+  if (tk.getAttribute('aria-pressed') !== 'true') { tk.click(); await sl(500); }
+  const gold = sec.querySelector('button.pgTkC.gold');
+  const goldOn = gold && gold.getAttribute('aria-pressed') === 'true';
+  if (tk.getAttribute('aria-pressed') !== 'true' || goldOn) {
+    return {ok: false, why: 'bilhete_errado'};
+  }
+  const go = sec.querySelector('button.goGate');
+  if (!go || go.disabled) return {ok: false, why: 'entrar_desligado', detail: [text(go)]};
+  if (/invad/i.test(text(go))) return {ok: false, why: 'sala_de_invasor', detail: [text(go)]};
+  const label = text(go);
+  const left = count(tk);
+  go.click();
+  await sl(2500);
+  const benignRe = new RegExp(benign);
+  const ask = [...document.querySelectorAll('.slModal')]
+    .filter((m) => vis(m) && !benignRe.test(m.innerText));
+  if (ask.length) {
+    // Uma confirmação aqui é do Dourado ou de invadir: nunca é a do bilhete vermelho do dia.
+    const m = ask[ask.length - 1];
+    const back = [...m.querySelectorAll('button')]
+      .find((b) => /^(Voltar|Cancelar|N[ãa]o)$/i.test(text(b)));
+    if (back) back.click();
+    return {ok: false, why: 'confirmacao_inesperada', detail: [text(m).slice(0, 120)]};
+  }
+  return {ok: true, why: label, detail: [label, String(left)]};
+}"""
+
+# Modo do AUTO na Praça: `button.mnSt.peace` ("Pacífico: o AUTO só minera e não bate em ninguém")
+# e `button.mnSt.war` ("Hostil: o AUTO larga a pedra e ataca quem aparecer na tela"),
+# `aria-pressed`. Dono, 08/12: "vamos jogar sempre no hostil".
+STANCE_JS = """async ({war}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const b = document.querySelector(war ? 'button.mnSt.war' : 'button.mnSt.peace');
+  if (!b) return {ok: false, why: 'sem_modo'};
+  if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await sl(500); }
+  return {ok: b.getAttribute('aria-pressed') === 'true', why: war ? 'hostil' : 'pacifico'};
+}"""
+
+# Fim do bilhete: o jogo tira o herói da mina e abre `.slModal.mnSum` ("FIM DA MINERAÇÃO | PORTAL
+# ... | 5.485 | Pedrinha da Mina | ... | Tudo foi para a sua mochila. | Ir para a oficina |
+# FECHAR").
+SUMMARY_JS = """async (waitMs) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const t0 = Date.now();
+  while (Date.now() - t0 < waitMs) {
+    const m = [...document.querySelectorAll('.slModal.mnSum')].find(vis);
+    if (m) {
+      const tiles = [...m.querySelectorAll('.mnSumTile')]
+        .map((t) => (t.innerText || '').replace(/\\n+/g, ' | '));
+      const close = [...m.querySelectorAll('button')]
+        .find((b) => /^FECHAR$/i.test((b.innerText || '').trim()));
+      if (close) { close.click(); await sl(500); }
+      return {ok: true, detail: tiles};
+    }
+    await sl(300);
+  }
+  return {ok: false, why: 'sem_resumo'};
+}"""
+
+CLOSE_PANEL_JS = """async () => {
+  const w = document.querySelector('.slWin.slPanel-mining');
+  if (w) { const x = w.querySelector('.slWinClose'); if (x) x.click(); }
+  return {ok: true};
+}"""
+
+# Liga o AUTO (rotina desligada no meio da viagem: o herói segue minerando sozinho).
+AUTO_ON_JS = """async () => {
+  const b = document.querySelector('button.mnAuto');
+  if (!b) return {ok: false, why: 'sem_auto'};
+  const on = b.getAttribute('aria-pressed') === 'true'
+    || (!b.classList.contains('off') && !/Desligado/.test(b.innerText));
+  if (!on) b.click();
+  return {ok: true};
+}"""
+
+# Caído na Praça (PvP). Visto em 08/12 (caiu 2 vezes seguidas para o mesmo caçador, Nv 463, ~1 min
+# depois de renascer na mesma sala): `.slPvpDownBox.mnDown` "VOCÊ CAIU | DERRUBADO POR | ... | CAIU
+# DA SUA BAG | ..." com `.mnDownRise` (Renascer), `.mnDownSwap` ("Trocar de sala em 29s", desligado
+# até poder) e `.mnDownLeave` (Sair da mina). O bilhete corre caído. Com `swap`, espera o "Trocar de
+# sala" (até `waitMs`) e troca, para sair de perto de quem derrubou; o jogo não troca com pedra rara
+# na bag ("não com pedra rara ou Coração na bag"): sem trocar, renasce na mesma sala.
+RISE_JS = """async ({swap, waitMs}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const box = () => [...document.querySelectorAll('.mnDown')].find(vis) || null;
+  const text = (e) => ((e && e.innerText) || '').replace(/\\n+/g, ' | ').slice(0, 300);
+  let b = box();
+  if (!b) return {ok: false, why: 'nao_caido'};
+  const seen = text(b);
+  if (swap) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < waitMs) {
+      b = box();
+      if (!b) return {ok: true, why: 'levantou', detail: [seen]};
+      const sw = b.querySelector('.mnDownSwap');
+      if (sw && !sw.disabled && !sw.classList.contains('slBtn-busy')) {
+        sw.click();
+        for (let i = 0; i < 12 && box(); i += 1) await sl(500);
+        if (!box()) return {ok: true, why: 'trocou_de_sala', detail: [seen]};
+        break;
+      }
+      await sl(500);
+    }
+  }
+  b = box();
+  if (!b) return {ok: true, why: 'levantou', detail: [seen]};
+  const rise = b.querySelector('.mnDownRise') || [...b.querySelectorAll('button')]
+    .find((x) => /^Renascer$/i.test((x.innerText || '').trim()));
+  if (!rise) return {ok: false, why: 'sem_renascer', detail: [seen]};
+  rise.click();
+  await sl(1200);
+  return {ok: !box(), why: 'renasceu', detail: [seen]};
+}"""
+
+
+@dataclass(frozen=True, slots=True)
+class MineState:
+    in_mine: bool = False
+    pvp: bool = False
+    afk: bool = False
+    modals: tuple[str, ...] = ()
+    plate: str = ""
+    card: str = ""
+    down: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    ok: bool
+    why: str = ""
+    in_mine: bool = True
+    phase: str = ""
+    card: str = ""
+    rares: dict[str, int] = field(default_factory=dict)
+    loads: int = 0
+    bag: dict[str, int] = field(default_factory=dict)
+    log: tuple[str, ...] = ()
+
+
+class MineUI:
+    def __init__(self, page: Page) -> None:
+        self._page = page
+
+    async def hook(self, reset: str = "") -> tuple[bool, str]:
+        raw = await self._page.evaluate(HOOK_JS, {"reset": reset})
+        if not isinstance(raw, dict):
+            return False, "resposta_invalida"
+        return bool(raw.get("ok")), str(raw.get("why") or "")
+
+    async def state(self) -> MineState:
+        raw = await self._page.evaluate(STATE_JS, {"benign": BENIGN_MODALS})
+        if not isinstance(raw, dict):
+            return MineState()
+        return MineState(
+            in_mine=bool(raw.get("inMine")),
+            pvp=bool(raw.get("pvp")),
+            afk=bool(raw.get("afk")),
+            modals=tuple(str(m) for m in raw.get("modals") or ()),
+            plate=str(raw.get("plate") or ""),
+            card=str(raw.get("card") or ""),
+            down=bool(raw.get("down")),
+        )
+
+    async def step(
+        self, focus: str, load: float, speed: float, slack: float, fill: tuple[str, ...]
+    ) -> Step:
+        arg = {"focus": focus, "load": load, "speed": speed, "slack": slack, "fill": list(fill)}
+        raw = await self._page.evaluate(STEP_JS, arg)
+        if not isinstance(raw, dict):
+            return Step(False, "resposta_invalida")
+        return Step(
+            ok=bool(raw.get("ok")),
+            why=str(raw.get("why") or ""),
+            in_mine=raw.get("inMine") is not False,
+            phase=str(raw.get("phase") or ""),
+            card=str(raw.get("card") or ""),
+            rares=_counts(raw.get("rares")),
+            loads=int(raw.get("loads") or 0),
+            bag=_counts(raw.get("bag")),
+            log=tuple(str(x) for x in raw.get("log") or ()),
+        )
+
+    async def rise(self, swap: bool = True, wait_ms: int = 35_000) -> Result:
+        return _result(await self._page.evaluate(RISE_JS, {"swap": swap, "waitMs": wait_ms}))
+
+    async def enter_red(self) -> Result:
+        return _result(await self._page.evaluate(ENTER_RED_JS, {"benign": BENIGN_MODALS}))
+
+    async def stance(self, war: bool) -> Result:
+        return _result(await self._page.evaluate(STANCE_JS, {"war": war}))
+
+    async def summary(self, wait_ms: int = 8000) -> Result:
+        return _result(await self._page.evaluate(SUMMARY_JS, wait_ms))
+
+    async def close_panel(self) -> Result:
+        return _result(await self._page.evaluate(CLOSE_PANEL_JS))
+
+    async def auto_on(self) -> Result:
+        return _result(await self._page.evaluate(AUTO_ON_JS))
+
+
+def _counts(raw: object) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): int(v) for k, v in raw.items() if isinstance(v, (int, float))}

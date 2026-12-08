@@ -130,6 +130,9 @@ class RoutinesIn(BaseModel):
     gold_profit: bool | None = None
     brain: bool | None = None
     brain_auto: bool | None = None
+    # Mina vermelha (08/12): a chave e a hora da viagem do dia (Brasília, 0 a 23).
+    mine: bool | None = None
+    mine_hour: int | None = Field(default=None, ge=0, le=23)
 
 
 class BrainAskIn(BaseModel):
@@ -446,7 +449,8 @@ def build_router(settings: Settings) -> APIRouter:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
         try:
             await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit,
-                                           body.brain, body.brain_auto)  # fmt: skip
+                                           body.brain, body.brain_auto, body.mine,
+                                           body.mine_hour)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:

@@ -14,12 +14,12 @@ from typing import Any
 import pytest
 
 from app.market import modals, ui
-from app.routines import dungeon_ui
+from app.routines import dungeon_ui, mine_ui
 
 NODE = shutil.which("node")
 SCRIPTS = {
     f"{mod.__name__}.{name}": value
-    for mod in (ui, dungeon_ui)
+    for mod in (ui, dungeon_ui, mine_ui)
     for name, value in vars(mod).items()
     if name.endswith("_JS") and isinstance(value, str)
 }
@@ -42,7 +42,7 @@ def test_every_script_is_a_function() -> None:
         assert script.lstrip().startswith(("async (", "(", "() =>")), name
 
 
-@pytest.mark.parametrize("module", [ui, dungeon_ui], ids=["ui", "dungeon_ui"])
+@pytest.mark.parametrize("module", [ui, dungeon_ui, mine_ui], ids=["ui", "dungeon_ui", "mine_ui"])
 def test_script_sources_have_no_invalid_escapes(module: object) -> None:
     # `\s` sem dobrar numa string Python só gera aviso hoje (e erro no Python futuro); 29/11.
     path = Path(str(getattr(module, "__file__", "")))
