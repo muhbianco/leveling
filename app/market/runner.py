@@ -505,13 +505,16 @@ class MarketRunner:
             logger.info("market history did not arrive in %.0f s", HISTORY_WAIT_S)
 
     async def _record_study(self) -> None:
-        """Grava no estudo o book que a olhada leu e o histórico, se chegou um novo."""
+        """Grava no estudo o book que a olhada leu, as nossas vendas de câmbio com quem levou e o
+        histórico, se chegou um novo."""
         if self._study is None:
             return
         study, view = self._study, self.feed.view
         try:
             await asyncio.to_thread(study.record_book, view.book_at, view.book,
                                     view.book_truncated, view.hunter)  # fmt: skip
+            if view.mine_at:
+                await asyncio.to_thread(study.record_fills, view.mine_at, view.mine)
             if view.history_at > self._tape_at:
                 self._tape_at = view.history_at
                 sales = [model.sale(x) for x in view.history]

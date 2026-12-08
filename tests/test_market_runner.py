@@ -342,10 +342,20 @@ def events(w: World) -> list[str]:
 
 
 def tape_sale(sid: int, at_ms: int) -> dict[str, Any]:
+    # O Histórico público vem sem vendedor nem comprador (08/12, ao vivo).
     return {"id": str(sid), "listing_id": "599428", "kind": "MARKET_KIND_EXCHANGE",
             "currency": "MARKET_CURRENCY_DIAMOND", "quantity": "8800011", "unit_price": "800001",
-            "total": "11", "sold_at_ms": str(at_ms), "seller_name": "mear",
-            "buyer_name": "paradox69"}  # fmt: skip
+            "total": "11", "sold_at_ms": str(at_ms), "seller_name": "",
+            "buyer_name": ""}  # fmt: skip
+
+
+def sold_exchange(lid: int, buyer: str) -> dict[str, Any]:
+    """A nossa compra de 💎 vendida, como vem em "Minhas vendas" (com o comprador)."""
+    return {"id": str(lid), "kind": "MARKET_KIND_EXCHANGE", "status": "MARKET_STATUS_SOLD",
+            "currency": "MARKET_CURRENCY_DIAMOND", "quantity": "8800011", "total": "11",
+            "def_id": "cambio:gold", "seller_name": "mear", "buyer_name": buyer, "mine": True,
+            "created_at_ms": "1799999000000", "expires_at_ms": "1800085400000",
+            "closed_at_ms": "1799999900000"}  # fmt: skip
 
 
 def study_rows(path: Path, sql: str) -> list[Any]:
@@ -381,6 +391,7 @@ async def test_the_study_keeps_every_book_read_and_the_history_every_10_min(
 ) -> None:
     w = studied
     w.browser.history = [tape_sale(1, 1_799_999_000_000)]
+    w.browser.extra_mine.append(sold_exchange(599428, "paradox69"))
     await w.runner.tick()
     assert w.browser.calls[1:] == ["open", "tab:Câmbio", "tab:Minhas vendas",
                                    "tab:Histórico", "close"]  # fmt: skip
@@ -394,8 +405,14 @@ async def test_the_study_keeps_every_book_read_and_the_history_every_10_min(
     assert "tab:Histórico" in w.browser.calls
     db = tmp_path / "study.db"
     assert len(study_rows(db, "SELECT at FROM book_reads")) == 3
-    assert study_rows(db, "SELECT id, seller, buyer FROM tape ORDER BY id") == [
-        (1, "mear", "paradox69"), (2, "mear", "paradox69")]  # fmt: skip
+    assert study_rows(db, "SELECT id, listing_id, seller, buyer FROM tape ORDER BY id") == [
+        (1, 599428, "", ""), (2, 599428, "", "")]  # fmt: skip
+    # Quem levou a nossa sai de "Minhas vendas", uma vez só, por mais olhadas que a mostrem (a
+    # captura de "Minhas vendas" do laboratório já traz 35 ordens de câmbio vendidas, com nome).
+    assert study_rows(db, "SELECT listing_id, side, diamonds, gold, buyer, closed_ms "
+                          "FROM our_fills WHERE listing_id = 599428") == [
+        (599428, "compra", 11, 8_800_011, "paradox69", 1_799_999_900_000)]  # fmt: skip
+    assert study_rows(db, "SELECT COUNT(*), SUM(buyer <> '') FROM our_fills") == [(36, 36)]
     assert [r[0] for r in study_rows(db, "SELECT new FROM tape_reads ORDER BY at")] == [1, 1]
     assert study_rows(db, "SELECT value FROM meta WHERE key = 'hunter'") == [("mear",)]
     assert study_rows(db, "SELECT COUNT(*) FROM book_orders")[0][0] > 0

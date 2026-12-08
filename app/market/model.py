@@ -20,6 +20,7 @@ EXCHANGE = "MARKET_KIND_EXCHANGE"
 GOLD = "MARKET_CURRENCY_GOLD"
 DIAMOND = "MARKET_CURRENCY_DIAMOND"
 ACTIVE = "MARKET_STATUS_ACTIVE"
+SOLD = "MARKET_STATUS_SOLD"
 ORDER_OPEN = "MARKET_ORDER_STATUS_OPEN"
 
 STONE = "pedra-encantamento"
@@ -133,6 +134,8 @@ class Listing:
     closed_ms: int
     deposit: int
     seller: str = ""
+    # Só no anúncio vendido da própria conta ("Minhas vendas"); o Histórico público vem sem nomes.
+    buyer: str = ""
     offer_only: bool = False
     mine: bool = False
 
@@ -157,6 +160,7 @@ def listing(raw: Mapping[str, Any]) -> Listing:
         closed_ms=as_int(raw.get("closed_at_ms")),
         deposit=as_int(raw.get("deposit")),
         seller=as_str(raw.get("seller_name")),
+        buyer=as_str(raw.get("buyer_name")),
         offer_only=bool(raw.get("offer_only")),
         mine=bool(raw.get("mine")),
     )
@@ -206,8 +210,10 @@ def buy_order(raw: Mapping[str, Any]) -> BuyOrder:
 @dataclass(frozen=True, slots=True)
 class Sale:
     """Uma venda do mercado inteiro (`MarketSale`, aba Histórico: as últimas 100). `seller` é quem
-    anunciou e `buyer` quem levou. No câmbio os campos seguem o anúncio (como o fill do livro: na
-    compra de 💎, `quantity` é o ouro e `total` os 💎); o estudo guarda crus e deriva depois."""
+    anunciou e `buyer` quem levou, mas o jogo manda os dois vazios no Histórico público (visto ao
+    vivo em 08/12, 100 de 100); quem levou a nossa vem no anúncio de "Minhas vendas". No câmbio os
+    campos seguem o anúncio (como o fill do livro: na compra de 💎, `quantity` é o ouro e `total`
+    os 💎); o estudo guarda crus e deriva depois."""
 
     id: int
     listing_id: int

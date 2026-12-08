@@ -247,7 +247,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     A cada olhada grava o book em `slots/<n>/study.db`, um arquivo à parte do `market.db`: cada
     ordem da 1ª à última vez vista, o nível de verdade de cada lado e quando sumiu. A cada 10 min
     a olhada abre também a aba Histórico (~3 s), que traz as últimas 100 vendas do mercado
-    inteiro, com vendedor e comprador. Retenção de 60 dias. Se a gravação falhar, avisa uma vez
+    inteiro (sem nomes: o jogo os manda vazios), e as nossas ordens de câmbio vendidas entram com
+    o comprador, tirado de "Minhas vendas". Retenção de 60 dias. Se a gravação falhar, avisa uma vez
     e o trading segue. Relatório (só leitura, com o keeper no ar):
     `docker exec <container> python -m app.market.study_report --db /data/slots/1/study.db --days 7`.
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);

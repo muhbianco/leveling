@@ -14,9 +14,12 @@ rollback de imagem continua livre e o arquivo pode ser apagado sem perda nenhuma
   com ele desligado ou pausado pelas masmorras);
 - `book_orders`: cada ordem vista no câmbio, da 1ª à última vez, o nível de verdade do lado dela
   quando apareceu e quando sumiu antes de vencer;
-- `tape`: as vendas do mercado inteiro (aba Histórico, com vendedor e comprador). Ordem sumida com
-  venda aqui foi enchida (e por quem); sem venda, foi cancelada ou trocada;
-- `tape_reads`: cada leitura do histórico, para saber se 100 vendas bastam entre uma e outra.
+- `tape`: as vendas do mercado inteiro (aba Histórico). O jogo manda vendedor e comprador vazios
+  (08/12, ao vivo), mas o `listing_id` é o id da ordem: ordem sumida com venda aqui foi enchida;
+  sem venda, foi cancelada ou trocada. O volume do câmbio inteiro também sai daqui;
+- `tape_reads`: cada leitura do histórico, para saber se 100 vendas bastam entre uma e outra;
+- `our_fills`: as nossas ordens de câmbio vendidas, com quem levou (o anúncio vendido de "Minhas
+  vendas" traz o comprador). É daqui que sai a isca: quem soltou uma ordem e depois encheu a nossa.
 
 Métodos síncronos (o runner chama com `asyncio.to_thread`), uma conexão com lock, como o livro.
 """
@@ -32,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.market import engine
-from app.market.model import ExchangeOrder, Sale, Side
+from app.market.model import SOLD, ExchangeOrder, Listing, Sale, Side, exchange_order
 
 KEEP_S = 60 * 86_400
 # A aba Histórico traz as últimas 100 vendas. Leitura cheia cuja venda mais velha é mais nova que a
@@ -99,6 +102,16 @@ CREATE TABLE IF NOT EXISTS tape_reads (
     newest_ms INTEGER,
     gap INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS our_fills (
+    listing_id INTEGER PRIMARY KEY,
+    side TEXT NOT NULL CHECK (side IN ('compra', 'venda')),
+    diamonds INTEGER NOT NULL,
+    gold INTEGER NOT NULL,
+    buyer TEXT NOT NULL,
+    closed_ms INTEGER NOT NULL,
+    seen_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS our_fills_closed ON our_fills (closed_ms);
 """
 
 
@@ -258,3 +271,27 @@ class MarketStudy:
             c.execute("DELETE FROM tape WHERE seen_at < ?", (at - KEEP_S,))
             c.execute("DELETE FROM tape_reads WHERE at < ?", (at - KEEP_S,))
         return TapeRead(at, len(sales), new, gap)
+
+    def record_fills(self, at: float, mine: Sequence[Listing]) -> int:
+        """As nossas ordens de câmbio vendidas que "Minhas vendas" mostra, com quem levou. A mesma
+        venda vista de novo não entra outra vez. Devolve quantas entraram agora."""
+        rows = []
+        for x in mine:
+            if x.status != SOLD:
+                continue
+            got = exchange_order({"kind": x.kind, "currency": x.currency,
+                                  "quantity": x.quantity, "total": x.total})  # fmt: skip
+            if got is None:
+                continue
+            closed = x.closed_ms or int(at * 1000)
+            rows.append((x.id, got.side.value, got.diamonds, got.gold, x.buyer, closed, at))
+        with self._tx() as c:
+            before = c.total_changes
+            c.executemany(
+                "INSERT OR IGNORE INTO our_fills (listing_id, side, diamonds, gold, buyer, "
+                "closed_ms, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            new = c.total_changes - before
+            c.execute("DELETE FROM our_fills WHERE seen_at < ?", (at - KEEP_S,))
+        return new

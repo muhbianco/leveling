@@ -10,10 +10,11 @@ O que ele responde, para a decisão de "encher a ordem do outro" (dono, 08/12):
   abaixo do da venda, quando apareceram. Para cada uma: quanto durou, como acabou (enchida por
   quem, trocada por outra do mesmo jogador, cancelada, vencida, aberta) e quanto daria tomá-la
   (lance solto: vender nele e recomprar 1 acima do nível; venda solta: comprar nela e revender
-  1 abaixo do nível);
+  1 abaixo do nível). Quem encheu a dos outros não aparece: o Histórico público vem sem nomes;
 - por jogador: quem solta ordens assim, quantas troca logo, quantas alguém enche;
-- quem enche as nossas ordens e se tinha uma ordem solta pouco antes (o padrão da isca de 08/12:
-  sobe o lance, o robô vai atrás, ele baixa e vende na nossa).
+- a nossa fatia do câmbio (💎 das nossas ordens enchidas contra o volume do Histórico);
+- quem enche as nossas ordens (de "Minhas vendas") e se tinha uma ordem solta pouco antes (o
+  padrão da isca de 08/12: sobe o lance, o robô vai atrás, ele baixa e vende na nossa).
 """
 
 from __future__ import annotations
@@ -299,47 +300,61 @@ def sellers_section(loose: Sequence[Loose]) -> list[str]:
     return out
 
 
-def ours_section(
-    conn: sqlite3.Connection, since: float, hunter: str | None, loose: Sequence[Loose]
-) -> list[str]:
-    if not hunter:
-        return ["## Quem enche as nossas", "- sem o nome do caçador no estudo ainda"]
+def ours_section(conn: sqlite3.Connection, since: float, loose: Sequence[Loose]) -> list[str]:
     rows = conn.execute(
-        "SELECT sold_at_ms, buyer, currency, quantity, total FROM tape "
-        "WHERE kind = ? AND sold_at_ms >= ? AND seller = ? COLLATE NOCASE ORDER BY sold_at_ms",
-        (EXCHANGE, since * 1000, hunter),
+        "SELECT listing_id, side, diamonds, gold, buyer, closed_ms FROM our_fills "
+        "WHERE closed_ms >= ? ORDER BY closed_ms",
+        (since * 1000,),
     ).fetchall()
+    out = ["## Quem enche as nossas ordens de câmbio", *_share(conn, since)]
     if not rows:
-        return ["## Quem enche as nossas", "- nenhuma ordem nossa no histórico do período"]
+        return [*out, "- nenhuma ordem nossa vendida no período"]
     by_buyer: Counter[str] = Counter()
     baits: list[str] = []
     for r in rows:
-        got = exchange_trade(r["currency"], r["quantity"], r["total"])
-        if got is None:
-            continue
-        side, diamonds, gold = got
-        at = r["sold_at_ms"] / 1000
-        by_buyer[r["buyer"]] += diamonds
+        side, diamonds, buyer = Side(r["side"]), int(r["diamonds"]), str(r["buyer"])
+        at = r["closed_ms"] / 1000
+        by_buyer[buyer or "?"] += diamonds
         lure = next(
             (x for x in loose
-             if x.seller.casefold() == str(r["buyer"]).casefold() and x.side is side
+             if buyer and x.seller.casefold() == buyer.casefold() and x.side is side
              and at - BAIT_WINDOW_S <= x.first_seen <= at),
             None,
         )  # fmt: skip
         if lure is not None:
             baits.append(
-                f"- {_when(at)}: {r['buyer']} levou {diamonds}💎 da nossa {side.value} a "
-                f"{_br(gold / diamonds)}; {_when(lure.first_seen)} ele tinha uma {side.value} "
+                f"- {_when(at)}: {buyer} levou {diamonds}💎 da nossa {side.value} a "
+                f"{_br(r['gold'] / diamonds)}; {_when(lure.first_seen)} ele tinha uma {side.value} "
                 f"solta a {_br(lure.unit)} ({_pct(lure.gap)} fora)"
             )
-    out = [
-        "## Quem enche as nossas ordens de câmbio",
-        "- por 💎: " + ", ".join(f"{b} {n}" for b, n in by_buyer.most_common(10)),
-    ]
+    out.append("- por 💎: " + ", ".join(f"{b} {n}" for b, n in by_buyer.most_common(10)))
     out += ["", "Isca provável (encheu a nossa depois de soltar uma do mesmo lado):", *baits]
     if not baits:
         out.append("- nenhuma")
     return out
+
+
+def _share(conn: sqlite3.Connection, since: float) -> list[str]:
+    """💎 do câmbio que trocaram de mão no Histórico do período e quanto disso foi ordem nossa."""
+    ours = {int(r["listing_id"]) for r in conn.execute(
+        "SELECT listing_id FROM our_fills WHERE closed_ms >= ?", (since * 1000,)
+    )}  # fmt: skip
+    total = mine = 0
+    for r in conn.execute(
+        "SELECT listing_id, currency, quantity, total FROM tape WHERE kind = ? AND sold_at_ms >= ?",
+        (EXCHANGE, since * 1000),
+    ):
+        got = exchange_trade(r["currency"], r["quantity"], r["total"])
+        if got is None:
+            continue
+        total += got[1]
+        if int(r["listing_id"]) in ours:
+            mine += got[1]
+    if not total:
+        return ["- fatia do câmbio: sem vendas de câmbio no Histórico do período"]
+    return [
+        f"- fatia do câmbio: {mine}💎 de {total}💎 vendidos no Histórico ({_pct(mine / total)})"
+    ]
 
 
 def tape_sample(conn: sqlite3.Connection) -> list[str]:
@@ -363,8 +378,6 @@ def tape_sample(conn: sqlite3.Connection) -> list[str]:
 
 def report(conn: sqlite3.Connection, now: float, days: float = 7.0) -> str:
     since = now - days * DAY_S
-    row = conn.execute("SELECT value FROM meta WHERE key = 'hunter'").fetchone()
-    hunter = None if row is None else str(row["value"])
     loose = loose_orders(conn, since)
     parts = [
         f"# Estudo do mercado: últimos {days:g} dias (até {_when(now)})",
@@ -377,7 +390,7 @@ def report(conn: sqlite3.Connection, now: float, days: float = 7.0) -> str:
         "",
         *sellers_section(loose),
         "",
-        *ours_section(conn, since, hunter, loose),
+        *ours_section(conn, since, loose),
         "",
         *tape_sample(conn),
     ]

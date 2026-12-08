@@ -669,27 +669,34 @@ pivô dentro desses tetos, nunca além.
       ordens novas e sumidas.
     - `book_orders`: cada ordem vista, com jogador, tamanho, preço, 1ª e última vez vista, o nível
       do lado dela e o topo do outro lado quando apareceu, e quando sumiu antes de vencer.
-    - `tape`: a aba Histórico (últimas 100 vendas do mercado inteiro, com vendedor e comprador),
-      lida a cada 10 min (~3 s a mais na olhada). Ordem sumida com venda aqui foi enchida, e o
-      histórico diz por quem. Sem venda, foi cancelada ou trocada.
+    - `tape`: a aba Histórico (últimas 100 vendas do mercado inteiro), lida a cada 10 min (~3 s a
+      mais na olhada). O jogo manda vendedor e comprador vazios (1ª leitura ao vivo, 08/12 11:25:
+      100 de 100 sem nome), mas o `listing_id` é o id da ordem do book: ordem sumida com venda
+      aqui foi enchida; sem venda, foi cancelada ou trocada. Quem encheu a dos outros não se sabe.
+      As 100 vendas cobriram 1 h do mercado inteiro (13:24 a 14:24 UTC).
     - `tape_reads`: cada leitura do histórico, com `gap` quando 100 vendas não cobriram o
       intervalo (aí a leitura fica mais frequente).
+    - `our_fills` (08/12, depois da 1ª leitura): as nossas ordens de câmbio vendidas, com o
+      comprador, tiradas de "Minhas vendas" (o anúncio vendido da própria conta traz o nome; a
+      captura do laboratório tem 35 assim). É a fonte da isca.
   - **Relatório** (`python -m app.market.study_report --db /data/slots/1/study.db --days 7`, só
     leitura):
     - cobertura por hora;
     - perfil por hora do dia (níveis, spread, profundidade, negócios por dia);
-    - ordens soltas (mais de 2,5% fora do nível do lado delas): duração, fim (enchida por quem,
-      trocada por outra do mesmo jogador, cancelada, vencida) e quanto daria tomar cada uma
-      contra o nível;
+    - ordens soltas (mais de 2,5% fora do nível do lado delas): duração, fim (enchida, trocada
+      por outra do mesmo jogador, cancelada, vencida) e quanto daria tomar cada uma contra o
+      nível;
     - quem solta ordens assim;
-    - quem enche as nossas, com "isca provável" quando quem encheu tinha uma ordem solta do mesmo
-      lado na hora anterior.
+    - a nossa fatia do câmbio: 💎 das nossas ordens enchidas contra os 💎 do Histórico;
+    - quem enche as nossas (`our_fills`), com "isca provável" quando quem encheu tinha uma ordem
+      solta do mesmo lado na hora anterior.
   - **Buracos conhecidos:**
     - sem olhada não há dado: mercado desligado, keeper desligado, pausa das masmorras;
     - a ordem que nasce e some entre duas olhadas não aparece;
-    - a convenção dos campos de uma venda de câmbio no histórico (ouro × 💎 em `quantity` e
-      `total`) segue a do anúncio e ainda não foi vista ao vivo. A amostra crua no fim do
-      relatório serve para conferir.
+    - a convenção dos campos de uma venda de câmbio no histórico segue a do anúncio (vista ao
+      vivo em 08/12: em ouro, `quantity` = 💎 e `total` = ouro; em 💎, `quantity` = ouro e
+      `total` = 💎; `unit_price` = `total`, não o preço por 💎);
+    - quem encheu a ordem dos outros (o Histórico não diz).
   - **Para decidir em ~15/12:** quantas ordens soltas por dia e de que tamanho; quanto duram (dá
     para tomar na mesma olhada?); quanto renderiam; se somem enchidas por outros (concorrência)
     ou trocadas (isca); quem são os repetentes; e o risco de tomar: vender cristal num lance

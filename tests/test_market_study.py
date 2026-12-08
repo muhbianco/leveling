@@ -8,7 +8,18 @@ from pathlib import Path
 import pytest
 
 from app.market import study_report
-from app.market.model import ACTIVE, DIAMOND, EXCHANGE, ExchangeOrder, Sale, Side
+from app.market.model import (
+    ACTIVE,
+    DIAMOND,
+    EXCHANGE,
+    GOLD,
+    ITEM,
+    SOLD,
+    ExchangeOrder,
+    Listing,
+    Sale,
+    Side,
+)
 from app.market.study import MarketStudy, real_level
 
 T0 = 1_800_000_000.0
@@ -27,8 +38,16 @@ def order(side: Side, diamonds: int, unit: int, seller: str, oid: int | None = N
 def sale(sid: int, sold_at: float, listing_id: int = 0) -> Sale:
     return Sale(id=sid, listing_id=listing_id, kind=EXCHANGE, def_id="", currency=DIAMOND,
                 quantity=7_102_010, unit_price=710_201, total=10, fee=0, net=10,
-                sold_at_ms=int(sold_at * 1000), seller="jamira", buyer="x",
+                sold_at_ms=int(sold_at * 1000), seller="", buyer="",
                 buy_order_id=0)  # fmt: skip
+
+
+def mine(lid: int, status: str, currency: str, quantity: int, total: int, buyer: str = "",
+         closed_at: float = 0.0, kind: str = EXCHANGE) -> Listing:  # fmt: skip
+    return Listing(id=lid, kind=kind, status=status, name="", def_id="", currency=currency,
+                   unit_price=0, quantity=quantity, total=total, created_ms=int(T0 * 1000),
+                   expires_ms=int((T0 + 86_400) * 1000), closed_ms=int(closed_at * 1000),
+                   deposit=0, seller="mear", buyer=buyer, mine=True)  # fmt: skip
 
 
 @pytest.fixture
@@ -115,11 +134,36 @@ def paradox_db(study: MarketStudy) -> None:
     swapped = order(Side.BID, 10, 720_000, "paradox69", oid=51)
     study.record_book(T0 + 600, [*base, swapped, high], truncated=False, hunter="mear")
     study.record_book(T0 + 900, [*base, swapped], truncated=False, hunter="mear")
+    # O Histórico vem sem nomes; quem levou a nossa vem de "Minhas vendas".
     filled = Sale(id=9, listing_id=61, kind=EXCHANGE, def_id="", currency=DIAMOND,
                   quantity=8_800_011, unit_price=800_001, total=11, fee=0, net=11,
-                  sold_at_ms=int((T0 + 870) * 1000), seller="mear", buyer="paradox69",
+                  sold_at_ms=int((T0 + 870) * 1000), seller="", buyer="",
                   buy_order_id=0)  # fmt: skip
-    study.record_tape(T0 + 900, [filled])
+    other = Sale(id=10, listing_id=40, kind=EXCHANGE, def_id="", currency=GOLD, quantity=33,
+                 unit_price=29_680_200, total=29_680_200, fee=0, net=29_680_200,
+                 sold_at_ms=int((T0 + 880) * 1000), seller="", buyer="",
+                 buy_order_id=0)  # fmt: skip
+    study.record_tape(T0 + 900, [filled, other])
+    study.record_fills(T0 + 900, [mine(61, SOLD, DIAMOND, 8_800_011, 11, "paradox69",
+                                       T0 + 870)])  # fmt: skip
+
+
+def test_our_sold_exchange_orders_keep_who_took_them(study: MarketStudy, tmp_path: Path) -> None:
+    seen = [
+        mine(61, SOLD, DIAMOND, 8_800_011, 11, "paradox69", T0 + 870),  # compra de 💎
+        mine(62, SOLD, GOLD, 10, 8_990_000, "sardinha", T0 + 880),  # venda de 💎
+        mine(63, ACTIVE, GOLD, 10, 9_000_000),  # aberta: ainda não
+        mine(64, SOLD, GOLD, 5, 1_750_000, "x", T0 + 890, kind=ITEM),  # item, não câmbio
+        mine(65, SOLD, GOLD, 0, 0, "y", T0 + 890),  # não fecha: fora
+    ]
+    assert study.record_fills(T0 + 900, seen) == 2
+    assert study.record_fills(T0 + 1200, seen) == 0  # a mesma venda na olhada seguinte
+    got = rows(tmp_path / "study.db", "SELECT listing_id, side, diamonds, gold, buyer, closed_ms "
+                                      "FROM our_fills ORDER BY listing_id")  # fmt: skip
+    assert [tuple(r) for r in got] == [
+        (61, "compra", 11, 8_800_011, "paradox69", int((T0 + 870) * 1000)),
+        (62, "venda", 10, 8_990_000, "sardinha", int((T0 + 880) * 1000)),
+    ]
 
 
 def test_report_finds_the_loose_bid_its_swap_and_the_bait(
@@ -143,6 +187,7 @@ def test_report_finds_the_loose_bid_its_swap_and_the_bait(
     )
     assert "paradox69 levou 11💎 da nossa compra a 800.001" in text
     assert "ele tinha uma compra solta a 800.000 (12,6% fora)" in text
+    assert "- fatia do câmbio: 11💎 de 44💎 vendidos no Histórico (25,0%)" in text
     assert "- leituras do book: 4" in text
 
 
