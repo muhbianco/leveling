@@ -90,6 +90,10 @@ FLAG_OFF = "rotina de masmorras desligada no painel"
 # (30/11: a volta depois de desligar avisava "chaves gastas" com 39 chaves na bolsa).
 KEYS_SPENT = "chaves gastas"
 TURNED_OFF = "chave desligada no painel"
+# A mina vermelha na vez (dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e faca somente
+# mineracao, ateh acabar. depois volte as rotinas que ja estavam"): as masmorras terminam a viagem
+# como ao desligar a chave, mas a chave fica ligada e elas voltam quando a mina acabar.
+MINE_TURN = "vez da mina vermelha"
 NO_KEYS_CHECK_S = 300.0
 POLL_S = 1.0
 ENTER_CONFIRM_S = 10.0
@@ -247,11 +251,13 @@ class DungeonRunner:
 
     async def tick(self) -> float:
         reason = self._gate()
-        if reason == FLAG_OFF and self._base_gate() is None:
+        cause = self._wind_cause(reason)
+        if cause is not None:
             # Desligada no painel com a viagem pela metade (dono, 30/11: "vou parar a masmorra,
-            # acompanha se ele volta pra caçada"): termina a viagem antes de parar.
+            # acompanha se ele volta pra caçada"), ou a vez da mina vermelha: termina a viagem
+            # antes de parar.
             try:
-                wound = await self._wind_down()
+                wound = await self._wind_down(cause)
             except (PlaywrightError, TimeoutError) as exc:
                 self.active = False
                 await self._set("erro", f"tela interrompida ({type(exc).__name__})")
@@ -260,7 +266,8 @@ class DungeonRunner:
                 return wound
         if reason is not None:
             self.active = False
-            await self._set("parado", reason)
+            # A vez da mina é espera, não parada: a chave segue ligada.
+            await self._set("esperando" if cause == MINE_TURN else "parado", reason)
             return GATE_CHECK_S
         try:
             return await self._step()
@@ -281,6 +288,16 @@ class DungeonRunner:
         holder = self._blocked_by()
         if holder is not None:
             return f"masmorra ligada na instância {holder}: uma vaga por vez"
+        return None
+
+    def _wind_cause(self, reason: str | None) -> str | None:
+        """Por que a viagem pela metade termina agora: a chave desligada ou a vez da mina."""
+        if reason is None or self._base_gate() is not None:
+            return None
+        if reason == FLAG_OFF:
+            return TURNED_OFF
+        if self._busy_with() is not None:
+            return MINE_TURN
         return None
 
     def _base_gate(self) -> str | None:
@@ -486,7 +503,7 @@ class DungeonRunner:
         await self._finish("caçando", f"de volta à {where}", cause)
         return GATE_CHECK_S
 
-    async def _wind_down(self) -> float | None:
+    async def _wind_down(self, cause: str = TURNED_OFF) -> float | None:
         """A chave foi desligada no painel no meio da viagem (herói tirado da caçada, ou que
         começou na cidade e gastou chave). Numa masmorra de chefe espera a luta em andamento acabar
         (a chave dela já foi gasta) e sai; na de grupo sai na hora (o auto-masmorra seguiria
@@ -497,9 +514,9 @@ class DungeonRunner:
         # A tela é do mercado enquanto ele olha (03/12: ele pode estar no meio de uma olhada
         # começada durante o auto-masmorra): a saída espera a vez.
         async with self._ui_lock:
-            return await self._wind_down_now()
+            return await self._wind_down_now(cause)
 
-    async def _wind_down_now(self) -> float | None:
+    async def _wind_down_now(self, cause: str = TURNED_OFF) -> float | None:
         hud = await self._hud()
         if hud.afk or hud.modals or hud.in_mine or (hud.in_arena and not hud.in_dungeon):
             return None
@@ -510,7 +527,7 @@ class DungeonRunner:
             return None
         self.active = True
         if hud.in_hunt and hud.in_dungeon:
-            await self._set("rodando", "chave desligada no painel: saindo da masmorra para voltar")
+            await self._set("rodando", f"{cause}: saindo da masmorra para voltar")
             if "Auto-masmorra" not in hud.hud:
                 deadline = self._clock() + BOSS_TIMEOUT_S
                 while self._clock() < deadline:
@@ -523,16 +540,21 @@ class DungeonRunner:
                 if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt,
                                                             LEAVE_CONFIRM_S):  # fmt: skip
                     self.active = False
-                    await self._set("erro", "chave desligada: não consegui sair da masmorra "
+                    label = "chave desligada" if cause == TURNED_OFF else cause
+                    await self._set("erro", f"{label}: não consegui sair da masmorra "
                                     f"({left.why or 'continua nela'})")  # fmt: skip
                     return GATE_CHECK_S
-            await self._event("Masmorras: chave desligada no painel; saí da masmorra")
-        return await self._go_back(self._spot, TURNED_OFF)
+            await self._event(f"Masmorras: {cause}; saí da masmorra")
+        return await self._go_back(self._spot, cause)
 
     async def _finish(self, state: str, reason: str, cause: str = KEYS_SPENT) -> None:
         """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave. Se quem
         desligou foi o dono, não avisa de novo."""
         self.active = False
+        if cause == MINE_TURN:
+            # A chave fica ligada: as masmorras voltam quando a mina acabar.
+            await self._set(state, f"{reason}; volto depois da mina vermelha")
+            return
         await self._flags.set(dungeons=False)
         await self._set(state, f"{reason}; rotina desligada")
         if cause == KEYS_SPENT and state not in ("parado", "erro", "sem chaves"):
@@ -592,6 +614,11 @@ class DungeonRunner:
         while True:
             if not self._flags.flags.dungeons:
                 await self._stop(FLAG_OFF)  # a volta é no `_wind_down` do próximo tick
+                return
+            if self._busy_with() is not None:
+                # A vez da mina: a saída é no `_wind_down` do próximo tick, com o `active` ainda
+                # de pé (a mina não entra com o herói na masmorra).
+                await self._set("esperando", f"{MINE_TURN}: saindo da masmorra")
                 return
             hud, waited = await self._look()
             blind += waited

@@ -444,3 +444,33 @@ async def test_flags_keep_the_hour_and_fall_back_to_four(tmp_path: Path) -> None
     path.write_text('{"mine_hour": "x"}', encoding="utf-8")
     flags.load()
     assert flags.flags.mine_hour == 4 and not flags.flags.mine
+
+
+async def test_the_hour_claims_the_hero_until_the_tickets_end(make: Any) -> None:
+    # Dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e faca somente mineracao, ateh
+    # acabar. depois volte as rotinas que ja estavam".
+    w = make(red_tickets=2, ticket_s=120.0)
+    await w.runner.tick()  # 03:00: lê o arquivo do dia e espera
+    assert w.runner.busy_reason() is None
+    w.clock.now = FOUR_AM + 60
+    assert w.runner.busy_reason() == "hora da mina vermelha"
+    seen: list[str | None] = []
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None) -> Any:
+        if script == mui.STEP_JS:
+            seen.append(w.runner.busy_reason())
+        return await original(script, arg)
+
+    w.game.evaluate = spy
+    await run_trip(w)
+    assert seen and all(b == "o herói está na mina vermelha" for b in seen)
+    # Bilhetes acabados e o herói de volta: as masmorras e o mercado voltam.
+    assert w.runner.busy_reason() is None and w.runner.pause_reason() is None
+
+
+async def test_mine_switched_off_never_claims_the_hero(make: Any) -> None:
+    w = make(flags='{"mine": false}')
+    await w.runner.tick()
+    w.clock.now = FOUR_AM + 60
+    assert w.runner.busy_reason() is None

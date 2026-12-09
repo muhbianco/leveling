@@ -259,8 +259,13 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     e o herói volta para a caçada.
   - **Chave desligada no meio:** o herói fica na mina com o AUTO até o bilhete acabar; acabado,
     fecha o resumo e volta para a caçada sem entrar com outro bilhete (já numa caçada, não mexe).
-  - **Enquanto isso** o mercado pausa e as masmorras esperam. A rotina de masmorras também não mexe
-    com o herói na mina por conta do dono (o "Sair" da mina é o botão da caçada e perde o bilhete).
+  - **A mina tem a vez** (dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e faca somente
+    mineracao, ateh acabar. depois volte as rotinas que ja estavam"): da hora marcada até o fim dos
+    bilhetes, a rotina de masmorras termina a viagem do jeito de quando a chave é desligada (espera
+    a luta de chefe acabar; no auto-masmorra sai na hora) e volta para a caçada, mas a chave fica
+    ligada (`MINE_TURN`); o mercado pausa enquanto a mina está com o herói. Acabados os bilhetes,
+    as duas voltam sozinhas. A rotina de masmorras também não mexe com o herói na mina por conta do
+    dono (o "Sair" da mina é o botão da caçada e perde o bilhete).
   - **Medido em 08/12:** portal azul (2 h, com o dono, AUTO e cliques na mão) 5.485 pedrinhas, 5
     âmbar, 3 rubras e 1 lunar; 2º azul (~1 h, com este ciclo) 53 cargas coloridas, 10 âmbar, 3
     lunares e 1 rubra. No vermelho o veio grande dá ~250 pedrinhas e 70% de chance da pedra por

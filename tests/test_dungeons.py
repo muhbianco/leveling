@@ -857,3 +857,41 @@ async def test_dungeons_wait_while_the_red_mine_routine_has_the_hero(make: Any) 
     w = make({"Ogro Tirano": 2}, runner_opts={"busy_with": lambda: "o herói está na mina vermelha"})
     await w.runner.tick()
     assert "mina vermelha" in w.runner.state.reason and w.game.calls == []
+
+
+async def test_the_red_mine_turn_ends_the_dungeon_and_keeps_the_key_on(make: Any) -> None:
+    # Dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e faca somente mineracao, ateh
+    # acabar. depois volte as rotinas que ja estavam".
+    mine: list[str | None] = [None]
+    w = make({"Ogro Tirano": 5}, hunting="op-fenda", spot_ok=False, party_hunt="op-fenda",
+             runner_opts={"busy_with": lambda: mine[0]})  # fmt: skip
+    original = w.game.evaluate
+
+    async def four_am(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if (script == dui.STATE_JS and w.game.current is not None and len(w.game.entered) == 2
+                and w.clock.now - w.game.since > 10):  # fmt: skip
+            mine[0] = "hora da mina vermelha"
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = four_am  # type: ignore[method-assign]
+    await run_until_idle(w, ticks=80)
+    # Terminou a luta em andamento, saiu e voltou para o grupo; a chave segue ligada.
+    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.keys["Ogro Tirano"] == 3
+    assert w.game.current is None and w.game.hunting == "op-fenda"
+    assert w.game.calls[-1] == "group-hunt"
+    assert w.flags.flags.dungeons and not w.runner.active
+    said = events(w)
+    assert any("vez da mina vermelha; saí da masmorra" in m for m in said)
+    assert any("vez da mina vermelha; voltei para a caçada do grupo" in m for m in said)
+    assert not any("rotina desligada" in m for m in said)
+    # Enquanto a mina tem o herói: espera, sem clicar.
+    mine[0] = "o herói está na mina vermelha"
+    before = list(w.game.calls)
+    await w.runner.tick()
+    assert w.game.calls == before and w.runner.state.state == "esperando"
+    # A mina acabou: as masmorras voltam sozinhas e gastam o resto das chaves.
+    mine[0] = None
+    await run_until_idle(w, ticks=200)
+    assert w.game.entered == ["Ogro Tirano"] * 5 and w.game.keys["Ogro Tirano"] == 0
+    assert w.game.hunting == "op-fenda"

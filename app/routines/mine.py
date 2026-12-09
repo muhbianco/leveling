@@ -150,8 +150,19 @@ class MineRunner:
         return "pausado: o herói está na mina vermelha" if self.active else None
 
     def busy_reason(self) -> str | None:
-        """Para a rotina de masmorras: não mexe no herói durante a viagem."""
-        return "o herói está na mina vermelha" if self.active else None
+        """Para a rotina de masmorras (dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e
+        faca somente mineracao, ateh acabar. depois volte as rotinas que ja estavam"): da hora
+        marcada até o fim dos bilhetes o herói é da mina. As masmorras terminam a que está no meio
+        e esperam, com a chave ligada; o mercado pausa com o `active`."""
+        if self.active or self._ours:
+            return "o herói está na mina vermelha"
+        if (
+            self._loaded
+            and self._gate() is None
+            and due(self._clock(), self._flags.flags.mine_hour, self.state.last_day)
+        ):
+            return "hora da mina vermelha"
+        return None
 
     async def run(self) -> None:
         while True:
