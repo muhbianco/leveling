@@ -17,6 +17,42 @@
     <button type="button" class="link" id="logout">Sair</button>
   </header>
 
+  <!-- Moedas do jogo (dono, 08/12): na lateral em tela larga, no topo no celular. Só na vaga que
+       lê o jogo (a do mercado); as outras não decodificam o jogo dos outros. -->
+  <aside class="side" id="currencies" hidden aria-labelledby="currencies-title">
+    <section class="card coins-card">
+      <h2 id="currencies-title">Moedas</h2>
+      <ul class="coins">
+        <li class="coin c-diamond"><span class="dot"></span>
+          <span class="coin-name">Diamante</span><span class="coin-qty" id="coin-diamonds">—</span></li>
+        <li class="coin c-gold"><span class="dot"></span>
+          <span class="coin-name">Ouro</span><span class="coin-qty" id="coin-gold">—</span></li>
+        <li class="coin c-stone"><span class="dot"></span>
+          <span class="coin-name">Pedra de Encantamento</span>
+          <span class="coin-qty" id="coin-pedra-encantamento">—</span></li>
+        <li class="coin c-core"><span class="dot"></span>
+          <span class="coin-name">Núcleo do Monarca</span>
+          <span class="coin-qty" id="coin-nucleo-monarca">—</span></li>
+      </ul>
+      <h3>Mineração</h3>
+      <ul class="coins">
+        <li class="coin c-ruby"><span class="dot"></span>
+          <span class="coin-name">Pedra Rubra</span><span class="coin-qty" id="coin-pedra-rubra">—</span></li>
+        <li class="coin c-amber"><span class="dot"></span>
+          <span class="coin-name">Âmbar Profundo</span>
+          <span class="coin-qty" id="coin-ambar-profundo">—</span></li>
+        <li class="coin c-lunar"><span class="dot"></span>
+          <span class="coin-name">Lágrima Lunar</span>
+          <span class="coin-qty" id="coin-lagrima-lunar">—</span></li>
+      </ul>
+      <details class="coins-keys" id="coin-keys-box">
+        <summary class="coins-head"><span>Chaves</span><span class="coin-qty" id="coin-keys">—</span></summary>
+        <ul class="coins keys" id="coin-key-list"></ul>
+      </details>
+      <p class="hint" id="coins-age"></p>
+    </section>
+  </aside>
+
   <main>
     <section class="card" id="setup" hidden>
       <h2>Sua instância</h2>

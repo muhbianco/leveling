@@ -487,6 +487,17 @@ async def test_unconfirmed_post_stops_the_cycle_without_guessing(world: World) -
     assert any("o jogo não confirmou" in m for m in events(world))
 
 
+def test_status_carries_the_currency_card(world: World) -> None:
+    # Painel lateral (08/12): a carteira e os materiais que o feed já leu, sem tocar na tela.
+    world.clock.now += 30
+    card = world.runner.status()["currencies"]
+    assert (card["diamonds"], card["gold"]) == (323, 38_516_201)
+    assert {c["id"]: c["qty"] for c in card["items"]}["nucleo-monarca"] == 1
+    assert card["keys"]["total"] == 457
+    assert card["age_s"] == 30
+    assert world.browser.calls == []
+
+
 async def test_post_past_the_deadline_is_adopted_from_my_sales(world: World) -> None:
     # 29/11: o passo estourou com o container no teto de CPU, mas o anúncio entrou no jogo.
     world.browser.post_timeout = True

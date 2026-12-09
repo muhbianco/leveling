@@ -18,7 +18,7 @@ from typing import Any
 
 from google.protobuf.message import DecodeError
 
-from app.market import model
+from app.market import currencies, model
 from app.market.model import (
     BuyOrder,
     ExchangeOrder,
@@ -196,19 +196,30 @@ class MarketFeed:
     def _materials(self, raw: Any, now: float) -> None:
         if not isinstance(raw, Mapping) or "materials" not in raw:
             return
-        self.view.materials = {
+        fresh = {
             model.as_str(m.get("def_id")): model.as_int(m.get("qty"))
             for m in raw["materials"]
             if isinstance(m, Mapping)
         }
+        # Itens só do painel de moedas (08/12) que o resumo não traz: as pedras da mina vão para a
+        # mochila e podem só chegar pela entrega. O último valor fica até o jogo mandar outro.
+        for def_id in currencies.PANEL_ONLY:
+            if def_id not in fresh and def_id in self.view.materials:
+                fresh[def_id] = self.view.materials[def_id]
+        self.view.materials = fresh
         self.view.materials_at = now
 
     def _inventory_delta(self, raw: Mapping[str, Any], now: float) -> None:
         changed = False
         for item in [*raw.get("added", []), *raw.get("updated", [])]:
             def_id = model.as_str(item.get("def_id"))
-            # Toda chave (o id da chave do Colosso e do Minotauro na bolsa ainda não foi visto).
-            if def_id in model.TRACKED_MATERIALS or def_id.startswith("chave-"):
+            # Toda chave (o id da chave do Colosso e do Minotauro na bolsa ainda não foi visto) e
+            # os itens do painel de moedas.
+            if (
+                def_id in model.TRACKED_MATERIALS
+                or def_id in currencies.PANEL_ONLY
+                or def_id.startswith("chave-")
+            ):
                 self._tracked_uids[model.as_int(item.get("uid"))] = def_id
                 self.view.materials[def_id] = model.as_int(item.get("qty"))
                 changed = True

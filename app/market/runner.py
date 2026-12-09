@@ -37,7 +37,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.brain.advice import BrainKnobs
 from app.config import Settings
-from app.market import engine, guard, materials, model
+from app.market import currencies, engine, guard, materials, model
 from app.market.feed import MarketFeed
 from app.market.ledger import (
     GOOD_LISTING,
@@ -1483,6 +1483,8 @@ class MarketRunner:
             "uncertain": [_describe_attempt(a) for a in self._uncertain],
             "materials": {k: v for k, v in view.materials.items() if k in self._shown()},
             "materials_notes": s.materials_notes,
+            # Painel lateral de moedas (08/12): só leitura do feed.
+            "currencies": currencies.snapshot(view, self._clock()),
             "feed": {
                 "frames": self.feed.stats.frames,
                 "decoded": self.feed.stats.decoded,

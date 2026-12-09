@@ -231,3 +231,61 @@ body.login .card.access-card { max-width: 440px; }
   margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--accent);
   background: var(--bg); border-radius: 6px; text-align: left; overflow-wrap: anywhere;
 }
+
+/* Moedas do jogo (08/12): lateral fixa em tela larga, cartão no topo no celular. */
+:root {
+  --c-stone: #b16cf0;
+  --c-core: #5b2bb5;
+  --c-ruby: #d6303a;
+  --c-amber: #e07a10;
+  --c-lunar: #8fa6e8;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --c-core: #8a5cf0; --c-lunar: #b4c4ff; }
+}
+.side { max-width: 640px; margin: 0 auto 16px; padding: 0 16px; }
+.coins-card h3, .coins-card .coins-head {
+  font-size: 0.8rem; font-weight: 600; color: var(--muted); margin: 14px 0 6px;
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.coins-keys { margin: 0; }
+.coins-card .coins-head { display: flex; align-items: baseline; gap: 6px; list-style: none; }
+.coins-head::-webkit-details-marker { display: none; }
+.coins-head::before { content: "\25B8"; transition: transform 0.15s; }
+.coins-keys[open] > .coins-head::before { transform: rotate(90deg); }
+.coins-head .coin-qty { margin-left: auto; color: var(--text); font-size: 0.95rem; letter-spacing: 0; }
+.coins { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px 16px; }
+.coin { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.coin.c-diamond { --c: var(--crystal); }
+.coin.c-gold { --c: var(--gold); }
+.coin.c-stone { --c: var(--c-stone); }
+.coin.c-core { --c: var(--c-core); }
+.coin.c-ruby { --c: var(--c-ruby); }
+.coin.c-amber { --c: var(--c-amber); }
+.coin.c-lunar { --c: var(--c-lunar); }
+.coin .dot {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--muted));
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 18%);
+}
+.coin-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coin-qty { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.coin.unknown .coin-qty { color: var(--muted); font-weight: 400; }
+.coins.keys .coin { grid-template-columns: minmax(0, 1fr) auto; font-size: 0.9rem; }
+.coins.keys:empty::before { content: "nenhuma na bolsa"; color: var(--muted); font-size: 0.9rem; }
+.coins-card .hint { margin-top: 10px; }
+.coins-card .hint.stale { color: var(--warn); }
+@media (min-width: 480px) and (max-width: 959px) {
+  .side .coins { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 960px) {
+  body.with-side {
+    display: grid; grid-template-columns: minmax(0, 640px) 288px; justify-content: center;
+    align-items: start;
+  }
+  body.with-side > .top { grid-column: 1; grid-row: 1; max-width: none; margin: 0; }
+  body.with-side > main { grid-column: 1; grid-row: 2; max-width: none; margin: 0; }
+  body.with-side > .side {
+    grid-column: 2; grid-row: 1 / span 2; position: sticky; top: 0; max-width: none; margin: 0;
+    padding: 16px 16px 16px 4px; max-height: 100vh; overflow-y: auto; overscroll-behavior: contain;
+  }
+}

@@ -753,16 +753,72 @@ const MATERIAL_NAMES = {
 const fmtInt = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleString("pt-BR"));
 let marketSig = "";
 
+// Moedas do jogo na lateral (08/12). Só a vaga que lê o jogo (a do mercado) tem o cartão; sem ele
+// a página volta a uma coluna. Quantidade nula = o jogo ainda não mandou o item: "—", nunca zero.
+let coinsSig = "";
+let coinsShown = false;
+const COIN_UNKNOWN = "Ainda não lido: o jogo manda quando o item muda ou quando o keeper entra.";
+
+function setCoin(id, qty) {
+  const node = $(`coin-${id}`);
+  if (!node) return;
+  const unknown = qty === null || qty === undefined;
+  node.textContent = fmtInt(qty);
+  node.title = unknown ? COIN_UNKNOWN : "";
+  const row = node.closest(".coin");
+  if (row) row.classList.toggle("unknown", unknown);
+}
+
+function renderCurrencies(c) {
+  const show = !!c;
+  $("currencies").hidden = !show;
+  document.body.classList.toggle("with-side", show);
+  if (!show) return;
+  setCoin("diamonds", c.diamonds);
+  setCoin("gold", c.gold);
+  for (const it of [...(c.items || []), ...(c.mining || [])]) setCoin(it.id, it.qty);
+  const keys = c.keys || { total: null, list: [] };
+  setCoin("keys", keys.total);
+  if (!coinsShown) {
+    // A lista de chaves abre sozinha só na lateral (tela larga); no celular fica o total.
+    coinsShown = true;
+    $("coin-keys-box").open = window.matchMedia("(min-width: 960px)").matches;
+  }
+  const sig = JSON.stringify(keys.list);
+  if (sig !== coinsSig) {
+    coinsSig = sig;
+    $("coin-key-list").replaceChildren(
+      ...keys.list.map((k) => {
+        const li = el("li", "coin", "");
+        li.append(el("span", "coin-name", k.name), el("span", "coin-qty", fmtInt(k.qty)));
+        return li;
+      }),
+    );
+  }
+  const age = $("coins-age");
+  const on = !!(current && current.desired_on);
+  if (c.age_s === null || c.age_s === undefined) {
+    age.textContent = "Esperando o jogo mandar a carteira: só lê com o keeper jogando.";
+  } else if (!on) {
+    age.textContent = `Keeper desligado: valores da última leitura, ${fmtSeconds(c.age_s)}.`;
+  } else {
+    age.textContent = `Lido do jogo ${fmtSeconds(c.age_s)}.`;
+  }
+  age.classList.toggle("stale", c.age_s !== null && c.age_s !== undefined && c.age_s > 600);
+}
+
 async function refreshMarket() {
   const card = $("market");
   if (!current || !current.slot) {
     card.hidden = true;
+    renderCurrencies(null);
     return;
   }
   try {
     const res = await api("/api/market");
     if (res.status === 404) {
       card.hidden = true;
+      renderCurrencies(null);
       return;
     }
     if (!res.ok) return;
@@ -781,6 +837,7 @@ async function refreshMarket() {
     const hasMarket = m.has_market !== false;
     for (const btn of card.querySelectorAll(".market-only")) btn.hidden = !hasMarket;
     $("market-detail").hidden = !hasMarket;
+    renderCurrencies(hasMarket ? m.currencies || null : null);
     $("dungeon-hint").hidden = hasMarket;
     const holder = m.dungeon_turn && m.dungeon_turn.blocked_by;
     const turn = $("dungeon-turn");

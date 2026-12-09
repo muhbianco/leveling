@@ -199,6 +199,34 @@ def test_inventory_delta_tracks_stones_and_keys_only() -> None:
     assert feed.view.materials == {"chave-ogro-tirano": 0}
 
 
+def test_panel_items_follow_the_bag_and_survive_a_summary_without_them() -> None:
+    # Painel de moedas (08/12): núcleo e pedras da mina também são seguidos na mochila; o resumo de
+    # materiais que não os traz não apaga o que a entrega disse.
+    feed = feed_with_schema()
+    feed.on_frame(encode({"inventory_delta": {"added": [
+        {"uid": "41", "def_id": "pedra-rubra", "qty": 7},
+        {"uid": "42", "def_id": "ambar-profundo", "qty": 1},
+        {"uid": "43", "def_id": "chave-ogro-tirano", "qty": 30},
+    ]}}))  # fmt: skip
+    feed.on_frame(frame("character_patch_inventory"))  # resumo de 29/11: sem pedras da mina
+    m = feed.view.materials
+    assert (m["pedra-rubra"], m["ambar-profundo"]) == (7, 1)
+    assert m["nucleo-monarca"] == 1 and m["pedra-encantamento"] == 25  # o resumo manda nesses
+    # O que o mercado lê fica como sempre: a chave sabida só pela entrega sai com o resumo.
+    assert "chave-ogro-tirano" not in m
+    feed.on_frame(encode({"inventory_delta": {"removed": ["41"]}}))
+    assert feed.view.materials["pedra-rubra"] == 0
+
+
+def test_a_summary_with_the_panel_item_wins_over_the_bag() -> None:
+    feed = feed_with_schema()
+    feed.on_frame(encode({"inventory_delta": {"added": [
+        {"uid": "51", "def_id": "nucleo-monarca", "qty": 9}]}}))  # fmt: skip
+    assert feed.view.materials == {"nucleo-monarca": 9}
+    feed.on_frame(frame("character_patch_inventory"))
+    assert feed.view.materials["nucleo-monarca"] == 1
+
+
 def test_vitrine_and_open_orders_searches_are_kept() -> None:
     # Materiais (30/11): a tela só dispara a busca; o resultado vem pelo protocolo.
     clock = Clock()
