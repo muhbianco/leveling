@@ -53,6 +53,10 @@ class Game:
     rubra_every: int = 0
     in_mine: bool = False
     owner_inside: bool = False
+    # A Praça carregando depois do Entrar (CPU apertada): o herói só aparece dentro depois disso.
+    enter_delay: float = 0.0
+    # Caçada em que o herói aparece quando um bilhete acaba (o jogo ou alguém levou).
+    hunt_after_ticket: str | None = None
     entered_at: float = 0.0
     is_down: bool = False
     calls: list[str] = field(default_factory=list)
@@ -62,9 +66,13 @@ class Game:
     def inside(self) -> bool:
         if self.owner_inside:
             return True
+        if self.in_mine and self.clock.now < self.entered_at:
+            return False
         if self.in_mine and self.clock.now - self.entered_at >= self.ticket_s:
             self.in_mine = False
             self.calls.append("ticket-over")
+            if self.hunt_after_ticket:
+                self.hunting = self.hunt_after_ticket
         if self.in_mine and self.downs and self.clock.now - self.entered_at >= self.downs[0]:
             self.downs.pop(0)
             self.is_down = True
@@ -107,7 +115,7 @@ class Game:
             if self.red_tickets < 1:
                 return {"ok": False, "why": "sem_bilhete_vermelho"}
             self.red_tickets -= 1
-            self.in_mine, self.entered_at = True, self.clock.now
+            self.in_mine, self.entered_at = True, self.clock.now + self.enter_delay
             self.entry_steps = self.steps
             return {"ok": True, "why": "Entrar 400+ · 1h", "detail": ["Entrar 400+ · 1h", "1"]}
         if script == mui.CLOSE_PANEL_JS:
@@ -330,7 +338,7 @@ async def test_keeper_restart_in_the_middle_follows_its_own_trip(make: Any) -> N
 
 
 async def test_turning_the_flag_off_mid_trip_leaves_the_auto_on(make: Any) -> None:
-    w = make()
+    w = make(red_tickets=2)
     w.clock.now = FOUR_AM + 60
     original = w.game.evaluate
 
@@ -343,6 +351,76 @@ async def test_turning_the_flag_off_mid_trip_leaves_the_auto_on(make: Any) -> No
     await w.runner.tick()
     assert "auto-on" in w.game.calls and not w.runner.active
     assert "AUTO" in w.runner.state.reason
+    # Ainda na mina: não mexe.
+    before = list(w.game.calls)
+    await w.runner.tick()
+    assert w.game.calls == before and "AUTO" in w.runner.state.reason
+    # O bilhete acabou: fecha o resumo e volta para a caçada, sem o 2º bilhete e sem ficar
+    # parado fora da caçada.
+    w.clock.now = w.game.entered_at + w.game.ticket_s
+    await w.runner.tick()
+    assert w.game.calls[-3:] == ["ticket-over", "summary", "group-hunt"]
+    assert w.game.calls.count("enter-red") == 1 and w.game.red_tickets == 1
+    assert w.game.hunting == "op-7" and not w.runner.active
+    assert w.runner.state.last_day == "2026-12-08" and w.runner.state.trip_day == ""
+    assert w.runner.state.last_trip["tickets"] == 1
+
+
+async def test_slow_entry_is_still_our_ticket(make: Any) -> None:
+    # Com a CPU apertada a Praça demora a carregar: o herói chega depois da espera do Entrar.
+    w = make(enter_delay=75.0, ticket_s=120.0)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.game.calls == ["spot", "leave-hunt", "hook:trip", "hook:ticket", "enter-red"]
+    assert w.runner.active  # o mercado segue pausado enquanto o herói pode chegar
+    w.clock.now += 30
+    await run_trip(w)
+    calls = w.game.calls
+    assert calls.count("hostil") == 1 and w.game.steps > 0
+    assert calls.count("enter-red") == 2  # o 2º não existe: volta
+    assert calls[-1] == "group-hunt" and not w.runner.active
+    trip = w.runner.state.last_trip
+    assert trip["result"] == "ok" and trip["tickets"] == 1
+    assert any("entrei no portal vermelho, bilhete 1" in m for m in events(w))
+
+
+async def test_entry_that_never_lands_gives_up_after_three_clicks(make: Any) -> None:
+    # Antes, as falhas zeravam a cada Entrar aceito: clicaria sem fim enquanto houvesse bilhete.
+    w = make(enter_delay=1e9, red_tickets=5)
+    w.clock.now = FOUR_AM + 60
+    for _ in range(3):
+        w.clock.now += await w.runner.tick()
+    assert w.game.calls.count("enter-red") == 3
+    assert w.game.hunting == "op-7" and not w.runner.active
+    trip = w.runner.state.last_trip
+    assert trip["result"] == "não entrei na mina (Entrar sem efeito)" and trip["tickets"] == 0
+    # Dia fechado: não entra de novo.
+    before = list(w.game.calls)
+    await w.runner.tick()
+    assert w.game.calls == before
+
+
+async def test_trip_past_midnight_keeps_its_own_day(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_hour": 23}')
+    w.clock.now = datetime(2026, 12, 9, 2, 30, tzinfo=UTC).timestamp()  # 08/12 23:30 em Brasília
+    await run_trip(w)
+    assert "ticket-over" in w.game.calls
+    assert w.runner.state.last_day == "2026-12-08"
+    # A das 23 h de 09/12 sai normalmente.
+    assert due(datetime(2026, 12, 10, 2, 5, tzinfo=UTC).timestamp(), 23, w.runner.state.last_day)
+
+
+async def test_hero_in_a_hunt_between_tickets_still_plays_the_next_one(make: Any) -> None:
+    w = make(red_tickets=2, ticket_s=120.0, hunt_after_ticket="op-9")
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    # Saiu da caçada no começo, depois de cada bilhete (o último inclusive, para ver se havia
+    # outro) e, sem bilhete, voltou para a caçada do grupo.
+    assert calls.count("leave-hunt") == 3 and calls.count("hostil") == 2
+    assert calls.count("enter-red") == 3 and calls[-1] == "group-hunt"
+    assert w.runner.state.last_trip["tickets"] == 2
+    assert w.game.hunting == "op-7"
 
 
 async def test_dungeons_busy_holds_the_trip(make: Any) -> None:

@@ -40,7 +40,7 @@ from playwright.async_api import Error as PlaywrightError
 from app.config import Settings
 from app.market.feed import MarketFeed
 from app.policy import Phase
-from app.routines.dungeon_ui import DungeonUI, HuntSpot
+from app.routines.dungeon_ui import DungeonUI, HuntSpot, Result
 from app.routines.flags import FlagStore
 from app.routines.mine_ui import MineUI
 from app.state import StateStore, utcnow_iso, write_json_atomic
@@ -60,11 +60,15 @@ STEP_S = 1.0
 # herói numa luta do Coliseu, uma masmorra no meio).
 WINDOW_S = 2 * 3600.0
 MAX_TRIP_S = 3 * 3600.0
-ENTER_CONFIRM_S = 20.0
+# A entrada carrega a Praça inteira: com a CPU da hel1 apertada (WebGL em software, 3 vagas) passa
+# dos 20 s. Se nem assim o herói aparecer, a viagem já é nossa (`trip_day`): chegando depois, o
+# próximo passo segue com ele.
+ENTER_CONFIRM_S = 60.0
 RETURN_CONFIRM_S = 20.0
 MAX_ENTER_FAILS = 3
 FLAG_OFF = "mina vermelha desligada no painel"
 AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
+OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhete acabar"
 
 
 def brt_now(ts: float) -> datetime:
@@ -133,6 +137,8 @@ class MineRunner:
         self._loaded = False
         self._last_event = ""
         self._fails = 0
+        # O Entrar aceito, à espera do herói aparecer na mina: o bilhete conta quando ele chega.
+        self._entering: Result | None = None
         self._spot: HuntSpot | None = None
         self._busy_with: Callable[[], str | None] = lambda: None
 
@@ -155,6 +161,10 @@ class MineRunner:
     async def tick(self) -> float:
         await self._load()
         reason = self._gate()
+        if reason == FLAG_OFF and self._ours and self._hunter_gate() is None:
+            # Desligada no meio da viagem: o herói fica com o AUTO até o bilhete acabar, e depois
+            # volta para a caçada (sem isso ficaria parado fora dela até alguém levar).
+            return await self._after_off()
         if reason is not None:
             self.active = False
             await self._set("parado", reason)
@@ -183,6 +193,9 @@ class MineRunner:
             return f"keeper não está jogando ({self._slot.phase.value})"
         if not self._flags.flags.mine:
             return FLAG_OFF
+        return self._hunter_gate()
+
+    def _hunter_gate(self) -> str | None:
         if self._listed_hunter:
             hunter = self._feed.view.hunter
             if hunter is None:
@@ -208,6 +221,18 @@ class MineRunner:
             return await self._follow()
         if self._ours:
             # Viagem nossa e o herói fora da mina: um bilhete acabou; o próximo, ou a volta.
+            if hud.in_hunt:
+                # Numa caçada entre dois bilhetes (o jogo ou alguém levou): com a chave ligada a
+                # viagem segue, e sai dela como no começo; a volta é para a caçada guardada lá.
+                # Para largar o herói, é desligar a chave.
+                self.active = True
+                async with self._ui_lock:
+                    left = await self._hunt.leave()
+                if not left.ok:
+                    self.active = False
+                    await self._set("erro", f"não consegui sair da caçada ({left.why})")
+                    return GATE_CHECK_S
+                await self._sleep(2.0)
             return await self._next_ticket()
         if hud.modals:
             self.active = False
@@ -257,16 +282,17 @@ class MineRunner:
             if self._fails >= MAX_ENTER_FAILS:
                 return await self._finish_day(f"não entrei na mina ({entered.why})")
             return 10.0
-        self._fails = 0
+        # As falhas só zeram com o herói dentro (`_follow`): zerando a cada Entrar aceito, um
+        # Entrar sem efeito seria clicado de novo sem fim, a cada bilhete que sobrasse.
+        self._entering = entered
         if not await self._wait_inside():
             self._fails += 1
-            await self._event("Mina: cliquei em Entrar e o herói não entrou")
-            return 10.0
-        s.tickets += 1
-        left = entered.detail[1] if len(entered.detail) > 1 else "?"
-        await self._event(f"Mina: entrei no portal vermelho, bilhete {s.tickets} "
-                          f"({entered.why}; havia {left})")  # fmt: skip
-        await self._write()
+            await self._event(
+                f"Mina: cliquei em Entrar e o herói não entrou em {ENTER_CONFIRM_S:.0f} s"
+            )
+            if self._fails >= MAX_ENTER_FAILS:
+                return await self._finish_day("não entrei na mina (Entrar sem efeito)")
+            return GATE_CHECK_S
         return await self._follow()
 
     async def _wait_inside(self) -> bool:
@@ -281,24 +307,35 @@ class MineRunner:
         """Dentro da mina até o bilhete acabar: Hostil, o ciclo da rubra e o Renascer."""
         s = self.state
         self.active = True
+        if self._entering is not None:
+            # O herói chegou com o bilhete que entrou (na hora ou depois da espera do Entrar).
+            entered, self._entering = self._entering, None
+            self._fails = 0
+            s.tickets += 1
+            left = entered.detail[1] if len(entered.detail) > 1 else "?"
+            await self._event(f"Mina: entrei no portal vermelho, bilhete {s.tickets} "
+                              f"({entered.why}; havia {left})")  # fmt: skip
+            await self._write()
         await self._set("rodando", "minerando na Praça")
-        hooked, why = await self._mine.hook()
-        if not hooked:
+        async with self._ui_lock:
+            hooked, why = await self._mine.hook()
+            # Dono, 08/12: "vamos jogar sempre no hostil" (o AUTO larga a pedra e ataca quem
+            # aparecer).
+            stance = await self._mine.stance(war=True) if hooked else None
+        if stance is None:
             self.active = False
             await self._set("erro", f"não consegui ler a mina ({why})")
             return GATE_CHECK_S
-        # Dono, 08/12: "vamos jogar sempre no hostil" (o AUTO larga a pedra e ataca quem aparecer).
-        stance = await self._mine.stance(war=True)
         if not stance.ok:
             await self._event(f"Mina: não consegui pôr o AUTO no Hostil ({stance.why})")
         started = self._clock()
         while True:
             if not self._flags.flags.mine:
                 # Desligada no meio: o herói fica na mina com o AUTO até o bilhete acabar.
-                await self._mine.auto_on()
+                async with self._ui_lock:
+                    await self._mine.auto_on()
                 self.active = False
-                await self._set("parado", "mina desligada no painel: o herói fica com o AUTO até "
-                                "o bilhete acabar")  # fmt: skip
+                await self._set("parado", OFF_MID_TRIP)
                 return GATE_CHECK_S
             async with self._ui_lock:
                 st = await self._mine.state()
@@ -333,7 +370,33 @@ class MineRunner:
             await self._sleep(STEP_S)
         return await self._end(started)
 
-    async def _end(self, started: float) -> float:
+    async def _after_off(self) -> float:
+        """Chave desligada com a viagem nossa pela metade. Na mina: espera o bilhete acabar sem
+        mexer. Fora: fecha o resumo e volta para a caçada sem entrar com outro bilhete, como as
+        masmorras ao desligar."""
+        try:
+            async with self._ui_lock:
+                hud = await self._hunt.state()
+                inside = await self._mine.state()
+            if inside.in_mine:
+                self.active = False
+                await self._set("parado", OFF_MID_TRIP)
+                return GATE_CHECK_S
+            if hud.afk or inside.afk:
+                self.active = False
+                await self._set("parado", AFK)
+                return GATE_CHECK_S
+            self.active = True
+            # O bilhete acabou com a chave desligada: fecha o resumo (senão a volta esbarra nele)
+            # e guarda a bag na conta.
+            await self._end(None)
+            return await self._finish_day("mina desligada no painel", back=not hud.in_hunt)
+        except (PlaywrightError, TimeoutError) as exc:
+            self.active = False
+            await self._set("erro", f"tela interrompida ({type(exc).__name__})")
+            return GATE_CHECK_S
+
+    async def _end(self, started: float | None) -> float:
         """Um bilhete acabou (o jogo tira o herói e mostra o resumo): o que ficou na bag foi para a
         mochila. O próximo bilhete é no próximo passo."""
         s = self.state
@@ -343,23 +406,32 @@ class MineRunner:
             if item != "pedrinha-da-mina" and qty > 0:
                 s.kept[item] = s.kept.get(item, 0) + qty
         s.bag = {}
-        minutes = round((self._clock() - started) / 60)
+        minutes = "" if started is None else f" ({round((self._clock() - started) / 60)} min)"
         tiles = " ## ".join(summary.detail)[:300]
-        await self._event(f"Mina: bilhete {s.tickets} acabou ({minutes} min)"
-                          + (f": {tiles}" if tiles else ""))  # fmt: skip
+        if started is not None or summary.ok:
+            await self._event(f"Mina: bilhete {s.tickets} acabou{minutes}"
+                              + (f": {tiles}" if tiles else ""))  # fmt: skip
         await self._write()
         return 2.0
 
-    async def _finish_day(self, cause: str) -> float:
+    async def _finish_day(self, cause: str, back: bool = True) -> float:
+        """Fim da viagem do dia. O dia gravado é o da viagem, não o de agora: a das 23 h que passa
+        da meia-noite não apaga a do dia seguinte."""
         s = self.state
         trip = {"result": "ok" if s.tickets else cause, "tickets": s.tickets,
                 "rares": dict(s.rares), "kept": dict(s.kept), "loads": s.loads,
                 "downs": s.downs}  # fmt: skip
-        await self._save_day(self._today(), trip)
+        await self._save_day(s.trip_day or self._today(), trip)
         got = ", ".join(f"{n} {k}" for k, n in s.rares.items()) or "nenhuma"
         kept = ", ".join(f"{n} {k}" for k, n in s.kept.items()) or "nenhuma"
         await self._event(f"Mina: {cause}; fim da viagem ({s.tickets} bilhetes, {s.loads} cargas; "
                           f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas)")  # fmt: skip
+        if not back:
+            # O herói já está numa caçada (o dono levou): a volta não é mais nossa.
+            self.active = False
+            await self._save_spot(None)
+            await self._set("esperando", f"{cause}; não mexi no herói")
+            return GATE_CHECK_S
         return await self._go_back(cause)
 
     async def _go_back(self, cause: str) -> float:
@@ -464,6 +536,7 @@ class MineRunner:
         self.state.last_day = day
         self.state.last_trip = trip
         self.state.trip_day = ""
+        self._fails, self._entering = 0, None
         await self._write()
 
     async def _write(self) -> None:

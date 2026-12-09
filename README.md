@@ -251,6 +251,14 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     troca, e ele renasce. AFK: para sem clicar.
   - **Saída:** cada bilhete acaba (1 h): o jogo tira o herói e mostra o "FIM DA MINERAÇÃO"
     (a bag vai para a mochila); sem mais bilhete, volta para a caçada do grupo (ou a guardada).
+    Herói numa caçada entre dois bilhetes: com a chave ligada, sai dela e segue. O dia gravado é
+    o da viagem: a das 23 h que passa da meia-noite não apaga a do dia seguinte.
+  - **Entrada lenta:** espera o herói aparecer na mina por 60 s depois do Entrar (a Praça demora a
+    carregar com a CPU apertada). A viagem já é nossa antes do clique: chegando depois, o próximo
+    passo segue com ele, e o bilhete conta quando ele aparece. Três Entrar sem efeito fecham o dia
+    e o herói volta para a caçada.
+  - **Chave desligada no meio:** o herói fica na mina com o AUTO até o bilhete acabar; acabado,
+    fecha o resumo e volta para a caçada sem entrar com outro bilhete (já numa caçada, não mexe).
   - **Enquanto isso** o mercado pausa e as masmorras esperam. A rotina de masmorras também não mexe
     com o herói na mina por conta do dono (o "Sair" da mina é o botão da caçada e perde o bilhete).
   - **Medido em 08/12:** portal azul (2 h, com o dono, AUTO e cliques na mão) 5.485 pedrinhas, 5
