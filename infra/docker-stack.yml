@@ -120,9 +120,14 @@ services:
         # masmorras ligadas, o ping do jogo foi a 11–25 s e o mercado e as masmorras estouravam o
         # prazo. Junto, os efeitos do jogo no "baixo" (GAME_FX_QUALITY) cortam o desenho em software.
         # Memória: ~0,75 GB por instância jogando.
+        # 09/12: 4,5 / 6 GB (o dono: "solta um pouco mais pro keeper"). Com 3,5 o container ficava
+        # estrangulado em 99,99 % dos períodos (cpu.pressure some ~75 %), a memória batia os 4 GB
+        # (5.433 vezes no memory.events, 576 MB em swap) e a hel1 inteira nunca ficou abaixo de
+        # 48 % ociosa no dia 09/12 (sar, médias de 10 min). O núcleo a mais sai do ocioso: no
+        # pior momento ainda sobram ~2,8 núcleos para o resto. A mina vermelha é a parte mais pesada.
         limits:
-          cpus: "3.5"
-          memory: 4096M
+          cpus: "4.5"
+          memory: 6144M
         reservations:
           cpus: "0.25"
           memory: 512M
