@@ -103,6 +103,8 @@ class MineState:
     return_to: str = ""
     trip_day: str = ""  # a viagem em andamento é deste dia (sobrevive a reinício do keeper)
     last_trip: dict[str, Any] = field(default_factory=dict)
+    # Conta do jogo ativa na vaga (id do painel): `last_day` e `last_trip` são dela.
+    account: str = ""
 
 
 class MineRunner:
@@ -119,6 +121,7 @@ class MineRunner:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         day_path: Path | None = None,
         listed_hunter: bool = True,
+        account: Callable[[], str] | None = None,
     ) -> None:
         self._settings = settings
         self._slot = slot
@@ -130,6 +133,12 @@ class MineRunner:
         self._sleep = sleep
         self._day_path = day_path
         self._listed_hunter = listed_hunter
+        # A viagem do dia é de cada conta do jogo, não da vaga (10/12: o Acais minerou às 03:00 e
+        # a margot, ativa depois na mesma vaga, ficou sem a dela às 07:00). Sem `account`, uma
+        # conta só ("").
+        self._account = account
+        self._days: dict[str, dict[str, Any]] = {}
+        self._trip_account = ""
         self._mine = MineUI(browser)
         self._hunt = DungeonUI(browser)
         self.state = MineState()
@@ -171,6 +180,7 @@ class MineRunner:
 
     async def tick(self) -> float:
         await self._load()
+        await self._sync_account()
         reason = self._gate()
         if reason == FLAG_OFF and self._ours and self._hunter_gate() is None:
             # Desligada no meio da viagem: o herói fica com o AUTO até o bilhete acabar, e depois
@@ -501,6 +511,7 @@ class MineRunner:
     async def _mark_trip(self) -> None:
         s = self.state
         s.trip_day = self._today()
+        self._trip_account = s.account
         s.rares, s.bag, s.kept = {}, {}, {}
         s.tickets, s.loads, s.downs = 0, 0, 0
         async with self._ui_lock:
@@ -523,7 +534,18 @@ class MineRunner:
         except (OSError, ValueError):
             return
         if isinstance(raw, dict):
-            self.state.last_day = str(raw.get("last_day") or "")
+            days = raw.get("accounts")
+            if isinstance(days, dict):
+                self._days = {str(k): _day_entry(v) for k, v in days.items() if isinstance(v, dict)}
+                self._trip_account = str(raw.get("trip_account") or "")
+            else:
+                # Arquivo de antes de 10/12, sem conta: o dia dele fica na conta "" (sem `account`
+                # é a única; com ela, não segura conta nenhuma, porque não se sabe de qual era).
+                self._days = {"": _day_entry(raw)}
+            self.state.account = str(raw.get("account") or "")
+            current = self._days.get(self.state.account, {})
+            self.state.last_day = str(current.get("last_day") or "")
+            self.state.last_trip = dict(current.get("last_trip") or {})
             self.state.trip_day = str(raw.get("trip_day") or "")
             progress = raw.get("trip") if isinstance(raw.get("trip"), dict) else {}
             if self.state.trip_day and progress:
@@ -534,19 +556,50 @@ class MineRunner:
                 if isinstance(kept, dict):
                     self.state.kept = {str(k): int(v) for k, v in kept.items()
                                        if isinstance(v, int)}  # fmt: skip
-            trip = raw.get("last_trip")
-            self.state.last_trip = trip if isinstance(trip, dict) else {}
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
                                       str(spot.get("name") or spot["op"]))  # fmt: skip
                 self.state.return_to = self._spot.where
 
+    async def _sync_account(self) -> None:
+        """A conta ativa da vaga mudou (troca no painel): o dia e a última viagem passam a ser os
+        dela. Viagem de outra conta pela metade fica como feita no dia dela (o navegador fechou
+        na troca; o herói agora é outro)."""
+        if self._account is None:
+            return
+        key = await asyncio.to_thread(self._account)
+        s = self.state
+        if self._trip_account == "" and s.trip_day:
+            self._trip_account = s.account or key  # viagem de arquivo antigo: da conta de agora
+        if key == s.account:
+            return
+        if s.trip_day and self._trip_account not in ("", key):
+            trip = {"result": "conta trocada no meio da viagem", "tickets": s.tickets,
+                    "rares": dict(s.rares), "kept": dict(s.kept), "loads": s.loads,
+                    "downs": s.downs}  # fmt: skip
+            self._days[self._trip_account] = {"last_day": s.trip_day, "last_trip": trip}
+            s.trip_day, self._trip_account = "", ""
+            s.rares, s.bag, s.kept = {}, {}, {}
+            s.tickets, s.loads, s.downs = 0, 0, 0
+            self.active = False
+            self._fails, self._entering = 0, None
+            self._spot, s.return_to = None, ""
+            await self._event("Mina: a conta da vaga mudou no meio da viagem; a viagem de hoje da "
+                              "conta anterior ficou como feita")  # fmt: skip
+        s.account = key
+        current = self._days.get(key, {})
+        s.last_day = str(current.get("last_day") or "")
+        s.last_trip = dict(current.get("last_trip") or {})
+        await self._write()
+
     async def _save_day(self, day: str, trip: dict[str, Any]) -> None:
-        """Dia feito (a viagem acabou, ou não deu para entrar): só amanhã de novo."""
+        """Dia feito (a viagem acabou, ou não deu para entrar): só amanhã de novo, nesta conta."""
         self.state.last_day = day
         self.state.last_trip = trip
         self.state.trip_day = ""
+        self._days[self.state.account] = {"last_day": day, "last_trip": trip}
+        self._trip_account = ""
         self._fails, self._entering = 0, None
         await self._write()
 
@@ -554,7 +607,11 @@ class MineRunner:
         if self._day_path is None:
             return
         s = self.state
+        # `last_day` e `last_trip` no topo são os da conta ativa (o formato de antes, para um
+        # rollback ler); `accounts` guarda o dia de cada conta.
         data = {"last_day": s.last_day, "trip_day": s.trip_day, "last_trip": s.last_trip,
+                "account": s.account, "trip_account": self._trip_account,
+                "accounts": self._days,
                 "spot": asdict(self._spot) if self._spot else None,
                 "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs}}  # fmt: skip
         await asyncio.to_thread(write_json_atomic, self._day_path, data)
@@ -576,3 +633,9 @@ class MineRunner:
         out["active"] = self.active
         out["hour"] = self._flags.flags.mine_hour
         return out
+
+
+def _day_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    trip = raw.get("last_trip")
+    return {"last_day": str(raw.get("last_day") or ""),
+            "last_trip": trip if isinstance(trip, dict) else {}}  # fmt: skip

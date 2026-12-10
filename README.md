@@ -226,9 +226,14 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   corrida), para não decodificar o jogo dos outros no processo do mercado.
 - **Mina vermelha (`app/routines/mine.py`, `mine_ui.py`; 08/12):** dono: "um toogle que vai fazer
   os portais vermelho de madrugada, onde tem menos players" e "o foco vai ser o veio vermelho".
-  - **Quando:** uma vez por dia, a partir da hora escolhida no painel (Brasília), numa janela de
-    2 h; o dia fica em `/data/slots/<n>/mine.json` (sobrevive a reinício, com a viagem em
-    andamento e a caçada de onde o herói saiu).
+  - **Quando:** uma vez por dia **por conta do jogo**, a partir da hora escolhida no painel
+    (Brasília), numa janela de 2 h; o dia fica em `/data/slots/<n>/mine.json` (sobrevive a
+    reinício, com a viagem em andamento e a caçada de onde o herói saiu).
+    - Cada conta da vaga tem o seu dia (`accounts` no arquivo). Em 10/12 o Acais minerou às 03:00
+      e a margot, ativa depois na mesma vaga, ficou sem a viagem dela às 07:00, porque o dia
+      feito era da vaga.
+    - Troca de conta no meio da viagem: a viagem da conta anterior fica como feita no dia dela.
+    - O arquivo de antes de 10/12 não diz de qual conta era o dia, então não segura nenhuma.
   - **Entrada:** sai da caçada (guarda qual, como as masmorras), abre Mineração → Portal vermelho,
     a sala da própria faixa (nunca a de baixo, que entra como invasor) e um bilhete vermelho.
     Nunca compra bilhete nem usa o Dourado; sem bilhete vermelho, o dia fica feito e o herói volta.

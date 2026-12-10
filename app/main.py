@@ -38,6 +38,7 @@ from app.routines.manager import Routines
 from app.routines.mine import MineRunner
 from app.routines.turn import DungeonTurn
 from app.slots import (
+    SERVER_ACCOUNT_ID,
     AccountStore,
     RuntimeFactory,
     SlotManager,
@@ -141,9 +142,13 @@ def runtime_factory(
             slot_id = record.id
             # Mina vermelha (08/12): em toda vaga, como as masmorras; enquanto ela está com o herói
             # as masmorras esperam e o mercado pausa (a mesma tela).
+            # A viagem do dia é de cada conta do jogo (10/12): a conta escolhida no painel, ou a
+            # do servidor sem escolha.
             mine = MineRunner(cfg, driver, supervisor, store, feed, flags, ui_lock,
                               day_path=slot_dir / "mine.json",
-                              listed_hunter=has_market)  # fmt: skip
+                              listed_hunter=has_market,
+                              account=lambda: (accounts.load(slot_id).active
+                                               or SERVER_ACCOUNT_ID))  # fmt: skip
             dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock,
                                      spot_path=slot_dir / "hunt-return.json", rules=rules,
                                      blocked_by=lambda: turn.blocked_by(slot_id),

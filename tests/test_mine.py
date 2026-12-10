@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -161,7 +161,12 @@ class World:
     dir: Path
 
 
-def build(tmp_path: Path, flags: str = '{"mine": true}', **game: Any) -> World:
+def build(
+    tmp_path: Path,
+    flags: str = '{"mine": true}',
+    account: Callable[[], str] | None = None,
+    **game: Any,
+) -> World:
     settings = Settings(
         market_emails="mear.mind@gmail.com", market_game_users="Mear", market_mode="live",
         data_dir=tmp_path,
@@ -180,7 +185,8 @@ def build(tmp_path: Path, flags: str = '{"mine": true}', **game: Any) -> World:
         clock.now += seconds
 
     runner = MineRunner(settings, g, FakeSlot(), store, feed, store_flags, asyncio.Lock(),
-                        clock=clock, sleep=sleep, day_path=tmp_path / "mine.json")  # fmt: skip
+                        clock=clock, sleep=sleep, day_path=tmp_path / "mine.json",
+                        account=account)  # fmt: skip
     return World(runner, g, store_flags, store, clock, tmp_path)
 
 
@@ -474,3 +480,78 @@ async def test_mine_switched_off_never_claims_the_hero(make: Any) -> None:
     await w.runner.tick()
     w.clock.now = FOUR_AM + 60
     assert w.runner.busy_reason() is None
+
+
+# --- a viagem do dia é de cada conta (10/12) ----------------------------------------------------
+
+
+async def test_each_game_account_of_the_slot_gets_its_own_trip(make: Any) -> None:
+    # 10/12: o Acais minerou às 03:00; a margot, ativa depois na mesma vaga, ficou sem a viagem
+    # dela às 07:00 porque o dia feito era da vaga.
+    active = ["acais"]
+    w = make(red_tickets=2, ticket_s=120.0, account=lambda: active[0])
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.runner.state.last_day == "2026-12-08" and w.game.calls.count("enter-red") == 3
+    # Troca para a margot (com os bilhetes dela) dentro da janela: ela faz a viagem dela.
+    active[0] = "margot"
+    w.game.red_tickets = 2
+    w.clock.now += 600
+    assert w.runner.state.account == "acais"
+    await w.runner.tick()
+    assert w.runner.state.account == "margot" and w.game.calls.count("enter-red") == 4
+    await run_trip(w)
+    assert w.game.calls.count("enter-red") == 6 and w.runner.state.last_trip["tickets"] == 2
+    saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
+    assert saved["accounts"]["acais"]["last_day"] == "2026-12-08"
+    assert saved["accounts"]["margot"]["last_day"] == "2026-12-08"
+    assert saved["account"] == "margot" and saved["last_day"] == "2026-12-08"
+    # De volta ao Acais no mesmo dia: a dele já foi.
+    active[0] = "acais"
+    w.game.red_tickets = 2
+    calls = len(w.game.calls)
+    await w.runner.tick()
+    assert w.runner.state.state == "esperando" and len(w.game.calls) == calls
+    assert w.runner.state.last_trip["tickets"] == 2
+    # E o arquivo, relido depois de um reinício, guarda as duas.
+    again = build(w.dir, account=lambda: "margot")
+    again.clock.now = w.clock.now
+    await again.runner.tick()
+    assert again.runner.state.state == "esperando" and again.game.calls == []
+
+
+async def test_an_old_day_file_does_not_hold_any_account(make: Any) -> None:
+    # O arquivo de antes de 10/12 não diz de qual conta era o dia: não segura nenhuma.
+    w = make(red_tickets=1, account=lambda: "margot")
+    (w.dir / "mine.json").write_text(
+        json.dumps({"last_day": "2026-12-08", "trip_day": "", "last_trip": {"tickets": 3}}),
+        encoding="utf-8",
+    )
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls.count("enter-red") == 2 and w.runner.state.account == "margot"
+    # Sem conta (uma só), o arquivo antigo segura o dia, como antes.
+    old = make(red_tickets=1)
+    (old.dir / "mine.json").write_text(
+        json.dumps({"last_day": "2026-12-08", "trip_day": "", "last_trip": {"tickets": 3}}),
+        encoding="utf-8",
+    )
+    old.clock.now = FOUR_AM + 60
+    await old.runner.tick()
+    assert old.runner.state.state == "esperando" and old.game.calls == []
+
+
+async def test_switching_account_mid_trip_closes_the_old_account_trip(make: Any) -> None:
+    active = ["acais"]
+    w = make(red_tickets=2, ticket_s=1800.0, account=lambda: active[0])
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()  # sai da caçada e entra com o 1º bilhete
+    assert w.runner.state.trip_day == "2026-12-08" and w.runner.state.tickets == 1
+    active[0] = "margot"
+    w.game.in_mine = False
+    await w.runner.tick()
+    saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
+    assert saved["accounts"]["acais"]["last_day"] == "2026-12-08"
+    assert saved["accounts"]["acais"]["last_trip"]["result"] == "conta trocada no meio da viagem"
+    assert any("a conta da vaga mudou no meio da viagem" in m for m in events(w))
+    assert w.runner.state.account == "margot"
