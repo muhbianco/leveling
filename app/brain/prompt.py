@@ -21,7 +21,6 @@ from app.market import engine
 from app.market.engine import BRAIN_PIVOT_BUY_AFTER_S, BRAIN_PIVOT_SELL_AFTER_S
 from app.market.materials import (
     FIXED_KEY_CEILING,
-    FIXED_STONE_PRICE,
     KEY_FISH_SHARE,
     KEY_TARGET,
 )
@@ -94,7 +93,8 @@ Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, []
   {KEY_CEILING_RANGE[1]}), por horas. O pedido de chave sai sempre no teto, igual para as 4 (a
   busca segue o lucro da Pedra, não o preço das chaves); pesca_fracao não tem mais efeito, mande
   {KEY_FISH_SHARE}. Sem Pedra em ouro na vitrine vale a regra fixa do dono: chave a
-  {_br(FIXED_KEY_CEILING)} e Pedra a {_br(FIXED_STONE_PRICE)} (teto_fracao não vale);
+  {_br(FIXED_KEY_CEILING)} (teto_fracao não vale). A Pedra não vai mais à venda (dono, 10/12):
+  fica na bolsa, e o preço dela na vitrine só dá o teto da chave;
 - nota: o porquê, em português, curto (até 500 caracteres; numa pergunta do dono, a resposta).
 
 Janela desconhecida (campo "janela" do estado): um modal do jogo parou o robô. Escolha em

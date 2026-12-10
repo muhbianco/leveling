@@ -14,20 +14,18 @@
   barato que o nosso pedido da mesma chave tira o pedido (a falta volta para a compra).
 - **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio sem ouro para as compras
   dele, o pedido de chave que mais segura ouro sai (um por olhada) e nada de chave é comprado.
-- **Pedras em ouro, pelo preço da vitrine** (dono, 06/12: "vamos reverter aquela decisão de vender
-  pedra de encantamento em cristal, não está vendendo. vamos voltar a seguir a regra antiga, olhar
-  o valor e anunciar"; a 1💎 cada, de 04 a 06/12, vendeu 100 pedras em ~2 dias e o resto parou).
-  Tudo o que está na bolsa vai à vitrine por 2 dias, a 1 abaixo do menor anúncio em ouro de outro
-  jogador (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta), com piso de
-  150k. Anúncio do robô em ouro parado mais de 5% acima disso por 6 h sai da vitrine (as pedras
-  voltam pelo correio e são anunciadas de novo no preço do momento). Anúncio do robô em 💎 sai da
-  vitrine, todos, até o teto de ações da olhada (dono, 06/12: "vamos precisar cancelar mesmo"); as
-  pedras voltam e vão em ouro.
+- **A Pedra não vai mais à venda** (dono, 10/12: "Vamos parar de vender pedra de encantamento").
+  As pedras ficam na bolsa, e os anúncios de Pedra que o robô ainda tem na vitrine saem, do mais
+  antigo para o mais novo, até o teto de ações da olhada; as pedras voltam pelo correio. Antes
+  (06 a 09/12) ia tudo à vitrine em ouro, a 1 abaixo do menor anúncio de outro jogador; de 04 a
+  06/12, a 1💎. O preço da Pedra na vitrine segue lido: é ele que dá o teto da chave (1 abaixo do
+  menor anúncio em ouro de outro jogador, sem o isolado mais de 10% abaixo da mediana dos 5 mais
+  baratos, piso de 150k).
 - **Regra fixa (dono, 01/12):** vitrine lida nesta olhada e sem anúncio de Pedra em ouro de outro
   jogador para dar o preço: chave a 180.000 (no lugar de 0,818 x Pedra; o resto igual: pedido no
-  teto, anúncio até o teto) e Pedra à venda a 350.000. Vale só sem preço de referência: o anúncio
-  de outro jogador voltando, volta a regra pela Pedra. Busca que não voltou (não se sabe se há
-  referência) não usa a regra fixa: nada de chave nem de Pedra.
+  teto, anúncio até o teto). Vale só sem preço de referência: o anúncio de outro jogador
+  voltando, volta a regra pela Pedra. Busca que não voltou (não se sabe se há referência) não usa
+  a regra fixa: nada de chave.
 - Chave cujo id na bolsa ainda não foi confirmado pelo protocolo (nome e id juntos num pedido ou
   anúncio) não é comprada: com o id errado a bolsa leria 0 e o robô compraria sem parar.
 - **As 200 são teto de verdade** (dono, 03/12, ao tirar a base: "pedidos de chaves de no máximo
@@ -51,7 +49,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.market.model import GOLD, STONE, STONE_NAME
+from app.market.model import GOLD, STONE
 
 KEY_TARGET = 200
 KEY_CEILING_SHARE = 0.818
@@ -74,9 +72,6 @@ STONE_REFERENCE_ROWS = 5
 STONE_OUTLIER_SHARE = 0.10
 # Pedido de chave fora do topo sobe para 1 acima do rival, no máximo 1 vez por hora por pedido.
 REQUEST_MIN_AGE_S = 60 * 60.0
-# Anúncio de Pedra do robô mais de 5% acima do preço do momento por 6 h sai da vitrine.
-LISTING_REPRICE_SHARE = 0.05
-LISTING_MIN_AGE_S = 6 * 60 * 60.0
 # Por olhada de materiais (um par cancelar + postar conta 2).
 MAX_ACTIONS = 3
 # Pedido menor que isso não vale o clique.
@@ -249,35 +244,19 @@ def plan(s: Snapshot) -> Plan:
     price, ceiling, fixed = reference(s)
     if fixed:
         notes.append(f"sem Pedra em ouro na vitrine: regra fixa (chave até "
-                     f"{_br(FIXED_KEY_CEILING)}, Pedra a {_br(FIXED_STONE_PRICE)})")  # fmt: skip
+                     f"{_br(FIXED_KEY_CEILING)})")  # fmt: skip
 
-    # 1. Pedras da bolsa: todas à venda em ouro, no preço do momento (dono, 06/12: de volta ao
-    # ouro).
+    # 1. Pedras da bolsa ficam (dono, 10/12: "Vamos parar de vender pedra de encantamento").
     if s.stones:
-        if price is None:
-            notes.append(f"{s.stones} pedras na bolsa esperam a cotação da vitrine")
-        elif s.listing_headroom < 1:
-            notes.append(f"{s.stones} pedras na bolsa e nenhuma vaga de anúncio")
-        else:
-            actions.append(Action(Kind.SELL, STONE, STONE_NAME, s.stones, price,
-                                  f"vender {s.stones} pedras a {_br(price)}"))  # fmt: skip
+        notes.append(f"{s.stones} pedras na bolsa: Pedra fora da venda (dono, 10/12)")
 
-    # 2. Anúncio do robô em 💎 (04 a 06/12) sai da vitrine, todos, até o teto de ações da olhada
-    # (dono, 06/12: "vamos precisar cancelar mesmo"): as pedras voltam pelo correio e vão em ouro.
-    # Sem nenhum, o em ouro parado acima do mercado sai (um por olhada).
-    diamonds = sorted((m for m in s.listings if m.currency != GOLD), key=lambda m: m.created_ms)
-    for mine in diamonds:
+    # 2. Anúncio de Pedra do robô sai da vitrine, todos (ouro ou 💎), do mais antigo para o mais
+    # novo, até o teto de ações da olhada: as pedras voltam pelo correio.
+    for mine in sorted(s.listings, key=lambda m: m.created_ms):
+        price_label = f"{mine.unit}💎" if mine.currency != GOLD else _br(mine.unit)
         actions.append(Action(Kind.DELIST, mine.def_id, mine.name, mine.quantity, mine.unit,
-                              f"a {mine.unit}💎; Pedra de volta ao ouro (dono, 06/12)",
+                              f"a {price_label}; Pedra fora da venda (dono, 10/12)",
                               ref=mine.ref, currency=mine.currency))  # fmt: skip
-    if price is not None and not diamonds:
-        for mine in sorted(s.listings, key=lambda m: m.created_ms):
-            age = s.now - mine.created_ms / 1000
-            if mine.unit > price * (1 + LISTING_REPRICE_SHARE) and age >= LISTING_MIN_AGE_S:
-                actions.append(Action(Kind.DELIST, mine.def_id, mine.name, mine.quantity,
-                                      mine.unit, f"a {_br(mine.unit)}, acima do mercado "
-                                      f"({_br(price)})", ref=mine.ref))  # fmt: skip
-                break
 
     # 3. Chaves.
     if ceiling is None:
@@ -436,7 +415,7 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     """Trava dos materiais, de novo e por conta própria (o plano pode vir de outro lugar):
     G4 chave só até o teto, total até 200 e dentro do ouro que sobra; G3 nada de chave com o câmbio
     precisando de ouro; G6 compra só anúncio de chave de Pedra que está na vitrine com esse preço e
-    quantidade; Pedra só em ouro, nunca abaixo de 150k nem além do que há na bolsa; G5 cancela só
+    quantidade; nenhum anúncio de Pedra (dono, 10/12: fora da venda); G5 cancela só
     o que o robô criou; até 3 ações por olhada. O teto vem da mesma `reference` do plano (com a
     regra fixa)."""
     allowed: list[Action] = []
@@ -446,19 +425,16 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     total = keys_total(s)
     budget = s.gold_budget
     room = MAX_ACTIONS
-    listings, orders = s.listing_headroom, s.order_headroom
+    orders = s.order_headroom
     canceled: set[int] = set()
     for action in proposed.actions:
-        problem = _problem(action, s, ceiling, total, budget, room, robot, canceled,
-                           listings, orders)  # fmt: skip
+        problem = _problem(action, s, ceiling, total, budget, room, robot, canceled, orders)
         if problem is not None:
             refused.append(Refusal(action, *problem))
             continue
         allowed.append(action)
         room -= 1
-        if action.kind is Kind.SELL:
-            listings -= 1
-        elif action.kind in (Kind.REQUEST, Kind.BUY):
+        if action.kind in (Kind.REQUEST, Kind.BUY):
             budget -= action.gold
             orders -= int(action.kind is Kind.REQUEST)
             if total is not None:
@@ -474,7 +450,7 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
 
 def _problem(
     action: Action, s: Snapshot, ceiling: int | None, total: int | None, budget: int,
-    room: int, robot: set[int], canceled: set[int], listings: int, orders: int,
+    room: int, robot: set[int], canceled: set[int], orders: int,
 ) -> tuple[str, str] | None:  # fmt: skip
     if room <= 0:
         return "G7", f"mais de {MAX_ACTIONS} ações de materiais por olhada"
@@ -488,16 +464,8 @@ def _problem(
         return "G3", "o câmbio vem primeiro (recompra ou compra sem ouro)"
     if action.kind is Kind.SELL:
         if action.def_id != STONE:
-            return "G6", "o robô só anuncia Pedra de Encantamento"
-        if action.currency != GOLD:
-            return "G4", "Pedra só em ouro (dono, 06/12)"
-        if action.unit < STONE_FLOOR:
-            return "G4", f"Pedra abaixo do piso ({_br(STONE_FLOOR)})"
-        if s.stones is None or action.quantity > s.stones:
-            return "G4", "mais pedras do que há na bolsa"
-        if listings < 1:
-            return "G8", "sem vaga de anúncio"
-        return None
+            return "G6", "o robô só anunciava Pedra de Encantamento"
+        return "G4", "Pedra fora da venda (dono, 10/12)"
     # pedido de chave ou compra de anúncio de chave
     if action.def_id not in s.key_names:
         return "G4", "chave fora das 4 de Pedra (ou com o id não confirmado)"

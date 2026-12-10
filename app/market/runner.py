@@ -81,7 +81,6 @@ HOUR_S = 3_600.0
 # Materiais (Pedra e chaves, 30/11): olha a cada 30 min, ou a cada 5 com pedra na bolsa; só nas
 # olhadas em que o câmbio não agiu (o ouro dele vem primeiro).
 MATERIALS_EVERY_S = 30 * 60.0
-MATERIALS_STONES_EVERY_S = 5 * 60.0
 ORDER_LIMIT = 20  # pedidos de compra abertos por conta (MarketConfig.order_limit, laboratório)
 # Estudo do mercado (08/12): a aba Histórico (últimas 100 vendas do mercado inteiro, ~3 s) entra na
 # olhada a cada 10 min. `tape_reads.gap` diz se 100 vendas não bastaram entre duas leituras.
@@ -1011,10 +1010,8 @@ class MarketRunner:
         wallet = view.wallet
         stones = view.materials.get(model.STONE, 0) if view.materials_at else None
         since = now - self._materials_at
-        # A olhada de 5 min é para anunciar: com qualquer pedra na bolsa (em ouro não há lote).
-        if wallet is None or not (
-            since >= MATERIALS_EVERY_S or (stones and since >= MATERIALS_STONES_EVERY_S)
-        ):
+        # Sem a olhada de 5 min com pedra na bolsa desde 10/12: a Pedra não vai mais à venda.
+        if wallet is None or since < MATERIALS_EVERY_S:
             return
         self._materials_at = now
         opened = await self._do("abrir o mercado", self._ui.open_market)
