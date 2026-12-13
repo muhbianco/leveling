@@ -74,8 +74,8 @@ const tagged = (tag, cls, text, opts) => {
 _PANEL = (
     _EL
     + """
-const st = {gate: 'pve', room: 2, ticket: 'blue', red: 3, panelOpen: false, entered: false,
-  modal: null};
+const st = {gate: 'pve', room: 2, ticket: 'blue', red: 3, blue: 2, panelOpen: false,
+  entered: false, modal: null};
 const portalBlue = tagged('button', 'pgC b', 'Portal azul', {attrs: {'aria-checked': 'true'},
   onclick: () => { log.push('portal:azul'); st.gate = 'pve'; }});
 const portalRed = tagged('button', 'pgC r', 'Portal vermelho', {attrs: {'aria-checked': 'false'},
@@ -86,8 +86,9 @@ const rooms = [0, 1, 2].map((i) => {
     {kids: you, attrs: {'aria-pressed': 'false'},
       onclick: () => { log.push('sala:' + i); st.room = i; }});
 });
+const count = (kind) => (kind === 'red' ? st.red : kind === 'blue' ? st.blue : 2);
 const tk = (kind) => tagged('button', 'pgTkC ' + kind, kind, {attrs: {'aria-pressed': 'false'},
-  kids: [tagged('span', 'x', '\\u00d7' + (kind === 'red' ? st.red : 2))],
+  kids: [tagged('span', 'x', '\\u00d7' + count(kind))],
   onclick: () => { log.push('bilhete:' + kind); st.ticket = kind; }});
 const tickets = {blue: tk('blue'), gold: tk('gold'), red: tk('red')};
 const buy = tagged('button', 'pgTkBuy', 'Comprar dourado 10', {onclick: () => log.push('COMPROU')});
@@ -102,8 +103,9 @@ const sync = () => {
   rooms.forEach((r, i) => { r.attrs['aria-pressed'] = String(st.room === i); });
   for (const [k, b] of Object.entries(tickets)) {
     b.attrs['aria-pressed'] = String(st.ticket === k);
-    b.disabled = (st.gate === 'pve' && k === 'red') || (k === 'red' && st.red < 1);
-    b.kids[0].text = '\\u00d7' + (k === 'red' ? st.red : 2);
+    b.disabled = (st.gate === 'pve' && k === 'red') || (st.gate === 'pvp' && k === 'blue')
+      || count(k) < 1;
+    b.kids[0].text = '\\u00d7' + count(k);
   }
   go.text = st.gate === 'pvp' ? (st.room < 2 ? 'Entrar | invadir · 10 min' : 'Entrar | 400+ · 1h')
     : 'Entrar | 2h de mina';
@@ -142,9 +144,9 @@ globalThis.setTimeout = (f) => { f(); return 0; };
 )
 
 
-def _enter(tmp_path: Path, setup: str) -> dict[str, Any]:
-    arg = json.dumps({"benign": "CHAVE LIBERADA"})
-    return _run(tmp_path, _PANEL + setup + f"\n({mine_ui.ENTER_RED_JS})({arg})"
+def _enter(tmp_path: Path, setup: str, portal: str = "red") -> dict[str, Any]:
+    arg = json.dumps({"benign": "CHAVE LIBERADA", "portal": portal})
+    return _run(tmp_path, _PANEL + setup + f"\n({mine_ui.ENTER_JS})({arg})"
                 ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
 
 
@@ -165,6 +167,18 @@ def test_never_enters_as_an_invader_nor_buys_a_ticket(tmp_path: Path) -> None:
     # Sem bilhete vermelho: não entra (e não compra o Dourado).
     out = _enter(tmp_path, "st.red = 0;")
     assert out["r"]["ok"] is False and out["r"]["why"] == "sem_bilhete_vermelho"
+    assert not any(x.startswith("entrar") for x in out["log"]) and "COMPROU" not in out["log"]
+
+
+def test_blue_portal_is_entered_with_the_blue_ticket(tmp_path: Path) -> None:
+    # O painel lembrou o vermelho (a viagem acabou de jogar os vermelhos): volta para o azul.
+    out = _enter(tmp_path, "st.panelOpen = true; st.gate = 'pvp'; st.ticket = 'red';", "blue")
+    assert out["log"] == ["aba:entrar", "portal:azul", "bilhete:blue", "entrar:pve:2:blue"]
+    assert out["r"] == {"ok": True, "why": "Entrar | 2h de mina",
+                        "detail": ["Entrar | 2h de mina", "2"]}  # fmt: skip
+    # Sem bilhete azul: não entra (e não compra o Dourado).
+    out = _enter(tmp_path, "st.blue = 0;", "blue")
+    assert out["r"]["ok"] is False and out["r"]["why"] == "sem_bilhete_azul"
     assert not any(x.startswith("entrar") for x in out["log"]) and "COMPROU" not in out["log"]
 
 
@@ -480,3 +494,146 @@ globalThis.document = {querySelector: (sel) => {
     )
     out = _run(tmp_path, source)
     assert out == {"r": {"ok": True, "why": "hostil"}, "log": ["hostil"]}
+
+
+# A Prioridade do AUTO (13/12): `button.mnPrio` abre `.mnPrioList` com uma linha por rara (chave
+# `.mnSwB`, setas Subir/Descer) e a do cristal por último. Cada clique redesenha as linhas: uma
+# linha velha clicada age na posição em que estava (o que trocou a rara errada no 1º teste ao vivo).
+_PRIO = (
+    _EL
+    + """
+globalThis.setTimeout = (f) => { f(); return 0; };
+const st = {open: false, rows: [{id: 'ambar-profundo', on: false}, {id: 'pedra-rubra', on: false},
+  {id: 'lagrima-lunar', on: false}], renders: 0};
+const find = (root, pred) => [root, ...root.all()].filter(pred);
+const has = (sel) => (e) => {
+  if (sel === 'img') return e.tag === 'img';
+  const m = sel.match(/^\\[aria-label=(\\w+)\\]$/);
+  if (m) return e.attrs['aria-label'] === m[1];
+  return sel.split('.').filter(Boolean).every((c) => e.cls.has(c));
+};
+const render = () => {
+  st.renders += 1;
+  const rows = st.rows.map((r, i) => {
+    const sw = tagged('button', 'mnSwB', '', {attrs: {'aria-checked': String(r.on)},
+      onclick: () => { const x = st.rows[i]; x.on = !x.on; log.push('chave:' + x.id); }});
+    const up = tagged('button', '', '', {attrs: {'aria-label': 'Subir'},
+      disabled: !r.on || i === 0, onclick: () => {
+        const x = st.rows[i]; st.rows[i] = st.rows[i - 1]; st.rows[i - 1] = x;
+        log.push('subir:' + x.id); }});
+    const img = tagged('img', '', '', {attrs: {src: '/assets/items/' + r.id + '.png?v=3'}});
+    return tagged('div', 'r', r.id, {kids: [img, sw, up]});
+  });
+  rows.push(tagged('div', 'r last', 'Cristal quando não há rara ligada por perto',
+    {kids: [tagged('img', '', '', {attrs: {src: '/assets/items/cristal.png'}})]}));
+  return rows;
+};
+let rendered = render();
+const close = tagged('button', '', '', {attrs: {'aria-label': 'Fechar'},
+  onclick: () => { log.push('fechar'); st.open = false; }});
+const list = tagged('div', 'mnPrioList', '');
+list.getBoundingClientRect = () => ({width: st.open ? 100 : 0});
+list.querySelectorAll = (sel) => {
+  if (sel === '.rows .r') { rendered = render(); return rendered; }
+  throw new Error('seletor inesperado: ' + sel);
+};
+list.querySelector = (sel) => {
+  if (sel === 'header button[aria-label=Fechar]') return close;
+  throw new Error('seletor inesperado: ' + sel);
+};
+// As linhas: o `querySelector` de cada uma acha os filhos.
+El.prototype.querySelector = function (sel) {
+  return find(this, has(sel)).filter((e) => e !== this)[0] || null;
+};
+const open = tagged('button', 'mnPrio', 'Prioridade',
+  {onclick: () => { log.push('abrir'); st.open = true; }});
+globalThis.document = {
+  querySelector: (sel) => {
+    if (sel === 'button.mnPrio') return open;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel === '.mnPrioList') return [list];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+)
+
+
+def _prio(tmp_path: Path, setup: str, order: list[str]) -> dict[str, Any]:
+    arg = json.dumps({"order": order})
+    return _run(tmp_path, _PRIO + setup + f"\n({mine_ui.PRIO_JS})({arg})"
+                ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
+
+
+def test_the_game_priority_follows_the_chosen_rares_in_order(tmp_path: Path) -> None:
+    out = _prio(tmp_path, "", ["pedra-rubra", "lagrima-lunar", "ambar-profundo"])
+    assert out["r"]["ok"] is True and out["r"]["why"] == "pedra-rubra,lagrima-lunar,ambar-profundo"
+    assert [r["id"] for r in out["st"]["rows"]] == ["pedra-rubra", "lagrima-lunar",
+                                                    "ambar-profundo"]  # fmt: skip
+    assert all(r["on"] for r in out["st"]["rows"])
+    assert out["log"][0] == "abrir" and out["log"][-1] == "fechar"
+    # Já como pedido: abre, não mexe em nada e fecha.
+    out = _prio(tmp_path, "st.rows.forEach((r) => { r.on = r.id !== 'ambar-profundo'; });"
+                " st.rows.push(st.rows.shift());", ["pedra-rubra", "lagrima-lunar"])  # fmt: skip
+    assert out["r"]["ok"] is True and out["log"] == ["abrir", "fechar"]
+    assert out["r"]["detail"][2] == "0"
+
+
+def test_the_game_priority_turns_off_what_was_not_chosen(tmp_path: Path) -> None:
+    # Só o âmbar: desliga a rubra e o lunar ligados; só cristal: tudo desligado.
+    setup = "st.rows.forEach((r) => { r.on = true; });"
+    out = _prio(tmp_path, setup, ["ambar-profundo"])
+    assert out["r"]["ok"] is True and out["r"]["why"] == "ambar-profundo"
+    assert {r["id"]: r["on"] for r in out["st"]["rows"]} == {
+        "ambar-profundo": True, "pedra-rubra": False, "lagrima-lunar": False}  # fmt: skip
+    out = _prio(tmp_path, setup, [])
+    assert out["r"]["ok"] is True and out["r"]["why"] == "nenhuma"
+    assert not any(r["on"] for r in out["st"]["rows"])
+
+
+def test_waiting_without_crystal_stands_still(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  auto.click(); log.length = 0;
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 30000}),
+    vein(5, 'cristal', 4200, 3100)]);
+  const r = await step({...ARG, fill: [], crystal: false});
+  console.log(JSON.stringify({r, clicks, log}));
+""",
+    )
+    assert out["r"]["phase"] == "esperando rubra em 30s: parado"
+    assert out["clicks"] == [] and out["log"] == ["auto:false"]
+
+
+def test_only_crystal_leaves_it_to_the_auto(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931), vein(5, 'cristal', 4200, 3100)]);
+  const r = await step({...ARG, focus: '', fill: [], crystal: true});
+  console.log(JSON.stringify({r, clicks, log}));
+""",
+    )
+    assert out["r"]["phase"] == "cristal: AUTO"
+    assert out["clicks"] == [] and out["log"] == ["auto:true"]
+
+
+def test_an_ambar_target_cycles_over_the_nearest_ambar(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 1300, y: 1500, moving: false};
+  window.__lvlMine.veins = new Map([
+    vein(2, 'ambar', 1197, 1408, {done: 2, respawnMs: 200000}),
+    vein(3, 'ambar', 1904, 1571),
+    vein(4, 'ambar', 707, 2931),
+  ]);
+  const r = await step({...ARG, focus: 'ambar', fill: []});
+  console.log(JSON.stringify({r, clicks}));
+""",
+    )
+    assert out["r"]["phase"] == "ambar pronta"
+    assert out["clicks"] == [[1904, 1541]]

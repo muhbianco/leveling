@@ -262,3 +262,43 @@ async def test_a_routine_being_switched_on_while_the_keeper_goes_off_ends_off(
     gate.set()
     await asyncio.gather(switching, off)
     assert not one.flags.flags.dungeons
+
+
+@dataclass
+class FakeMine:
+    active: bool = False
+
+    def status(self) -> dict[str, Any]:
+        return {"state": "parado", "reason": ""}
+
+    async def run(self) -> None:
+        return None
+
+
+async def test_the_blue_mine_and_the_ores(tmp_path: Path) -> None:
+    # Dono, 13/12: "criar toogle pra fazer o portal azul tbm" e os minérios.
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    await store.set_power(True)
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
+                            ledger=ledger, mine=cast(Any, FakeMine()))  # fmt: skip
+        await routines.set_flags(None, None, mine_blue=True, mine_ores=["lunar", "cristal"])
+        assert flags.flags.mine_blue and not flags.flags.mine
+        assert flags.flags.mine_ores == ("cristal", "lunar")
+        assert routines.status()["flags"]["mine_ores"] == ["cristal", "lunar"]
+        messages = [e.message for e in store.events(10)]
+        assert "Mina ligada (portal azul): uma viagem por dia às 04:00" in messages
+        assert "Mina: minérios ligados: cristal bruto, lunar" in messages
+        await store.set_power(False)
+        assert not flags.flags.mine_blue and flags.flags.mine_ores == ("cristal", "lunar")
+        assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: mina azul"
+        # Com o keeper desligado, o portal não liga; os minérios mudam.
+        with pytest.raises(KeeperOff):
+            await routines.set_flags(None, None, mine_blue=True)
+        await routines.set_flags(None, None, mine_ores=["rubra"])
+        assert flags.flags.mine_ores == ("rubra",) and not flags.flags.mine_blue
+    finally:
+        ledger.close()

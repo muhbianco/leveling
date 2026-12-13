@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Literal
+from collections.abc import Sequence
+from typing import Any, Literal, NamedTuple
 
 from app.brain.runner import BrainRunner
 from app.market.ledger import Ledger
@@ -23,6 +24,16 @@ from app.state import StateStore
 logger = logging.getLogger(__name__)
 
 CpuTier = Literal["rotina", "masmorra"]
+ORE_NAMES = {"cristal": "cristal bruto", "ambar": "âmbar", "rubra": "rubra", "lunar": "lunar"}
+
+
+class _MineArgs(NamedTuple):
+    """As chaves da mina de um pedido (None = fica como está)."""
+
+    red: bool | None = None
+    hour: int | None = None
+    blue: bool | None = None
+    ores: Sequence[str] | None = None
 
 
 class RoutineUnavailable(Exception):
@@ -72,14 +83,15 @@ class Routines:
         arquivo que ficou com rotina ligada e o keeper desligado (o de antes desta regra)."""
         before = self.flags.flags
         names = [name for name, on in (("mercado", before.market), ("masmorras", before.dungeons),
-                                       ("mina vermelha", before.mine), ("cérebro", before.brain),
+                                       ("mina vermelha", before.mine),
+                                       ("mina azul", before.mine_blue), ("cérebro", before.brain),
                                        ("aplicar sozinho", before.brain_auto)) if on]  # fmt: skip
         try:
             # Sempre pelo lock das chaves, mesmo com tudo desligado na leitura acima: uma rotina
             # sendo gravada como ligada agora termina antes, e esta desliga depois. Sem mudança, o
             # FlagStore não grava.
             await self.flags.set(market=False, dungeons=False, brain=False, brain_auto=False,
-                                 mine=False)  # fmt: skip
+                                 mine=False, mine_blue=False)  # fmt: skip
         except OSError as exc:
             # Sem gravar, as chaves seguem ligadas na memória; nada roda com o jogo fechado.
             logger.warning("slot %s: routines not switched off: %s", self.slot_id,
@@ -143,6 +155,8 @@ class Routines:
             "brain_auto": flags.brain_auto,
             "mine": flags.mine,
             "mine_hour": flags.mine_hour,
+            "mine_blue": flags.mine_blue,
+            "mine_ores": list(flags.mine_ores),
         }
         payload["dungeons"] = self.dungeons.status()
         payload["mine"] = None if self.mine is None else self.mine.status()
@@ -166,27 +180,32 @@ class Routines:
         brain_auto: bool | None = None,
         mine: bool | None = None,
         mine_hour: int | None = None,
+        mine_blue: bool | None = None,
+        mine_ores: Sequence[str] | None = None,
     ) -> None:
         """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele, ou a mina sem a
         rotina), `KeeperOff` (ligar rotina com o keeper desligado) ou `DungeonBusy` (masmorra com
-        a vez de outra vaga) sem mudar nada. Desligar rotina, escolher a moeda do lucro e a hora da
-        mina valem sempre."""
+        a vez de outra vaga) sem mudar nada. Desligar rotina, escolher a moeda do lucro, a hora da
+        mina e os minérios valem sempre."""
         if self.market is None and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
             raise RoutineUnavailable
-        if self.mine is None and (mine is not None or mine_hour is not None):
+        if self.mine is None and any(
+            v is not None for v in (mine, mine_hour, mine_blue, mine_ores)
+        ):
             raise RoutineUnavailable
-        switching_on = any(v is True for v in (market, dungeons, brain, brain_auto, mine))
+        switching_on = any(v is True for v in (market, dungeons, brain, brain_auto, mine,
+                                               mine_blue))  # fmt: skip
         self._refuse_if_off(switching_on)
         before = self.flags.flags
+        mine_args = _MineArgs(mine, mine_hour, mine_blue, mine_ores)
         if dungeons and not before.dungeons:
             async with self._turn.claim(self.slot_id):
-                after = await self._set(market, dungeons, gold_profit, brain, brain_auto, mine,
-                                        mine_hour)  # fmt: skip
+                after = await self._set(market, dungeons, gold_profit, brain, brain_auto,
+                                        mine_args)  # fmt: skip
         else:
-            after = await self._set(market, dungeons, gold_profit, brain, brain_auto, mine,
-                                    mine_hour)  # fmt: skip
+            after = await self._set(market, dungeons, gold_profit, brain, brain_auto, mine_args)
         await self._announce(before, after)
 
     async def _set(
@@ -196,15 +215,17 @@ class Routines:
         gold_profit: bool | None,
         brain: bool | None,
         brain_auto: bool | None,
-        mine: bool | None = None,
-        mine_hour: int | None = None,
+        mine: _MineArgs | None = None,
     ) -> Flags:
         # De novo depois da vez das masmorras (que espera): o keeper pode ter desligado nesse meio.
         # Desligando depois daqui, `keeper_off` entra no lock das chaves atrás desta gravação.
-        self._refuse_if_off(any(v is True for v in (market, dungeons, brain, brain_auto, mine)))
+        m = mine or _MineArgs()
+        self._refuse_if_off(any(v is True for v in (market, dungeons, brain, brain_auto, m.red,
+                                                    m.blue)))  # fmt: skip
         return await self.flags.set(market=market, dungeons=dungeons, gold_profit=gold_profit,
-                                    brain=brain, brain_auto=brain_auto, mine=mine,
-                                    mine_hour=mine_hour)  # fmt: skip
+                                    brain=brain, brain_auto=brain_auto, mine=m.red,
+                                    mine_hour=m.hour, mine_blue=m.blue,
+                                    mine_ores=m.ores)  # fmt: skip
 
     async def _announce(self, before: Flags, after: Flags) -> None:
         if after.market != before.market:
@@ -217,13 +238,23 @@ class Routines:
             await self._store.add_event(
                 "masmorras", "Rotina de masmorras " + ("ligada" if after.dungeons else "desligada")
             )
-        if after.mine != before.mine or (after.mine and after.mine_hour != before.mine_hour):
+        mining = after.mine or after.mine_blue
+        if (after.mine, after.mine_blue) != (before.mine, before.mine_blue) or (
+            mining and after.mine_hour != before.mine_hour
+        ):
+            on = [
+                name for name, lit in (("vermelho", after.mine), ("azul", after.mine_blue)) if lit
+            ]
+            portals = " e ".join(on)
             await self._store.add_event(
                 "mina",
-                f"Mina vermelha ligada: uma viagem por dia às {after.mine_hour:02d}:00"
-                if after.mine
-                else "Mina vermelha desligada",
+                f"Mina ligada (portal {portals}): uma viagem por dia às {after.mine_hour:02d}:00"
+                if mining
+                else "Mina desligada",
             )
+        if after.mine_ores != before.mine_ores:
+            ores = ", ".join(ORE_NAMES[o] for o in after.mine_ores)
+            await self._store.add_event("mina", f"Mina: minérios ligados: {ores}")
         if after.gold_profit != before.gold_profit:
             await self._store.add_event(
                 "mercado",

@@ -18,7 +18,7 @@ import logging
 import os
 import shutil
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -425,6 +425,8 @@ class MarketRuntime(Protocol):
         brain_auto: bool | None = None,
         mine: bool | None = None,
         mine_hour: int | None = None,
+        mine_blue: bool | None = None,
+        mine_ores: Sequence[str] | None = None,
     ) -> None: ...
     async def stop(self) -> None: ...
     def close(self) -> None: ...

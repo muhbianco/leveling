@@ -1,22 +1,26 @@
-"""Rotina da mina vermelha: de madrugada, o bilhete vermelho do dia na Praça (PvP), com o foco na
-rubra.
+"""Rotina da mina: de madrugada, os bilhetes do dia do portal vermelho (Praça, PvP) e do azul, com o
+foco nas pedras raras escolhidas no painel.
 
 Pedido do dono (08/12): "quero criar um toogle que vai fazer os portais vermelho de madrugada, onde
 tem menos players. as 4 da manha por exemplo" e "o foco vai ser o veio vermelho, que só tem 1 no
 centro do mapa. assim que o vermelho cair, vc faz um ciclo de azuis e amarelos suficientes pra dar
-tempo de vir fazer o vermelho de novo, depois repete o ciclo". O portal azul o dono faz na mão;
-no keeper só vai o vermelho.
+tempo de vir fazer o vermelho de novo, depois repete o ciclo". Em 13/12: "criar toogle pra fazer o
+portal azul tbm" e "sub toogles pra escolher qual minerio focar: cristal bruto, ambar, rubro,
+lunar".
 
 Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
 1. Herói numa caçada comum: guarda de onde saiu (o mesmo arquivo das masmorras) e sai dela.
 2. Mineração → Portal vermelho → a sala da própria faixa (nunca a de baixo, que entra como invasor)
    → um bilhete vermelho. Bilhete comprado com diamante ou o Dourado: nunca (é gasto do dono).
-3. Dentro: modo Hostil (dono: "vamos jogar sempre no hostil"), o ciclo da rubra
-   (`mine_ui.STEP_JS`) e, caído, troca de sala ou "Renascer" (o bilhete corre caído). AFK: para
-   sem clicar. Joga o bilhete até o fim (dono: "3 rubras eh pouco. vamos jogar até o fim").
+3. Dentro: no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil"); a Prioridade do AUTO do
+   jogo com as raras ligadas; o ciclo da rara mais valiosa ligada (`mine_ui.STEP_JS`: rubra, senão
+   lunar, senão âmbar; as outras ligadas no intervalo) e, caído, troca de sala ou "Renascer" (o
+   bilhete corre caído). AFK: para sem clicar. Joga o bilhete até o fim (dono: "3 rubras eh pouco.
+   vamos jogar até o fim").
 4. O bilhete acabou (o jogo tira o herói e mostra o resumo): fecha e entra com o próximo bilhete
    vermelho, até acabarem (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
-   grupo"); aí volta para a caçada do grupo (ou a guardada), como no fim das masmorras.
+   grupo"); depois os azuis, com a chave do azul ligada; aí volta para a caçada do grupo (ou a
+   guardada), como no fim das masmorras.
 
 Enquanto o herói está na mina a rotina de mercado fica pausada e a de masmorras espera (as três
 usam a mesma tela; o "Sair" da mina é o mesmo botão do "Sair da caçada" e a de masmorras o
@@ -48,9 +52,13 @@ from app.state import StateStore, utcnow_iso, write_json_atomic
 logger = logging.getLogger(__name__)
 
 BRT = timedelta(hours=-3)  # America/Sao_Paulo, sem horário de verão desde 2019
-FOCUS = "rubra"
-# No intervalo da rubra (dono, 08/12: "1 rubra, 1 lunar, 1 ambar por ciclo"): ~4 min 45 s dos 5.
-FILL = ("lunar", "ambar")
+# Os portais na ordem da viagem: o vermelho de madrugada (menos gente na Praça), depois o azul.
+PORTALS = ("red", "blue")
+PORTAL_NAMES = {"red": "vermelho", "blue": "azul"}
+# As raras, da mais valiosa para a menos (a ordem do alvo e da Prioridade do AUTO do jogo), com o id
+# do item. No intervalo da rubra (dono, 08/12: "1 rubra, 1 lunar, 1 ambar por ciclo"): ~4 min 45 s
+# dos 5.
+RARES = {"rubra": "pedra-rubra", "lunar": "lagrima-lunar", "ambar": "ambar-profundo"}
 LOAD_S = 62.0  # uma carga de veio colorido (60 s) com a folga do golpe
 SPEED = 150.0  # unidades do mundo por segundo andando (medido no portal azul, 08/12)
 SLACK_S = 8.0
@@ -66,9 +74,16 @@ MAX_TRIP_S = 3 * 3600.0
 ENTER_CONFIRM_S = 60.0
 RETURN_CONFIRM_S = 20.0
 MAX_ENTER_FAILS = 3
-FLAG_OFF = "mina vermelha desligada no painel"
+FLAG_OFF = "mina desligada no painel"
 AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
 OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhete acabar"
+
+
+def plan(ores: tuple[str, ...]) -> tuple[str, tuple[str, ...], bool]:
+    """Dos minérios ligados: o alvo (a rara mais valiosa; vazio = só cristal), as outras raras
+    para o intervalo e se o cristal enche as esperas."""
+    colored = [ore for ore in RARES if ore in ores]
+    return (colored[0] if colored else ""), tuple(colored[1:]), "cristal" in ores
 
 
 def brt_now(ts: float) -> datetime:
@@ -98,6 +113,9 @@ class MineState:
     bag: dict[str, int] = field(default_factory=dict)
     kept: dict[str, int] = field(default_factory=dict)  # raras que chegaram à mochila
     tickets: int = 0
+    used: dict[str, int] = field(default_factory=dict)  # bilhetes de cada portal nesta viagem
+    empty: list[str] = field(default_factory=list)  # portais sem bilhete (ou sem entrar) hoje
+    portal: str = ""  # o do bilhete atual (ou o último)
     loads: int = 0
     downs: int = 0
     return_to: str = ""
@@ -148,6 +166,8 @@ class MineRunner:
         self._fails = 0
         # O Entrar aceito, à espera do herói aparecer na mina: o bilhete conta quando ele chega.
         self._entering: Result | None = None
+        self._enter_why = ""
+        self._prio: tuple[str, ...] | None = None
         self._spot: HuntSpot | None = None
         self._busy_with: Callable[[], str | None] = lambda: None
 
@@ -156,7 +176,7 @@ class MineRunner:
         self._busy_with = busy_with
 
     def pause_reason(self) -> str | None:
-        return "pausado: o herói está na mina vermelha" if self.active else None
+        return "pausado: o herói está na mina" if self.active else None
 
     def busy_reason(self) -> str | None:
         """Para a rotina de masmorras (dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e
@@ -164,14 +184,22 @@ class MineRunner:
         marcada até o fim dos bilhetes o herói é da mina. As masmorras terminam a que está no meio
         e esperam, com a chave ligada; o mercado pausa com o `active`."""
         if self.active or self._ours:
-            return "o herói está na mina vermelha"
+            return "o herói está na mina"
         if (
             self._loaded
             and self._gate() is None
             and due(self._clock(), self._flags.flags.mine_hour, self.state.last_day)
         ):
-            return "hora da mina vermelha"
+            return "hora da mina"
         return None
+
+    def _enabled(self, portal: str) -> bool:
+        flags = self._flags.flags
+        if portal == "red":
+            return flags.mine
+        if portal == "blue":
+            return flags.mine_blue
+        return flags.mine or flags.mine_blue
 
     async def run(self) -> None:
         while True:
@@ -212,7 +240,7 @@ class MineRunner:
             return "rotinas desligadas no servidor (MARKET_MODE=off)"
         if self._slot.phase is not Phase.JOGANDO:
             return f"keeper não está jogando ({self._slot.phase.value})"
-        if not self._flags.flags.mine:
+        if not (self._flags.flags.mine or self._flags.flags.mine_blue):
             return FLAG_OFF
         return self._hunter_gate()
 
@@ -264,7 +292,7 @@ class MineRunner:
             await self._set("esperando", "herói numa luta (Coliseu ou masmorra); a mina espera")
             return GATE_CHECK_S
         self.active = True
-        await self._set("rodando", "indo para a mina vermelha")
+        await self._set("rodando", "indo para a mina")
         async with self._ui_lock:
             if hud.in_hunt:
                 found, spot = await self._hunt.hunt_spot()
@@ -283,25 +311,31 @@ class MineRunner:
         return await self._next_ticket()
 
     async def _next_ticket(self) -> float:
-        """Entra com o próximo bilhete vermelho (dono, 08/12: "utilize todos os tickets vermelhos,
-        depois volte a caçada de grupo"). Sem bilhete: a viagem do dia acabou e o herói volta."""
+        """Entra com o próximo bilhete: os vermelhos primeiro, depois os azuis (só os portais com a
+        chave ligada). Dono, 08/12: "utilize todos os tickets vermelhos, depois volte a caçada de
+        grupo". Sem bilhete em nenhum: a viagem do dia acabou e o herói volta."""
         s = self.state
+        portal = next((p for p in PORTALS if self._enabled(p) and p not in s.empty), None)
+        if portal is None:
+            cause = "bilhetes acabaram" if s.tickets else (self._enter_why or "sem bilhete")
+            return await self._finish_day(cause)
+        name = PORTAL_NAMES[portal]
         self.active = True
-        await self._set("rodando", f"entrando no portal vermelho (bilhete {s.tickets + 1})")
+        await self._set("rodando", f"entrando no portal {name} (bilhete "
+                        f"{s.used.get(portal, 0) + 1})")  # fmt: skip
         async with self._ui_lock:
             hooked, why = await self._mine.hook(reset="ticket")
             if not hooked:
                 logger.info("mine: hook failed before entering (%s)", why)
-            entered = await self._mine.enter_red()
+            entered = await self._mine.enter(portal)
             await self._mine.close_panel()
         if not entered.ok:
-            if entered.why == "sem_bilhete_vermelho":
-                return await self._finish_day("sem bilhete vermelho" if not s.tickets
-                                              else "bilhetes vermelhos acabaram")  # fmt: skip
+            if entered.why == f"sem_bilhete_{name}":
+                return await self._skip(portal, f"sem bilhete {name}")
             self._fails += 1
-            await self._event(f"Mina: não entrei no portal vermelho ({entered.why})")
+            await self._event(f"Mina: não entrei no portal {name} ({entered.why})")
             if self._fails >= MAX_ENTER_FAILS:
-                return await self._finish_day(f"não entrei na mina ({entered.why})")
+                return await self._skip(portal, f"não entrei no portal {name} ({entered.why})")
             return 10.0
         # As falhas só zeram com o herói dentro (`_follow`): zerando a cada Entrar aceito, um
         # Entrar sem efeito seria clicado de novo sem fim, a cada bilhete que sobrasse.
@@ -309,12 +343,23 @@ class MineRunner:
         if not await self._wait_inside():
             self._fails += 1
             await self._event(
-                f"Mina: cliquei em Entrar e o herói não entrou em {ENTER_CONFIRM_S:.0f} s"
+                f"Mina: cliquei em Entrar no portal {name} e o herói não entrou em "
+                f"{ENTER_CONFIRM_S:.0f} s"
             )
             if self._fails >= MAX_ENTER_FAILS:
-                return await self._finish_day("não entrei na mina (Entrar sem efeito)")
+                return await self._skip(portal, f"não entrei no portal {name} (Entrar sem efeito)")
             return GATE_CHECK_S
         return await self._follow()
+
+    async def _skip(self, portal: str, why: str) -> float:
+        """Sem bilhete (ou sem conseguir entrar) neste portal hoje: o próximo portal, ou a volta."""
+        s = self.state
+        self._fails = 0
+        s.empty.append(portal)
+        if not s.used.get(portal):
+            self._enter_why = why if not self._enter_why else f"{self._enter_why}; {why}"
+        await self._write()
+        return await self._next_ticket()
 
     async def _wait_inside(self) -> bool:
         deadline = self._clock() + ENTER_CONFIRM_S
@@ -325,39 +370,54 @@ class MineRunner:
         return False
 
     async def _follow(self) -> float:
-        """Dentro da mina até o bilhete acabar: Hostil, o ciclo da rubra e o Renascer."""
+        """Dentro da mina até o bilhete acabar: Hostil (no vermelho), a Prioridade do AUTO, o ciclo
+        da rara escolhida e o Renascer."""
         s = self.state
         self.active = True
+        async with self._ui_lock:
+            hooked, why = await self._mine.hook()
+            # O portal pelo que a tela diz (o do Entrar, ou o de um keeper reiniciado no meio do
+            # bilhete).
+            here = await self._mine.state() if hooked else None
+        if here is None:
+            self.active = False
+            await self._set("erro", f"não consegui ler a mina ({why})")
+            return GATE_CHECK_S
+        if here.in_mine:
+            s.portal = "red" if here.pvp else "blue"
+        name = PORTAL_NAMES.get(s.portal, "")
         if self._entering is not None:
             # O herói chegou com o bilhete que entrou (na hora ou depois da espera do Entrar).
             entered, self._entering = self._entering, None
             self._fails = 0
             s.tickets += 1
+            s.used[s.portal] = s.used.get(s.portal, 0) + 1
             left = entered.detail[1] if len(entered.detail) > 1 else "?"
-            await self._event(f"Mina: entrei no portal vermelho, bilhete {s.tickets} "
+            await self._event(f"Mina: entrei no portal {name}, bilhete {s.used[s.portal]} "
                               f"({entered.why}; havia {left})")  # fmt: skip
             await self._write()
-        await self._set("rodando", "minerando na Praça")
-        async with self._ui_lock:
-            hooked, why = await self._mine.hook()
+        red = s.portal == "red"
+        await self._set("rodando", "minerando na Praça" if red else "minerando no portal azul")
+        if red and self._enabled("red"):
             # Dono, 08/12: "vamos jogar sempre no hostil" (o AUTO larga a pedra e ataca quem
-            # aparecer).
-            stance = await self._mine.stance(war=True) if hooked else None
-        if stance is None:
-            self.active = False
-            await self._set("erro", f"não consegui ler a mina ({why})")
-            return GATE_CHECK_S
-        if not stance.ok:
-            await self._event(f"Mina: não consegui pôr o AUTO no Hostil ({stance.why})")
+            # aparecer). O azul não tem modo.
+            async with self._ui_lock:
+                stance = await self._mine.stance(war=True)
+            if not stance.ok:
+                await self._event(f"Mina: não consegui pôr o AUTO no Hostil ({stance.why})")
+        self._prio = None
         started = self._clock()
         while True:
-            if not self._flags.flags.mine:
+            if not self._enabled(s.portal):
                 # Desligada no meio: o herói fica na mina com o AUTO até o bilhete acabar.
                 async with self._ui_lock:
                     await self._mine.auto_on()
                 self.active = False
-                await self._set("parado", OFF_MID_TRIP)
+                await self._set("parado", f"portal {name} desligado no painel: o herói fica com "
+                                "o AUTO até o bilhete acabar")  # fmt: skip
                 return GATE_CHECK_S
+            ores = self._flags.flags.mine_ores
+            focus, fill, crystal = plan(ores)
             async with self._ui_lock:
                 st = await self._mine.state()
                 if st.afk:
@@ -369,16 +429,20 @@ class MineRunner:
                 if st.down:
                     s.downs += 1
                     # Quem derrubou costuma estar na mesma sala (08/12: 2 quedas seguidas para o
-                    # mesmo caçador): troca de sala quando o jogo deixa; senão, renasce.
-                    up = await self._mine.rise(swap=True)
+                    # mesmo caçador): troca de sala quando o jogo deixa; senão, renasce. No azul
+                    # não há sala para trocar.
+                    up = await self._mine.rise(swap=red)
                     what = "troquei de sala" if up.why == "trocou_de_sala" else "renasci"
                     if not up.ok:
                         what = f"não consegui levantar ({up.why})"
                     lost = up.detail[0] if up.detail else ""
-                    await self._event(f"Mina: o herói caiu na Praça ({s.downs}ª vez); {what}"
+                    where = "na Praça" if red else "no portal azul"
+                    await self._event(f"Mina: o herói caiu {where} ({s.downs}ª vez); {what}"
                                       + (f" ({lost[:160]})" if lost else ""))  # fmt: skip
                     continue
-                step = await self._mine.step(FOCUS, LOAD_S, SPEED, SLACK_S, FILL)
+                if self._prio != ores:
+                    await self._sync_prio(ores)
+                step = await self._mine.step(focus, LOAD_S, SPEED, SLACK_S, fill, crystal)
             if step.ok and step.in_mine:
                 s.phase, s.card = step.phase, step.card
                 s.rares, s.loads, s.bag = dict(step.rares), step.loads, dict(step.bag)
@@ -417,6 +481,19 @@ class MineRunner:
             await self._set("erro", f"tela interrompida ({type(exc).__name__})")
             return GATE_CHECK_S
 
+    async def _sync_prio(self, ores: tuple[str, ...]) -> None:
+        """A Prioridade do AUTO do jogo com as raras ligadas, na ordem (13/12): perto de uma delas,
+        o AUTO vai nela antes do cristal. Uma vez por bilhete e a cada troca no painel. Chamada
+        com a trava da tela já pega."""
+        self._prio = ores
+        order = tuple(item for ore, item in RARES.items() if ore in ores)
+        got = await self._mine.prio(order)
+        names = ", ".join(ore for ore in RARES if ore in ores) or "nenhuma rara"
+        if not got.ok:
+            await self._event(f"Mina: não consegui pôr a Prioridade do AUTO em {names} ({got.why})")
+        elif len(got.detail) > 2 and got.detail[2] != "0":
+            await self._event(f"Mina: Prioridade do AUTO do jogo em {names}")
+
     async def _end(self, started: float | None) -> float:
         """Um bilhete acabou (o jogo tira o herói e mostra o resumo): o que ficou na bag foi para a
         mochila. O próximo bilhete é no próximo passo."""
@@ -440,12 +517,14 @@ class MineRunner:
         da meia-noite não apaga a do dia seguinte."""
         s = self.state
         trip = {"result": "ok" if s.tickets else cause, "tickets": s.tickets,
-                "rares": dict(s.rares), "kept": dict(s.kept), "loads": s.loads,
-                "downs": s.downs}  # fmt: skip
+                "used": dict(s.used), "rares": dict(s.rares), "kept": dict(s.kept),
+                "loads": s.loads, "downs": s.downs}  # fmt: skip
         await self._save_day(s.trip_day or self._today(), trip)
         got = ", ".join(f"{n} {k}" for k, n in s.rares.items()) or "nenhuma"
         kept = ", ".join(f"{n} {k}" for k, n in s.kept.items()) or "nenhuma"
-        await self._event(f"Mina: {cause}; fim da viagem ({s.tickets} bilhetes, {s.loads} cargas; "
+        used = " + ".join(f"{n} {PORTAL_NAMES[p]}" for p, n in s.used.items() if n)
+        await self._event(f"Mina: {cause}; fim da viagem ({s.tickets} bilhetes"
+                          + (f": {used}" if used else "") + f", {s.loads} cargas; "
                           f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas)")  # fmt: skip
         if not back:
             # O herói já está numa caçada (o dono levou): a volta não é mais nossa.
@@ -512,8 +591,9 @@ class MineRunner:
         s = self.state
         s.trip_day = self._today()
         self._trip_account = s.account
-        s.rares, s.bag, s.kept = {}, {}, {}
-        s.tickets, s.loads, s.downs = 0, 0, 0
+        s.rares, s.bag, s.kept, s.used, s.empty = {}, {}, {}, {}, []
+        s.tickets, s.loads, s.downs, s.portal = 0, 0, 0, ""
+        self._enter_why = ""
         async with self._ui_lock:
             await self._mine.hook(reset="trip")
         await self._write()
@@ -550,12 +630,18 @@ class MineRunner:
             progress = raw.get("trip") if isinstance(raw.get("trip"), dict) else {}
             if self.state.trip_day and progress:
                 tickets, downs = progress.get("tickets"), progress.get("downs")
-                kept = progress.get("kept")
+                kept, used = progress.get("kept"), progress.get("used")
+                empty = progress.get("empty")
                 self.state.tickets = tickets if isinstance(tickets, int) else 0
                 self.state.downs = downs if isinstance(downs, int) else 0
                 if isinstance(kept, dict):
                     self.state.kept = {str(k): int(v) for k, v in kept.items()
                                        if isinstance(v, int)}  # fmt: skip
+                if isinstance(used, dict):
+                    self.state.used = {p: int(used[p]) for p in PORTALS
+                                       if isinstance(used.get(p), int)}  # fmt: skip
+                if isinstance(empty, list):
+                    self.state.empty = [p for p in PORTALS if p in empty]
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
@@ -613,7 +699,8 @@ class MineRunner:
                 "account": s.account, "trip_account": self._trip_account,
                 "accounts": self._days,
                 "spot": asdict(self._spot) if self._spot else None,
-                "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs}}  # fmt: skip
+                "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs, "used": s.used,
+                         "empty": s.empty}}  # fmt: skip
         await asyncio.to_thread(write_json_atomic, self._day_path, data)
 
     async def _set(self, state: str, reason: str) -> None:
@@ -632,6 +719,7 @@ class MineRunner:
         out = asdict(s)
         out["active"] = self.active
         out["hour"] = self._flags.flags.mine_hour
+        out["portals"] = [p for p in PORTALS if self._enabled(p)]
         return out
 
 

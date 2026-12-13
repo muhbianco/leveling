@@ -98,7 +98,8 @@ HOOK_JS = """async ({reset}) => {
   }
   // Gancho posto com o herói já dentro (keeper reiniciado no meio): o `room` só traz o que mudou.
   // O retrato inteiro é o Map que o próprio jogo remonta a cada `room` (new Map(anterior) chama o
-  // `set` de cada veio): um desvio do `Map.prototype.set` por até 4 s copia os que faltam.
+  // `set` de cada veio): um desvio do `Map.prototype.set` por até 10 s copia os que faltam (13/12:
+  // em 4 s nem sempre vinha um `room`).
   if (document.documentElement.classList.contains('slInMine') && M.veins.size < 3) {
     const orig = Map.prototype.set;
     let full = null;
@@ -109,7 +110,7 @@ HOOK_JS = """async ({reset}) => {
       return orig.call(this, k, v);
     };
     try {
-      for (let i = 0; i < 40 && !full; i += 1) await sl(100);
+      for (let i = 0; i < 100 && !full; i += 1) await sl(100);
     } finally {
       Map.prototype.set = orig;
     }
@@ -145,12 +146,13 @@ STATE_JS = """({benign}) => {
   };
 }"""
 
-# Um passo do ciclo dentro da mina (chamado ~1 vez por segundo). O alvo é a rubra (dono, 08/12:
-# "o foco vai ser o veio vermelho, que só tem 1 no centro do mapa"): pronta, vai nela com o AUTO
-# ligado (as 2 cargas encadeadas); voltando (~300 s), faz no intervalo os coloridos de `fill` que
-# cabem antes dela renascer (a ida, as cargas e a volta; olha 2 veios à frente, para fazer um par
-# no intervalo) e, sem nenhum que caiba, espera num cristal perto dela. Minerando um colorido que
-# não é a rubra, o AUTO só fica ligado se mais uma carga ainda deixa chegar na rubra a tempo.
+# Um passo do ciclo dentro da mina (chamado ~1 vez por segundo). O alvo (`focus`) é a rubra por
+# padrão (dono, 08/12: "o foco vai ser o veio vermelho, que só tem 1 no centro do mapa"): pronto,
+# vai nele com o AUTO ligado (as 2 cargas encadeadas); voltando (~300 s), faz no intervalo os
+# coloridos de `fill` que cabem antes dele renascer (a ida, as cargas e a volta; olha 2 veios à
+# frente, para fazer um par no intervalo) e, sem nenhum que caiba, espera num cristal perto dele
+# (`crystal` falso: parado). Minerando um colorido que não é o alvo, o AUTO só fica ligado se mais
+# uma carga ainda deixa chegar no alvo a tempo. Sem alvo (só cristal ligado, 13/12): o AUTO.
 # `speed` em unidades do mundo por segundo (~150 andando, medido em 08/12).
 #
 # O clique no veio é o do próprio jogo (`world.mine.click(x, y)`, o mesmo que o toque no canvas
@@ -158,7 +160,7 @@ STATE_JS = """({benign}) => {
 # tela ou não. Com o navegador a 100% a câmera mostra só ~1.400 x 850 do mundo (08/12: o caminho
 # por veios visíveis e setas ficava preso entre paredes); e o toque no canvas em cima de um rival,
 # na Praça, miraria nele.
-STEP_JS = """async ({focus, load, speed, slack, fill}) => {
+STEP_JS = """async ({focus, load, speed, slack, fill, crystal}) => {
   const M = window.__lvlMine;
   if (!M || !M.game) return {ok: false, why: 'sem_gancho'};
   const cls = document.documentElement.classList;
@@ -246,6 +248,11 @@ STEP_JS = """async ({focus, load, speed, slack, fill}) => {
   for (const st of M.bag || []) bag[st.itemId] = (bag[st.itemId] || 0) + Number(st.qty || 0);
   const out = (phase, extra) => ({ok: true, inMine: true, phase, card: cardText, auto: autoOn(),
     rares: M.rares, loads: M.loads, bag, log: S.log.slice(-6), ...(extra || {})});
+  if (!focus) {
+    // Só o cristal ligado (13/12): o AUTO do jogo, com a prioridade das raras toda desligada.
+    setAuto(true);
+    return out('cristal: AUTO');
+  }
   // Minerando um colorido: a rubra encadeia as 2 cargas; os outros, só se ainda dá tempo.
   if (card.state === 'mine' && card.kind !== 'cristal') {
     S.lastColored = Date.now();
@@ -285,6 +292,11 @@ STEP_JS = """async ({focus, load, speed, slack, fill}) => {
     .map((v) => ({v, d: Math.hypot(v.x - R.x, v.y - R.y)}))
     .filter((x) => x.d < 900).sort((a, b) => a.d - b.d)[0];
   const wait = (why) => {
+    if (crystal === false) {
+      // Cristal desligado (13/12): sem cristal nas esperas; parado até a pedra voltar.
+      setAuto(false);
+      return out(why + ': parado');
+    }
     if (card.state === 'mine' && card.kind === 'cristal' && dR < 1000) return out(why);
     if (card.state === 'walk' && card.kind === 'cristal' && dR < 1000) return out(why);
     if (near) {
@@ -328,14 +340,17 @@ STEP_JS = """async ({focus, load, speed, slack, fill}) => {
 
 # Painel da Mineração (dock AVENTURA → "Mineração", `.slWin.slPanel-mining`, aba ENTRAR), visto
 # na tela em 08/12: os portais são `button.pgC.b`/`button.pgC.r` (radio, `aria-checked`); a seção
-# `section.pg` diz o escolhido em `data-gate` (pve/pvp); as salas da Praça são `button.pgB` (a da
-# faixa do herói tem `.pgYou` "VOCÊ · Nv 449"; as de baixo têm `.low` "invadir · 10 min"); os
-# bilhetes são `button.pgTkC.blue/.gold/.red` com a quantidade em `.x`; `button.goGate` "Entrar |
-# 400+ · 1h" entra. NUNCA: `.pgTkBuy` (compra o Dourado com diamante), o Dourado, uma sala `.low`.
-ENTER_RED_JS = """async ({benign}) => {
+# `section.pg` diz o escolhido em `data-gate` (pve = azul, pvp = vermelho); no vermelho, as salas
+# da Praça são `button.pgB` (a da faixa do herói tem `.pgYou` "VOCÊ · Nv 449"; as de baixo têm
+# `.low` "invadir · 10 min"); os bilhetes são `button.pgTkC.blue/.gold/.red` com a quantidade em
+# `.x`; `button.goGate` "Entrar | 400+ · 1h" entra. `portal`: 'red' ou 'blue' (13/12, portal azul
+# na mesma viagem). NUNCA: `.pgTkBuy` (compra o Dourado com diamante), o Dourado, uma sala `.low`.
+ENTER_JS = """async ({benign, portal}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const red = portal === 'red';
+  const name = red ? 'vermelho' : 'azul';
   const panel = () => document.querySelector('.slWin.slPanel-mining');
   let w = panel();
   if (!w) {
@@ -361,24 +376,27 @@ ENTER_RED_JS = """async ({benign}) => {
     if (!sec) await sl(300);
   }
   if (!sec) return {ok: false, why: 'sem_portais'};
-  const red = w.querySelector('button.pgC.r');
-  if (!red) return {ok: false, why: 'sem_portal_vermelho'};
-  if (red.getAttribute('aria-checked') !== 'true') red.click();
+  const card = w.querySelector(red ? 'button.pgC.r' : 'button.pgC.b');
+  if (!card) return {ok: false, why: 'sem_portal_' + name};
+  if (card.getAttribute('aria-checked') !== 'true') card.click();
+  const gate = red ? 'pvp' : 'pve';
   for (let i = 0; i < 20; i += 1) {
     await sl(300);
     sec = w.querySelector('section.pg');
-    if (sec && sec.dataset.gate === 'pvp') break;
+    if (sec && sec.dataset.gate === gate) break;
   }
-  if (!sec || sec.dataset.gate !== 'pvp') return {ok: false, why: 'portal_nao_trocou'};
-  const own = [...sec.querySelectorAll('button.pgB')].find((b) => b.querySelector('.pgYou'));
-  if (!own) return {ok: false, why: 'sem_sala_da_faixa'};
-  if (own.classList.contains('low')) {
-    return {ok: false, why: 'sala_de_invasor', detail: [text(own)]};
+  if (!sec || sec.dataset.gate !== gate) return {ok: false, why: 'portal_nao_trocou'};
+  if (red) {
+    const own = [...sec.querySelectorAll('button.pgB')].find((b) => b.querySelector('.pgYou'));
+    if (!own) return {ok: false, why: 'sem_sala_da_faixa'};
+    if (own.classList.contains('low')) {
+      return {ok: false, why: 'sala_de_invasor', detail: [text(own)]};
+    }
+    if (own.getAttribute('aria-pressed') !== 'true') { own.click(); await sl(500); }
   }
-  if (own.getAttribute('aria-pressed') !== 'true') { own.click(); await sl(500); }
-  const tk = sec.querySelector('button.pgTkC.red');
+  const tk = sec.querySelector(red ? 'button.pgTkC.red' : 'button.pgTkC.blue');
   const count = (b) => parseInt(text(b && b.querySelector('.x')).replace(/\\D/g, ''), 10) || 0;
-  if (!tk || tk.disabled || count(tk) < 1) return {ok: false, why: 'sem_bilhete_vermelho'};
+  if (!tk || tk.disabled || count(tk) < 1) return {ok: false, why: 'sem_bilhete_' + name};
   if (tk.getAttribute('aria-pressed') !== 'true') { tk.click(); await sl(500); }
   const gold = sec.querySelector('button.pgTkC.gold');
   const goldOn = gold && gold.getAttribute('aria-pressed') === 'true';
@@ -396,7 +414,7 @@ ENTER_RED_JS = """async ({benign}) => {
   const ask = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText));
   if (ask.length) {
-    // Uma confirmação aqui é do Dourado ou de invadir: nunca é a do bilhete vermelho do dia.
+    // Uma confirmação aqui é do Dourado ou de invadir: nunca é a do bilhete do dia.
     const m = ask[ask.length - 1];
     const back = [...m.querySelectorAll('button')]
       .find((b) => /^(Voltar|Cancelar|N[ãa]o)$/i.test(text(b)));
@@ -404,6 +422,63 @@ ENTER_RED_JS = """async ({benign}) => {
     return {ok: false, why: 'confirmacao_inesperada', detail: [text(m).slice(0, 120)]};
   }
   return {ok: true, why: label, detail: [label, String(left)]};
+}"""
+
+# Prioridade do AUTO (novidade do jogo vista em 13/12, na placa: `button.mnPrio` "Prioridade do
+# AUTO: quando há uma pedra rara ligada perto do caçador (cerca de uma tela), ele vai nela antes do
+# cristal, na ordem da lista. Sem rara por perto, minera a pedra mais próxima."). Abre
+# `.mnPrioList[role=dialog]`: uma linha `.rows .r` por rara (a imagem diz qual: ambar-profundo,
+# pedra-rubra, lagrima-lunar), com `.mnSwB[role=switch][aria-checked]` e as setas
+# `[aria-label=Subir]`/`[aria-label=Descer]`; a última linha é o cristal (sem chave). Cada clique
+# redesenha a lista: as linhas são lidas de novo a cada clique. `order`: os ids ligados, na ordem.
+PRIO_JS = """async ({order}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const list = () => [...document.querySelectorAll('.mnPrioList')].find(vis) || null;
+  let opened = false;
+  if (!list()) {
+    const b = document.querySelector('button.mnPrio');
+    if (!b) return {ok: false, why: 'sem_prioridade'};
+    b.click();
+    opened = true;
+    for (let i = 0; i < 10 && !list(); i += 1) await sl(200);
+    if (!list()) return {ok: false, why: 'sem_lista'};
+  }
+  const item = (r) => {
+    const img = r.querySelector('img');
+    return img ? (img.getAttribute('src') || '').split('/').pop().replace(/\\.png.*$/, '') : '';
+  };
+  const rows = () => [...list().querySelectorAll('.rows .r')]
+    .filter((r) => !r.classList.contains('last') && item(r) && r.querySelector('.mnSwB'));
+  const on = (r) => r.querySelector('.mnSwB').getAttribute('aria-checked') === 'true';
+  const before = rows().map((r) => item(r) + (on(r) ? ':on' : ':off')).join(',');
+  let clicks = 0;
+  for (let g = 0; g < 8; g += 1) {
+    const bad = rows().find((r) => on(r) !== order.includes(item(r)));
+    if (!bad) break;
+    bad.querySelector('.mnSwB').click();
+    clicks += 1;
+    await sl(400);
+  }
+  for (let g = 0; g < 12; g += 1) {
+    const rs = rows();
+    let moved = false;
+    for (let i = 0; i < order.length; i += 1) {
+      const idx = rs.findIndex((r) => item(r) === order[i]);
+      if (idx > i) {
+        const up = rs[idx].querySelector('[aria-label=Subir]');
+        if (up && !up.disabled) { up.click(); clicks += 1; await sl(400); moved = true; }
+        break;
+      }
+    }
+    if (!moved) break;
+  }
+  const final = rows().map((r) => item(r) + (on(r) ? ':on' : ':off'));
+  const got = final.filter((x) => x.endsWith(':on')).map((x) => x.split(':')[0]);
+  const x = list().querySelector('header button[aria-label=Fechar]');
+  if (x && (opened || clicks)) x.click();
+  return {ok: got.join(',') === order.join(','), why: got.join(',') || 'nenhuma',
+    detail: [before, final.join(','), String(clicks)]};
 }"""
 
 # Modo do AUTO na Praça: `button.mnSt.peace` ("Pacífico: o AUTO só minera e não bate em ninguém")
@@ -544,9 +619,17 @@ class MineUI:
         )
 
     async def step(
-        self, focus: str, load: float, speed: float, slack: float, fill: tuple[str, ...]
+        self,
+        focus: str,
+        load: float,
+        speed: float,
+        slack: float,
+        fill: tuple[str, ...],
+        crystal: bool = True,
     ) -> Step:
-        arg = {"focus": focus, "load": load, "speed": speed, "slack": slack, "fill": list(fill)}
+        """`focus` vazio: só cristal (o AUTO do jogo). `crystal` falso: sem cristal nas esperas."""
+        arg = {"focus": focus, "load": load, "speed": speed, "slack": slack, "fill": list(fill),
+               "crystal": crystal}  # fmt: skip
         raw = await self._page.evaluate(STEP_JS, arg)
         if not isinstance(raw, dict):
             return Step(False, "resposta_invalida")
@@ -565,8 +648,14 @@ class MineUI:
     async def rise(self, swap: bool = True, wait_ms: int = 35_000) -> Result:
         return _result(await self._page.evaluate(RISE_JS, {"swap": swap, "waitMs": wait_ms}))
 
-    async def enter_red(self) -> Result:
-        return _result(await self._page.evaluate(ENTER_RED_JS, {"benign": BENIGN_MODALS}))
+    async def enter(self, portal: str) -> Result:
+        """`portal`: "red" ou "blue"."""
+        arg = {"benign": BENIGN_MODALS, "portal": portal}
+        return _result(await self._page.evaluate(ENTER_JS, arg))
+
+    async def prio(self, order: tuple[str, ...]) -> Result:
+        """Põe a Prioridade do AUTO do jogo em `order` (ids das raras ligadas, na ordem)."""
+        return _result(await self._page.evaluate(PRIO_JS, {"order": list(order)}))
 
     async def stance(self, war: bool) -> Result:
         return _result(await self._page.evaluate(STANCE_JS, {"war": war}))

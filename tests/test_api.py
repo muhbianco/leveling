@@ -928,11 +928,17 @@ class FakeMarket:
         brain_auto: bool | None = None,
         mine: bool | None = None,
         mine_hour: int | None = None,
+        mine_blue: bool | None = None,
+        mine_ores: list[str] | None = None,
     ) -> None:
         if mine is not None:
             self.flags["mine"] = mine
         if mine_hour is not None:
             self.flags["mine_hour"] = mine_hour  # type: ignore[assignment]
+        if mine_blue is not None:
+            self.flags["mine_blue"] = mine_blue
+        if mine_ores is not None:
+            self.flags["mine_ores"] = mine_ores  # type: ignore[assignment]
         if not self.has_market and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
@@ -1018,6 +1024,26 @@ def test_red_mine_switch_and_hour(client: TestClient, google: FakeGoogle, world:
     # Hora fora de 0 a 23: recusada antes de chegar na rotina.
     bad = client.post("/api/routines", json={"mine_hour": 24}, headers=write(csrf))
     assert bad.status_code == 422 and market.flags["mine_hour"] == 3
+
+
+def test_blue_mine_switch_and_the_ores(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    body = {"mine_blue": True, "mine_ores": ["ambar", "lunar"]}
+    res = client.post("/api/routines", json=body, headers=write(csrf))
+    assert res.status_code == 200
+    flags = res.json()["flags"]
+    assert flags["mine_blue"] is True and flags["mine_ores"] == ["ambar", "lunar"]
+    # Nenhum minério ou um que não existe: recusado antes de chegar na rotina.
+    for ores in ([], ["ouro"]):
+        bad = client.post("/api/routines", json={"mine_ores": ores}, headers=write(csrf))
+        assert bad.status_code == 422 and market.flags["mine_ores"] == ["ambar", "lunar"]
 
 
 def test_routines_do_not_switch_on_with_the_keeper_off(

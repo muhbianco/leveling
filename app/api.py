@@ -130,9 +130,14 @@ class RoutinesIn(BaseModel):
     gold_profit: bool | None = None
     brain: bool | None = None
     brain_auto: bool | None = None
-    # Mina vermelha (08/12): a chave e a hora da viagem do dia (Brasília, 0 a 23).
+    # Mina (08/12): a chave do portal vermelho e a hora da viagem do dia (Brasília, 0 a 23); a do
+    # portal azul e os minérios ligados (13/12), pelo menos um.
     mine: bool | None = None
     mine_hour: int | None = Field(default=None, ge=0, le=23)
+    mine_blue: bool | None = None
+    mine_ores: list[Literal["cristal", "ambar", "rubra", "lunar"]] | None = Field(
+        default=None, min_length=1, max_length=4
+    )
 
 
 class BrainAskIn(BaseModel):
@@ -450,7 +455,8 @@ def build_router(settings: Settings) -> APIRouter:
         try:
             await runtime.market.set_flags(body.market, body.dungeons, body.gold_profit,
                                            body.brain, body.brain_auto, body.mine,
-                                           body.mine_hour)  # fmt: skip
+                                           body.mine_hour, body.mine_blue,
+                                           body.mine_ores)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:

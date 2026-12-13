@@ -142,9 +142,9 @@ keeper também sai e espera o dono.
 
 - **Só fica conectado.** Nenhum script injetado na página, nenhum clique dentro do jogo e nenhum
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
-  Exceção: as rotinas de mercado, masmorras e mina vermelha (mercado só na conta do dono;
-  masmorras em toda vaga desde 01/12, uma vaga por vez; mina vermelha em toda vaga desde 08/12;
-  ver "Rotinas do dono").
+  Exceção: as rotinas de mercado, masmorras e mina (mercado só na conta do dono; masmorras em
+  toda vaga desde 01/12, uma vaga por vez; mina em toda vaga desde 08/12, o portal azul desde
+  13/12; ver "Rotinas do dono").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -191,9 +191,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     até 200 com o ouro que sobra. A Pedra de Encantamento não vai mais à venda (dono, 10/12).
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
-  - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12): uma viagem
-    por dia ao portal vermelho da mina, de madrugada, com todos os bilhetes vermelhos (ver "Mina
-    vermelha" abaixo).
+  - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
+    (`mine_blue`; 13/12): uma viagem por dia à mina, de madrugada, com todos os bilhetes vermelhos
+    e depois todos os azuis; os **Minérios** (`mine_ores`: cristal, âmbar, rubra, lunar; todos por
+    padrão, pelo menos um) dizem o que minerar (ver "Mina" abaixo).
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -201,8 +202,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
 - **Keeper desligado, rotinas desligadas** (dono, 02/12: "quando eu desligar o jogo, tudo precisa
   desligar junto"): desligar o keeper (pelo painel, por erro ou porque a conta entrou em outro
-  aparelho) desliga mercado, masmorras, cérebro e aplicar sozinho, com um evento; a moeda do lucro
-  fica. Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
+  aparelho) desliga mercado, masmorras, mina (vermelha e azul), cérebro e aplicar sozinho, com um
+  evento; a moeda do lucro, a hora da mina e os minérios ficam. Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
   travadas). No boot, um `routines.json` com rotina ligada e o keeper desligado também desliga.
 - **As duas não disputam a tela:** um lock único da página. Enquanto a rotina de masmorras gasta
   chave de chefe (sai e entra a cada luta), o mercado fica pausado e volta quando acabam as
@@ -224,8 +225,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   masmorra: `ulimits: nice: 20` no serviço deixa o nice descer sem privilégio (até 0, nunca
   abaixo). Nas vagas sem mercado o feed não recebe os quadros do jogo (sem contagem de Pedra na
   corrida), para não decodificar o jogo dos outros no processo do mercado.
-- **Mina vermelha (`app/routines/mine.py`, `mine_ui.py`; 08/12):** dono: "um toogle que vai fazer
-  os portais vermelho de madrugada, onde tem menos players" e "o foco vai ser o veio vermelho".
+- **Mina (`app/routines/mine.py`, `mine_ui.py`; 08/12, portal azul e minérios em 13/12):** dono:
+  "um toogle que vai fazer os portais vermelho de madrugada, onde tem menos players", "o foco vai
+  ser o veio vermelho" e, em 13/12, "criar toogle pra fazer o portal azul tbm" e "sub toogles pra
+  escolher qual minerio focar: cristal bruto, ambar, rubro, lunar".
   - **Quando:** uma vez por dia **por conta do jogo**, a partir da hora escolhida no painel
     (Brasília), numa janela de 2 h; o dia fica em `/data/slots/<n>/mine.json` (sobrevive a
     reinício, com a viagem em andamento e a caçada de onde o herói saiu).
@@ -235,26 +238,34 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     - Troca de conta no meio da viagem: a viagem da conta anterior fica como feita no dia dela.
     - O arquivo de antes de 10/12 não diz de qual conta era o dia, então não segura nenhuma.
   - **Entrada:** sai da caçada (guarda qual, como as masmorras), abre Mineração → Portal vermelho,
-    a sala da própria faixa (nunca a de baixo, que entra como invasor) e um bilhete vermelho.
-    Nunca compra bilhete nem usa o Dourado; sem bilhete vermelho, o dia fica feito e o herói volta.
+    a sala da própria faixa (nunca a de baixo, que entra como invasor) e um bilhete vermelho; no
+    azul, Portal azul e um bilhete azul (sem sala). Nunca compra bilhete nem usa o Dourado.
   - **Todos os bilhetes** (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
     grupo"): cada um até o fim (dono: "3 rubras eh pouco. vamos jogar até o fim"); acabou um,
-    fecha o resumo e entra com o próximo; sem mais nenhum, volta.
-  - **Dentro:** modo Hostil (dono: "vamos jogar sempre no hostil": o AUTO larga a pedra e ataca
-    quem aparecer). Os veios vêm do próprio cliente do
+    fecha o resumo e entra com o próximo: os vermelhos (chave Mina vermelha) e depois os azuis
+    (chave Mina azul). Portal sem bilhete (ou que não entrou 3 vezes) fica para amanhã; sem mais
+    nenhum, volta. O dia fica feito mesmo sem bilhete nenhum.
+  - **Minérios:** o alvo é a rara mais valiosa ligada (rubra, senão lunar, senão âmbar); as outras
+    raras ligadas vão no intervalo; Cristal bruto ligado minera cristal nas esperas (desligado, o
+    herói fica parado até a pedra voltar); só Cristal bruto, o AUTO do jogo. A **Prioridade do AUTO**
+    do próprio jogo (novidade de 13/12: perto de uma rara ligada, o AUTO vai nela antes do cristal,
+    na ordem da lista) é posta com as raras ligadas, na mesma ordem, a cada bilhete e a cada troca
+    no painel.
+  - **Dentro:** no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil": o AUTO larga a
+    pedra e ataca quem aparecer); o azul não tem modo. Os veios vêm do próprio cliente do
     jogo (o `miningPush` que ele já recebe), só lidos; o clique num veio é o do próprio jogo
     (`world.mine.click`, o que o toque no canvas chama), e o servidor leva o herói até ele, na
-    tela ou não (com o navegador a 100% a câmera mostra pouco do mapa). A rubra (as grandes e a
-    comum) é o alvo: pronta, vai nela com o AUTO encadeando as 2 cargas; voltando (~5 min), faz no
-    intervalo 1 lunar e 1 âmbar (dono: "1 rubra, 1 lunar, 1 ambar por ciclo"; olha 2 veios à
-    frente, ~4 min 45 s dos 5) e, sem nenhum que caiba, um cristal perto dela. Veio grande com
+    tela ou não (com o navegador a 100% a câmera mostra pouco do mapa). Com tudo ligado, a rubra
+    (as grandes e a comum) é o alvo: pronta, vai nela com o AUTO encadeando as 2 cargas; voltando
+    (~5 min), faz no intervalo 1 lunar e 1 âmbar (dono: "1 rubra, 1 lunar, 1 ambar por ciclo"; olha
+    2 veios à frente, ~4 min 45 s dos 5) e, sem nenhum que caiba, um cristal perto dela. Veio grande com
     alguém na vaga é cheio (a carga dele leva ~1:40); veio com rival em cima fica de fora, e veio a
     menos de 500 do chefe acordado também (dono: "ignore boss, vai pros veios"; a Fornalha Viva
     acorda na Hora Vermelha, 13:00 e 20:30, ao lado da rubra do centro, e derruba quem está ali).
-  - **Caiu:** troca de sala assim que o jogo deixa ("Trocar de sala em 29s"; 08/12 o herói caiu 2
-    vezes seguidas para o mesmo caçador renascendo na mesma sala); com pedra rara na bag o jogo não
-    troca, e ele renasce. AFK: para sem clicar.
-  - **Saída:** cada bilhete acaba (1 h): o jogo tira o herói e mostra o "FIM DA MINERAÇÃO"
+  - **Caiu:** na Praça, troca de sala assim que o jogo deixa ("Trocar de sala em 29s"; 08/12 o
+    herói caiu 2 vezes seguidas para o mesmo caçador renascendo na mesma sala); com pedra rara na
+    bag o jogo não troca, e ele renasce. No azul, renasce. AFK: para sem clicar.
+  - **Saída:** cada bilhete acaba (1 h no vermelho, 2 h no azul): o jogo tira o herói e mostra o "FIM DA MINERAÇÃO"
     (a bag vai para a mochila); sem mais bilhete, volta para a caçada do grupo (ou a guardada).
     Herói numa caçada entre dois bilhetes: com a chave ligada, sai dela e segue. O dia gravado é
     o da viagem: a das 23 h que passa da meia-noite não apaga a do dia seguinte.

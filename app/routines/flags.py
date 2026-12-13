@@ -1,4 +1,4 @@
-"""Chaves liga/desliga das rotinas do slot (mercado, masmorras, mina vermelha, lucro em ouro e o
+"""Chaves liga/desliga das rotinas do slot (mercado, masmorras, mina, lucro em ouro e o
 cérebro), gravadas em /data/slots/<n>/routines.json (600). Começam desligadas: ligar é sempre do
 dono, pelo painel."""
 
@@ -7,12 +7,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from app.state import utcnow_iso, write_json_atomic
 
 logger = logging.getLogger(__name__)
+
+# Os minérios da mina, na ordem do painel (as sub-chaves).
+ORES = ("cristal", "ambar", "rubra", "lunar")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +39,22 @@ class Flags:
     # (hora de Brasília, 0 a 23).
     mine: bool = False
     mine_hour: int = 4
+    # Portal azul (13/12, dono: "criar toogle pra fazer o portal azul tbm"): na mesma viagem, depois
+    # dos bilhetes vermelhos. `mine` segue sendo a chave do portal vermelho.
+    mine_blue: bool = False
+    # O que minerar (13/12, dono: "sub toogles pra escolher qual minerio focar: cristal bruto,
+    # ambar, rubro, lunar"). As coloridas vão na ordem rubra, lunar, âmbar; o cristal enche as
+    # esperas.
+    mine_ores: tuple[str, ...] = ORES
+
+
+def _ores(value: object) -> tuple[str, ...]:
+    """Os minérios ligados, na ordem do painel; nenhum válido (arquivo antigo, lista vazia) volta
+    para todos."""
+    if not isinstance(value, (list, tuple)):
+        return ORES
+    picked = tuple(ore for ore in ORES if ore in value)
+    return picked or ORES
 
 
 def _hour(value: object) -> int:
@@ -69,6 +89,8 @@ class FlagStore:
                 dungeons_at=str(raw.get("dungeons_at", "")),
                 mine=raw.get("mine") is True,
                 mine_hour=_hour(raw.get("mine_hour")),
+                mine_blue=raw.get("mine_blue") is True,
+                mine_ores=_ores(raw.get("mine_ores")),
             )
 
     async def set(
@@ -80,6 +102,8 @@ class FlagStore:
         brain_auto: bool | None = None,
         mine: bool | None = None,
         mine_hour: int | None = None,
+        mine_blue: bool | None = None,
+        mine_ores: Sequence[str] | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -92,6 +116,8 @@ class FlagStore:
                 brain_auto=current.brain_auto if brain_auto is None else brain_auto,
                 mine=current.mine if mine is None else mine,
                 mine_hour=current.mine_hour if mine_hour is None else _hour(mine_hour),
+                mine_blue=current.mine_blue if mine_blue is None else mine_blue,
+                mine_ores=current.mine_ores if mine_ores is None else _ores(mine_ores),
             )
             if updated != current:
                 now = utcnow_iso()

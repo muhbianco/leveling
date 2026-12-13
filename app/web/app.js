@@ -559,6 +559,7 @@ const ROUTINE_SWITCHES = [
   "routine-market",
   "routine-dungeons",
   "routine-mine",
+  "routine-mine-blue",
   "routine-brain",
   "routine-brain-auto",
 ];
@@ -622,8 +623,28 @@ function renderDungeons(d) {
   $("dungeon-done").textContent = done.length ? done.join(" · ") : "—";
   $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;
 }
-// Mina vermelha (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
+// Mina (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
 const RARE_NAMES = { "pedra-rubra": "rubra", "lagrima-lunar": "lunar", "ambar-profundo": "âmbar" };
+const PORTAL_NAMES = { red: "vermelho", blue: "azul" };
+const ORES = ["cristal", "ambar", "rubra", "lunar"];
+// Minérios ligados (13/12): uma chave pequena por minério; pelo menos um fica ligado.
+function setMineOres(ores) {
+  const on = new Set(ores && ores.length ? ores : ORES);
+  for (const btn of document.querySelectorAll(".toggle.ore")) {
+    const lit = on.has(btn.dataset.ore);
+    btn.setAttribute("aria-pressed", String(lit));
+    btn.classList.toggle("on", lit);
+  }
+}
+function toggleOre(ore) {
+  const now = (current && current.routines && current.routines.mine_ores) || ORES;
+  const next = now.includes(ore) ? now.filter((o) => o !== ore) : [...now, ore];
+  if (!next.length) {
+    showError("routines-error", "Deixe pelo menos um minério ligado.");
+    return;
+  }
+  setRoutine("mine_ores", ORES.filter((o) => next.includes(o)));
+}
 function setMineHour(hour) {
   const sel = $("mine-hour");
   if (!sel.options.length) {
@@ -647,12 +668,17 @@ function renderMine(n) {
   $("mine-now").textContent = n.active ? `${n.phase || "—"}${n.card ? ` · ${n.card}` : ""}` : "—";
   // Pegas (todas as cargas) e na bag (as que não caíram: é o que fica na saída).
   const kept = (bag) => rareText(Object.fromEntries(Object.entries(bag || {}).filter(([k]) => k in RARE_NAMES)));
+  const portal = PORTAL_NAMES[n.portal] ? ` (${PORTAL_NAMES[n.portal]})` : "";
   $("mine-trip").textContent = n.active
-    ? `bilhete ${fmtInt(n.tickets)} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas`
+    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas`
     : "—";
   const t = n.last_trip || {};
+  const used = Object.entries(t.used || {})
+    .filter(([, v]) => v)
+    .map(([k, v]) => `${fmtInt(v)} ${PORTAL_NAMES[k] || k}`)
+    .join(" + ");
   $("mine-last").textContent = n.last_day
-    ? `${n.last_day}: ${t.result === "ok" ? `${fmtInt(t.tickets)} bilhetes · ${fmtInt(t.loads)} cargas · guardou ${kept(t.kept)} · ${fmtInt(t.downs)} quedas` : t.result || "—"}`
+    ? `${n.last_day}: ${t.result === "ok" ? `${fmtInt(t.tickets)} bilhetes${used ? ` (${used})` : ""} · ${fmtInt(t.loads)} cargas · guardou ${kept(t.kept)} · ${fmtInt(t.downs)} quedas` : t.result || "—"}`
     : "—";
 }
 const BRAIN_STATES = {
@@ -828,7 +854,9 @@ async function refreshMarket() {
     setToggle("routine-market", current.routines.market);
     setToggle("routine-dungeons", current.routines.dungeons);
     setToggle("routine-mine", !!current.routines.mine);
+    setToggle("routine-mine-blue", !!current.routines.mine_blue);
     setMineHour(current.routines.mine_hour);
+    setMineOres(current.routines.mine_ores);
     setProfitSide(!!current.routines.gold_profit);
     setToggle("routine-brain", !!current.routines.brain);
     setToggle("routine-brain-auto", !!current.routines.brain_auto);
@@ -1076,6 +1104,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const on = !(current && current.routines && current.routines.mine);
     setRoutine("mine", on);
   });
+  $("routine-mine-blue").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.mine_blue);
+    setRoutine("mine_blue", on);
+  });
+  for (const btn of document.querySelectorAll(".toggle.ore")) {
+    btn.addEventListener("click", () => toggleOre(btn.dataset.ore));
+  }
   $("mine-hour").addEventListener("change", (event) => {
     setRoutine("mine_hour", Number(event.target.value));
   });
