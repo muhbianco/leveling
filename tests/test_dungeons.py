@@ -882,8 +882,8 @@ async def test_the_red_mine_turn_ends_the_dungeon_and_keeps_the_key_on(make: Any
     assert w.game.calls[-1] == "group-hunt"
     assert w.flags.flags.dungeons and not w.runner.active
     said = events(w)
-    assert any("vez da mina vermelha; saí da masmorra" in m for m in said)
-    assert any("vez da mina vermelha; voltei para a caçada do grupo" in m for m in said)
+    assert any("vez da mina; saí da masmorra" in m for m in said)
+    assert any("vez da mina; voltei para a caçada do grupo" in m for m in said)
     assert not any("rotina desligada" in m for m in said)
     # Enquanto a mina tem o herói: espera, sem clicar.
     mine[0] = "o herói está na mina vermelha"

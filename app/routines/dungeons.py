@@ -93,7 +93,7 @@ TURNED_OFF = "chave desligada no painel"
 # A mina vermelha na vez (dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e faca somente
 # mineracao, ateh acabar. depois volte as rotinas que ja estavam"): as masmorras terminam a viagem
 # como ao desligar a chave, mas a chave fica ligada e elas voltam quando a mina acabar.
-MINE_TURN = "vez da mina vermelha"
+MINE_TURN = "vez da mina"
 NO_KEYS_CHECK_S = 300.0
 POLL_S = 1.0
 ENTER_CONFIRM_S = 10.0
@@ -553,7 +553,7 @@ class DungeonRunner:
         self.active = False
         if cause == MINE_TURN:
             # A chave fica ligada: as masmorras voltam quando a mina acabar.
-            await self._set(state, f"{reason}; volto depois da mina vermelha")
+            await self._set(state, f"{reason}; volto depois da mina")
             return
         await self._flags.set(dungeons=False)
         await self._set(state, f"{reason}; rotina desligada")
