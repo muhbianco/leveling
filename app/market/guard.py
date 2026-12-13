@@ -10,9 +10,13 @@ clique. Função pura; nenhuma regra daqui é desligável por quem propõe.
 - G7 até 6 ações por ciclo, 40 por hora e 12 cancelamentos por hora (30/11: na madrugada de
   29-30/11 foram 72 cancelamentos para 24 fills); renovar a ordem que vai vencer passa do teto de
   cancelamentos (senão ela vence e volta pelo correio);
-- G8 tamanhos 5/10/15/50 (a recompra com lucro em cristal sai maior: o que o ouro da venda paga),
-  até 6 ordens por lado, dentro do limite de anúncios;
-- G9 preço dentro de ±15% do meio do book e sem cruzar o outro lado.
+- G8 tamanhos 5/10/15/50 (a recompra é do tamanho do lote, que pode ser outro quando veio de uma
+  tomada), até 6 ordens por lado, dentro do limite de anúncios; a venda que junta lotes confere
+  cada um (em estoque, com o cristal e com lucro no preço: junção não pivota);
+- G9 preço dentro de ±15% do meio do book e sem cruzar o outro lado;
+- G11 tomada (13/12) só de ordem cruzada: no book, de outro jogador (nem amigo nem da conta), até
+  50💎, com o total que o motor viu, do lado errado do nível de verdade (venda abaixo do lance,
+  lance acima da venda), dentro de ±15% do meio, uma por ciclo, 2 por hora e 6 por dia.
 (G4/G6 são das chaves e da vitrine, fora do câmbio; G10 é do runner: estado desconhecido não age.)
 """
 
@@ -28,20 +32,21 @@ from app.market.engine import (
     PIVOT_BUY_PER_DAY,
     PIVOT_SELL_LOSS,
     PIVOT_SELL_PER_DAY,
-    PRICE_NUDGE,
     RENEW_REASON,
     SIZES,
+    TAKE_MAX_DIAMONDS,
+    TAKE_PER_DAY,
+    TAKE_PER_HOUR,
     Action,
     Kind,
     Plan,
     Snapshot,
     best,
     mid,
-    rebuy_budget,
-    size_class,
+    real_levels,
 )
 from app.market.ledger import Lot, LotState
-from app.market.model import Side
+from app.market.model import ExchangeOrder, Side
 
 MAX_ACTIONS = 6
 # Teto por hora (plano, G7; o de cancelamentos veio da madrugada de 29-30/11). O runner conta o que
@@ -109,6 +114,28 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
         ),
     )
     refused: list[Refusal] = []
+
+    # 0. Tomada de ordem cruzada (G11), antes das postagens: some rápido e usa o saldo de agora.
+    takes: list[Action] = []
+    for action in proposed.actions:
+        if action.kind is not Kind.TAKE:
+            continue
+        code, detail = _take_problem(action, snap, market, reference, len(takes))
+        if code is None and room.actions <= 0:
+            code, detail = "G7", over
+        if code is None and action.side is Side.BID and action.gold > room.gold:
+            code, detail = "G3", "sem ouro livre para levar a venda"
+        if code is None and action.side is Side.ASK and action.diamonds > room.diamonds:
+            code, detail = "G3", "sem cristal livre para vender no lance"
+        if code is not None:
+            refused.append(Refusal(action, code, detail))
+            continue
+        room.actions -= 1
+        if action.side is Side.BID:
+            room.gold -= action.gold
+        else:
+            room.diamonds -= action.diamonds
+        takes.append(action)
 
     def fits(action: Action, r: _Room) -> tuple[str | None, str]:
         code, detail = _post_problem(action, snap, reference, best_ask, best_bid, r.pivots)
@@ -200,7 +227,73 @@ def check(proposed: Plan, snap: Snapshot) -> tuple[list[Action], list[Refusal]]:
         cancels.append(action)
     for orphan in reposts.values():
         refused.append(Refusal(orphan, "G5", "repostagem sem o cancelamento da ordem"))
-    return posts + cancels + following, refused
+    return takes + posts + cancels + following, refused
+
+
+def _take_problem(
+    action: Action,
+    snap: Snapshot,
+    market: list[ExchangeOrder],
+    reference: float | None,
+    done: int,
+) -> tuple[str | None, str]:
+    if done >= 1:
+        return "G11", "uma tomada por ciclo"
+    if snap.takes_last_hour >= TAKE_PER_HOUR:
+        return "G11", f"limite de {TAKE_PER_HOUR} tomadas por hora"
+    if snap.takes_today >= TAKE_PER_DAY:
+        return "G11", f"limite de {TAKE_PER_DAY} tomadas por dia"
+    order = next((o for o in market if o.id == action.listing_id), None)
+    if order is None:
+        return "G11", "ordem que não está no book"
+    if order.mine:
+        return "G11", "ordem da própria conta"
+    if order.seller.casefold() in snap.friends:
+        return "G11", "ordem de amigo"
+    wanted = Side.ASK if action.side is Side.BID else Side.BID
+    if order.side is not wanted:
+        return "G11", "lado da ordem errado"
+    if order.diamonds != action.diamonds or order.gold != action.gold:
+        return "G11", "a ordem não tem mais os números que o motor viu"
+    if order.diamonds > TAKE_MAX_DIAMONDS:
+        return "G11", f"ordem acima de {TAKE_MAX_DIAMONDS}💎"
+    if reference is None:
+        return "G9", "book sem referência de preço"
+    if not (1 - PRICE_BAND) * reference <= order.price <= (1 + PRICE_BAND) * reference:
+        return "G9", f"ordem a {round(order.price)} fora de ±15% do meio ({round(reference)})"
+    real_bid, real_ask = real_levels(market)
+    if action.side is Side.BID:
+        if real_bid is None or order.price >= real_bid:
+            return "G11", "venda que não está abaixo do lance de verdade"
+        if snap.gold_profit:
+            return "G11", "lucro em ouro: sem compra nova de cristal"
+        if snap.fresh_ceiling is not None and order.price > snap.fresh_ceiling:
+            return "G2", f"compra acima da média das vendas ({snap.fresh_ceiling})"
+        return None, ""
+    if real_ask is None or order.price <= real_ask:
+        return "G11", "lance que não está acima da venda de verdade"
+    problem = _parts_problem(action, snap, action.gold // action.diamonds)
+    return ("G1", problem) if problem else (None, "")
+
+
+def _parts_problem(action: Action, snap: Snapshot, unit: int) -> str | None:
+    """A venda que junta lotes: cada parte em estoque, com o cristal e com lucro a `unit`."""
+    parts = action.parts
+    if not parts:
+        return "venda sem lotes"
+    if sum(n for _, n in parts) != action.diamonds or any(n <= 0 for _, n in parts):
+        return "as partes não somam a venda"
+    if len({lot_id for lot_id, _ in parts}) != len(parts):
+        return "lote repetido na junção"
+    for lot_id, n in parts:
+        lot = _lot(snap, lot_id)
+        if lot is None or lot.state is not LotState.STOCK or lot.cost_unit is None:
+            return f"lote {lot_id} não está em estoque"
+        if lot.diamonds < n:
+            return f"lote {lot_id} menor que a parte"
+        if unit < lot.cost_unit + 1:
+            return f"lote {lot_id} sem lucro a {unit} (custo {lot.cost_unit})"
+    return None
 
 
 def _post_problem(
@@ -211,7 +304,7 @@ def _post_problem(
     best_bid: float | None,
     pivots: Counter[str],
 ) -> tuple[str | None, str]:
-    if action.diamonds not in SIZES and not _crystal_rebuy(action, snap):
+    if action.diamonds not in SIZES and not _lot_rebuy(action, snap):
         return "G8", f"tamanho {action.diamonds} fora de 5/10/15/50"
     if action.unit <= 0:
         return "G9", "preço inválido"
@@ -225,6 +318,11 @@ def _post_problem(
         return "G9", "compra acima da melhor venda (cruza o book)"
 
     lot = _lot(snap, action.lot_id)
+    if action.side is Side.ASK and action.parts:
+        if action.pivot:
+            return "G1", "venda que junta lotes não pivota"
+        problem = _parts_problem(action, snap, action.unit)
+        return ("G1", problem) if problem else (None, "")
     if action.side is Side.ASK:
         if lot is None or lot.cost_unit is None:
             return "G1", "venda sem lote com custo"
@@ -252,21 +350,17 @@ def _post_problem(
     return None, ""
 
 
-def _crystal_rebuy(action: Action, snap: Snapshot) -> bool:
-    """Recompra com todo o ouro da venda (lucro em cristal, 02/12): a única ordem fora de
-    5/10/15/50. Maior que o lote vendido, na mesma classe de tamanho, e o que ela paga cabe no que
-    a venda rendeu mais o crédito do lote (com a folga do desempate de preço)."""
+def _lot_rebuy(action: Action, snap: Snapshot) -> bool:
+    """Recompra do tamanho exato do lote vendido: a única ordem fora de 5/10/15/50 (o lote que veio
+    de uma tomada pode ter outro tamanho, 13/12). A recompra maior que o lote (lucro em cristal de
+    02 a 13/12) saiu: o lucro em cristal tem a ordem própria."""
     lot = _lot(snap, action.lot_id)
     return (
         action.side is Side.BID
-        and not snap.gold_profit
         and lot is not None
         and lot.state is LotState.BUYING
         and lot.sale_unit is not None
-        and lot.diamonds in SIZES
-        and action.diamonds > lot.diamonds
-        and size_class(action.diamonds) == size_class(lot.diamonds)
-        and action.diamonds * max(0, action.unit - PRICE_NUDGE) <= rebuy_budget(lot)
+        and action.diamonds == lot.diamonds
     )
 
 

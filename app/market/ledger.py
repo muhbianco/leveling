@@ -41,6 +41,13 @@ KNOWN_MAX = 500  # uma página de "Minhas vendas" cabe com folga
 SEED_LOTS: tuple[tuple[int, int], ...] = ((50, 659_999), (20, 673_996), (10, 673_001), (5, 675_701))
 # Lucro em cristal (02/12): o cristal que a recompra traz além do lote vendido junta num lote só.
 PROFIT_ORIGIN = "lucro em cristal"
+# Desde 13/12 o lucro em cristal sai numa compra própria, paga com o crédito dos lotes (o motor,
+# `PROFIT_SIZES`); o lote que ela abre tem esta origem e, quando enche, o crédito sai dos lotes.
+PROFIT_BUY_ORIGIN = "compra do lucro em cristal"
+# Ordem de outro jogador tomada pelo "Trocar" (ordem cruzada, 13/12): fica em `orders` com este
+# `kind`, já fechada, e o lote que ela abre (compra) tem a origem abaixo.
+TAKE_KIND = "tomada"
+TAKE_ORIGIN = "tomada de ordem"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -517,9 +524,16 @@ class Ledger:
         """Alguma ordem de câmbio do robô vendeu, comprou ou fechou desde `since`? (O cristal de
         uma compra que encheu ou de uma venda cancelada pode ainda estar no correio.)"""
         rows = self._query(
-            "SELECT 1 FROM orders WHERE kind = 'cambio' AND closed_at >= ? LIMIT 1", (since,)
+            "SELECT 1 FROM orders WHERE kind IN ('cambio', ?) AND closed_at >= ? LIMIT 1",
+            (TAKE_KIND, since),
         )
         return bool(rows)
+
+    def takes_since(self, since: float) -> int:
+        """Ordens de outros jogadores que o robô tomou desde `since` (o teto da ordem cruzada)."""
+        rows = self._query("SELECT COUNT(*) AS n FROM orders WHERE kind = ? AND closed_at >= ?",
+                           (TAKE_KIND, since))  # fmt: skip
+        return int(rows[0]["n"]) if rows else 0
 
     def set_flag_since(self, lot_id: int, since: float | None, at: float) -> None:
         """Desde quando o lote está sem venda com lucro (ou acima do teto de recompra)."""
@@ -631,11 +645,18 @@ class Ledger:
         expires_ms: int,
         pivot: bool,
         at: float,
+        parts: Sequence[tuple[int, int]] = (),
+        origin: str | None = None,
     ) -> int:
         """Ordem postada e confirmada pelo jogo. Devolve o lote dela (criado na compra com ouro
-        novo; separado do lote de estoque quando a venda é só uma parte dele)."""
+        novo, com `origin` ou "compra"; separado do lote de estoque quando a venda é só uma parte
+        dele; junção dos lotes de `parts` quando a venda junta vários, 13/12)."""
         with self._tx() as c:
-            if side == "venda":
+            if side == "venda" and parts:
+                target = self._join_lots(c, parts, diamonds, at)
+                c.execute("UPDATE lots SET state = ?, listing_id = ? WHERE id = ?",
+                          (LotState.SELLING.value, listing_id, target))  # fmt: skip
+            elif side == "venda":
                 lot = self._lot_row(c, lot_id)
                 if lot is None or lot["state"] != LotState.STOCK.value:
                     raise ValueError("venda sem lote em estoque")
@@ -665,7 +686,8 @@ class Ledger:
                 target = lot_id
             else:
                 # Ouro novo (ou a reposição de uma compra de ouro novo, cujo lote saiu no cancelar).
-                target = self._insert_lot(c, diamonds, LotState.BUYING, None, "compra", at)
+                target = self._insert_lot(c, diamonds, LotState.BUYING, None, origin or "compra",
+                                          at)  # fmt: skip
                 c.execute("UPDATE lots SET listing_id = ? WHERE id = ?", (listing_id, target))
             c.execute(
                 "INSERT INTO orders (listing_id, kind, side, diamonds, gold, lot_id, status, "
@@ -712,6 +734,10 @@ class Ledger:
                 if crystal_profit and lot["sale_unit"] is not None:
                     budget = int(lot["sale_unit"]) * int(lot["diamonds"]) + int(lot["credit_gold"])
                     credit = max(0, budget - order.gold)
+                elif (crystal_profit and lot["origin"] == PROFIT_BUY_ORIGIN
+                      and lot["sale_unit"] is None):  # fmt: skip
+                    # A compra do lucro em cristal encheu: o ouro dela sai do crédito dos lotes.
+                    self._spend_credit(c, order.gold, int(lot["id"]), at)
                 c.execute(
                     "UPDATE lots SET state = ?, diamonds = ?, cost_unit = ?, credit_gold = ?, "
                     "listing_id = NULL, flag_since = NULL, updated_at = ? WHERE id = ?",
@@ -720,6 +746,102 @@ class Ledger:
                 if order.diamonds > kept:
                     self._add_profit_crystal(c, order.diamonds - kept, unit, at)
             return order.side
+
+    @staticmethod
+    def _spend_credit(c: sqlite3.Connection, gold: int, skip: int, at: float) -> int:
+        """Tira `gold` do crédito dos lotes, dos maiores créditos para os menores. Devolve o que
+        tirou (menos que `gold` se o crédito já não cobre: o resto saiu do ouro de giro)."""
+        left = gold
+        rows = c.execute("SELECT id, credit_gold FROM lots WHERE credit_gold > 0 AND id != ? "
+                         "ORDER BY credit_gold DESC, id", (skip,)).fetchall()  # fmt: skip
+        for row in rows:
+            if left <= 0:
+                break
+            take = min(left, int(row["credit_gold"]))
+            c.execute("UPDATE lots SET credit_gold = credit_gold - ?, updated_at = ? WHERE id = ?",
+                      (take, at, row["id"]))  # fmt: skip
+            left -= take
+        return gold - left
+
+    def _join_lots(
+        self, c: sqlite3.Connection, parts: Sequence[tuple[int, int]], diamonds: int, at: float
+    ) -> int:
+        """Junta `parts` ((lote, 💎) do estoque) num lote novo de `diamonds`💎, com o custo médio
+        arredondado para cima e o crédito dos lotes que saem inteiros. O lote que sai inteiro some
+        (as ordens antigas dele passam para o novo); o que sai em parte encolhe e fica com o
+        crédito. ValueError (a transação volta inteira) se alguma parte não existe mais."""
+        if sum(n for _, n in parts) != diamonds or any(n <= 0 for _, n in parts):
+            raise ValueError("partes não somam a venda")
+        if len({lot_id for lot_id, _ in parts}) != len(parts):
+            raise ValueError("lote repetido na junção")
+        rows = []
+        for lot_id, n in parts:
+            row = self._lot_row(c, lot_id)
+            if row is None or row["state"] != LotState.STOCK.value or row["cost_unit"] is None:
+                raise ValueError(f"lote {lot_id} não está em estoque")
+            if int(row["diamonds"]) < n:
+                raise ValueError(f"lote {lot_id} menor que a parte")
+            rows.append((row, n))
+        cost = -(-sum(int(row["cost_unit"]) * n for row, n in rows) // diamonds)
+        names = ", ".join(str(row["id"]) for row, _ in rows)
+        target = self._insert_lot(c, diamonds, LotState.STOCK, cost, f"junção dos lotes {names}",
+                                  at)  # fmt: skip
+        credit = 0
+        for row, n in rows:
+            if int(row["diamonds"]) == n:
+                credit += int(row["credit_gold"])
+                c.execute("UPDATE orders SET lot_id = ? WHERE lot_id = ?", (target, row["id"]))
+                c.execute("DELETE FROM lots WHERE id = ?", (row["id"],))
+            else:
+                c.execute("UPDATE lots SET diamonds = diamonds - ?, updated_at = ? WHERE id = ?",
+                          (n, at, row["id"]))  # fmt: skip
+        c.execute("UPDATE lots SET credit_gold = ? WHERE id = ?", (credit, target))
+        return target
+
+    def record_take(
+        self,
+        listing_id: int,
+        side: str,
+        diamonds: int,
+        gold: int,
+        parts: Sequence[tuple[int, int]],
+        at: float,
+    ) -> int:
+        """O robô tomou a ordem de outro jogador (ordem cruzada, 13/12). `side` é o lado do robô.
+        Compra (levou a venda dele): abre um lote em estoque com o custo dela (arredondado para
+        cima). Venda (vendeu no lance dele): junta `parts` do estoque, fecha o ciclo como uma venda
+        e o lote espera a recompra. A ordem dele fica em `orders` (`TAKE_KIND`), já fechada.
+        Devolve o lote."""
+        if diamonds <= 0 or gold <= 0:
+            raise ValueError("tomada sem quantidade")
+        with self._tx() as c:
+            if side == "compra":
+                target = self._insert_lot(c, diamonds, LotState.STOCK, -(-gold // diamonds),
+                                          TAKE_ORIGIN, at)  # fmt: skip
+            elif side == "venda":
+                target = self._join_lots(c, parts, diamonds, at)
+                lot = self._lot_row(c, target)
+                assert lot is not None
+                unit = gold // diamonds
+                cost = int(lot["cost_unit"])
+                c.execute(
+                    "INSERT INTO cycles (lot_id, diamonds, buy_unit, sell_unit, profit_gold, "
+                    "pivot, closed_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                    (target, diamonds, cost, unit, gold - cost * diamonds, at),
+                )
+                c.execute("UPDATE lots SET state = ?, sale_unit = ?, listing_id = NULL, "
+                          "updated_at = ? WHERE id = ?",
+                          (LotState.BUYING.value, unit, at, target))  # fmt: skip
+            else:
+                raise ValueError(f"lado desconhecido: {side}")
+            c.execute(
+                "INSERT INTO orders (listing_id, kind, side, diamonds, gold, lot_id, status, "
+                "created_ms, expires_ms, closed_at, pivot) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0)",
+                (listing_id, TAKE_KIND, side, diamonds, gold, target, OrderStatus.SOLD.value,
+                 int(at * 1000), at),
+            )  # fmt: skip
+            return target
 
     def _add_profit_crystal(self, c: sqlite3.Connection, diamonds: int, unit: int,
                             at: float) -> None:  # fmt: skip
@@ -741,14 +863,20 @@ class Ledger:
                   (total, mean, at, row["id"]))  # fmt: skip
 
     def rebuy_gain(self, listing_id: int) -> int:
-        """💎 que a recompra (já fechada) trouxe além do lote: o lucro em cristal dela."""
+        """💎 de lucro em cristal que a compra (já fechada) trouxe: a compra do lucro em cristal
+        inteira (13/12) ou, nas recompras de antes, o que ela trouxe além do lote."""
         rows = self._query(
-            "SELECT o.diamonds - l.diamonds AS gain FROM orders o JOIN lots l ON l.id = o.lot_id "
-            "WHERE o.listing_id = ? AND o.side = 'compra' AND o.status = ? "
-            "AND l.sale_unit IS NOT NULL",
+            "SELECT o.diamonds - l.diamonds AS gain, o.diamonds AS n, l.origin, l.sale_unit "
+            "FROM orders o JOIN lots l ON l.id = o.lot_id "
+            "WHERE o.listing_id = ? AND o.side = 'compra' AND o.status = ?",
             (listing_id, OrderStatus.SOLD.value),
         )
-        return max(0, int(rows[0]["gain"])) if rows else 0
+        if not rows:
+            return 0
+        row = rows[0]
+        if row["sale_unit"] is None:
+            return int(row["n"]) if row["origin"] == PROFIT_BUY_ORIGIN else 0
+        return max(0, int(row["gain"]))
 
     def record_closed(self, listing_id: int, at: float) -> bool:
         """Cancelada ou vencida: o lote volta (venda -> estoque; recompra -> esperando; compra

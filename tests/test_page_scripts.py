@@ -1071,3 +1071,105 @@ def test_cancel_listing_in_diamonds_matches_price_and_quantity_as_whole_numbers(
     # Em ouro, como sempre: nome e preço.
     out = _cancel_listing(tmp_path, rows, {"quote": "194.998", "quantity": None, "maxRows": 1})
     assert out["log"] == ["aba", "linha:2", "confirmou"]
+
+
+# --- "Trocar" do câmbio (ordem cruzada, 13/12) ---------------------------------------------------
+# A lista "Ofertas de jogadores" e o confirm do jogo como o bundle público de 13/12 desenha.
+
+_TAKE_DOM = """
+const log = [];
+const state = {said: 'Você recebe 10 e paga 6.400.000. Confirmar a troca?', pressed: 'sell'};
+const box = (on) => ({width: on ? 100 : 0});
+const modals = [];
+const el = (text, extra = {}) => ({innerText: text, getBoundingClientRect: () => box(true),
+  ...extra});
+function confirmModal() {
+  const m = {open: true, classes: ['slModal']};
+  const btn = (label, then) => ({innerText: label, disabled: false,
+    getBoundingClientRect: () => box(m.open), click: () => { log.push(label); then(); }});
+  m.buttons = [btn('Cancelar', () => { m.open = false; }),
+               btn('Trocar', () => { m.open = false; })];
+  Object.defineProperty(m, 'innerText', {get: () => 'Câmbio ' + state.said + ' 1 = 640.000'});
+  Object.defineProperty(m, 'isConnected', {get: () => m.open});
+  m.getBoundingClientRect = () => box(m.open);
+  m.querySelectorAll = (sel) => {
+    if (sel === 'button') return m.buttons;
+    throw new Error('seletor inesperado no modal: ' + sel);
+  };
+  m.closest = () => ({click: () => { log.push('fundo'); m.open = false; }});
+  modals.push(m);
+}
+function row(seller, get, pay, mine = false) {
+  const lados = [el('Você recebe ' + get, {querySelector: () => el(get)}),
+                 el('Você paga ' + pay, {querySelector: () => el(pay)})];
+  const button = {innerText: mine ? 'Cancelar' : 'Trocar', disabled: false, title: '',
+                  click: () => { log.push('linha:' + seller); confirmModal(); }};
+  return el(seller, {classList: {contains: (c) => c === 'cbMinha' && mine},
+    querySelector: (sel) => ({'.cbVendedor': el(seller), 'button.cbComprar': button})[sel],
+    querySelectorAll: (sel) => { if (sel === '.cbLado') return lados; throw new Error(sel); }});
+}
+const rows = {buy: [row('mear', '10', '6.400.000', true), row('outro', '10', '6.500.000'),
+                    row('pressa', '10', '6.400.000')],
+              sell: [row('pressa', '6.400.000', '10')]};
+const side = (id, label) => el(label, {getAttribute: () => String(state.pressed === id),
+  click: () => { log.push('lado:' + id); state.pressed = id; }});
+const sides = [side('buy', 'Comprar diamantes você paga em ouro'),
+               side('sell', 'Vender diamantes você recebe ouro')];
+const win = {querySelectorAll: (sel) => {
+  if (sel === '.slTab') return [el('Câmbio', {click: () => log.push('aba')})];
+  if (sel === 'button.cbLadoBt') return sides;
+  if (sel === '.cbLinha') return rows[state.pressed];
+  throw new Error('seletor inesperado na janela: ' + sel);
+}};
+globalThis.document = {
+  querySelector: (sel) => (sel === '.slWin.slPanel-market' ? win : null),
+  querySelectorAll: (sel) => {
+    if (sel === '.slModal') return modals.filter((m) => m.open);
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+"""
+
+
+def _take(tmp_path: Path, setup: str, **arg: object) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "take.js"
+    full = {"side": "Comprar diamantes", "seller": "pressa", "get": "10", "pay": "6.400.000",
+            "until": 4102444800000, **arg}  # fmt: skip
+    source.write_text(
+        _TAKE_DOM + setup + f"\n({ui.TAKE_EXCHANGE_JS})({json.dumps(full)}).then((r) => "
+        "console.log(JSON.stringify({r, log, open: modals.filter((m) => m.open).length})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_take_picks_the_sellers_row_and_confirms_only_the_exact_trade(tmp_path: Path) -> None:
+    out = _take(tmp_path, "")
+    # Lado certo, a linha do vendedor com os dois valores (nem a nossa nem a de outro preço).
+    assert out["log"] == ["aba", "lado:buy", "linha:pressa", "Trocar"]
+    assert out["r"] == {"ok": True} and out["open"] == 0
+    # O confirm cita outra conta: cancela e nunca troca.
+    out = _take(tmp_path, "state.said = 'Você recebe 10 e paga 6.500.000. Confirmar a troca?';")
+    assert out["log"][-1] == "Cancelar" and "Trocar" not in out["log"]
+    assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
+    assert out["open"] == 0
+    # O número tem que ser inteiro: 100 não é 10.
+    out = _take(tmp_path, "state.said = 'Você recebe 100 e paga 6.400.000. Confirmar a troca?';")
+    assert out["r"]["why"] == "confirmacao_diferente" and "Trocar" not in out["log"]
+    out = _take(tmp_path, "state.said = 'Você recebe 10 e paga 6.400.000.000. Confirmar a troca?';")
+    assert out["r"]["why"] == "confirmacao_diferente" and "Trocar" not in out["log"]
+    # Sem a linha (o vendedor tirou a oferta): nada é clicado além do lado.
+    out = _take(tmp_path, "", seller="sumiu", until=0)
+    assert out["r"] == {"ok": False, "why": "nao_achei"} and "Trocar" not in out["log"]
+    # Vender no lance: o outro lado da lista.
+    out = _take(tmp_path, "state.pressed = 'buy'; state.said = "
+                "'Você recebe 6.400.000 e paga 10. Confirmar a troca?';",
+                side="Vender diamantes", get="6.400.000", pay="10")  # fmt: skip
+    assert out["log"] == ["aba", "lado:sell", "linha:pressa", "Trocar"] and out["r"]["ok"]

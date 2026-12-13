@@ -463,6 +463,79 @@ CANCEL_EXCHANGE_JS = """async ({prefix, total, until, maxRows}) => {
   return {ok: true};
 }"""
 
+# Tomar a ordem de outro jogador pelo "Trocar" do câmbio (ordem cruzada, 13/12). Conferido no bundle
+# público de 13/12 (panel-*.js, a lista "Ofertas de jogadores") e nos textos /locales/pt-BR:
+# - os dois lados são botões `.cbLadoBt`: "Comprar diamantes" (as vendas dos outros: você paga em
+#   ouro) e "Vender diamantes" (os lances: você recebe ouro);
+# - cada linha `.cbLinha` (a nossa tem `.cbMinha` e "Cancelar") junta as ofertas iguais do mesmo
+#   jogador: `.cbVendedor` é o nome, o 1º `.cbLado` é "Você recebe" e o 2º "Você paga", com o valor
+#   por extenso em `.mkPreco` (Intl pt-BR, "8.500.000"); o botão é `.cbComprar` com "Trocar"
+#   ("market.exchange.buy"), desabilitado sem saldo ou sem VIP, e leva a oferta mais antiga da linha;
+# - o "Trocar" abre o confirm do jogo (`.slModal`, role alertdialog): "Você recebe {get} e paga
+#   {pay}. Confirmar a troca?" ("market.exchange.confirm_trade"), botões "Cancelar" e "Trocar";
+#   clicar fora fecha sem trocar;
+# - o resultado vem pelo protocolo (`MarketBought`, o id é o da oferta levada).
+# Só confirma se o confirm cita os dois valores exatos; qualquer outra coisa fecha sem trocar.
+TAKE_EXCHANGE_JS = """async ({side, seller, get, pay, until}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Câmbio'));
+  if (tab) { tab.click(); await sl(700); }
+  const lado = [...w.querySelectorAll('button.cbLadoBt')].find((b) => txt(b).includes(side));
+  if (!lado) return {ok: false, why: 'sem_lado'};
+  if (lado.getAttribute('aria-pressed') !== 'true') { lado.click(); await sl(700); }
+  const amount = (r, i) => {
+    const l = r.querySelectorAll('.cbLado')[i];
+    return txt(l && l.querySelector('.mkPreco'));
+  };
+  let row = null;
+  for (let k = 0; k < 12 && !row && Date.now() < until; k += 1) {
+    row = [...w.querySelectorAll('.cbLinha')].filter(vis).find((r) => !r.classList.contains('cbMinha')
+      && txt(r.querySelector('.cbVendedor')) === seller && amount(r, 0) === get && amount(r, 1) === pay);
+    if (!row) await sl(300);
+  }
+  if (!row) return {ok: false, why: 'nao_achei'};
+  const btn = row.querySelector('button.cbComprar');
+  if (!btn || btn.disabled) return {ok: false, why: 'sem_trocar', detail: [btn ? (btn.title || 'desabilitado') : 'sem botao']};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  const before = new Set([...document.querySelectorAll('.slModal')].filter(vis));
+  btn.click();
+  let md = null;
+  for (let k = 0; k < 20 && !md; k += 1) {
+    await sl(250);
+    md = [...document.querySelectorAll('.slModal')].filter(vis).filter((m) => !before.has(m)).pop() || null;
+  }
+  if (!md) return {ok: false, why: 'sem_confirmacao'};
+  const byLabel = (re) => [...md.querySelectorAll('button')].filter(vis).find((x) => re.test(txt(x)) && !x.disabled);
+  const shut = async () => {
+    const no = byLabel(/^cancelar$/i);
+    if (no) { no.click(); await sl(400); }
+    if (vis(md) && md.isConnected) {
+      const back = md.closest('.slModalFundo');
+      if (back) { back.click(); await sl(400); }
+    }
+    return !(vis(md) && md.isConnected);
+  };
+  const said = txt(md);
+  // O número inteiro: 'recebe 10' não casa com 'recebe 100', nem 'paga 6.400' com 'paga 6.400.000'.
+  const whole = (word, n) =>
+    new RegExp(word + ' ' + n.replace(/[.]/g, '[.]') + '(?![0-9]|[.][0-9])').test(said);
+  const cites = /confirmar a troca/i.test(said) && whole('recebe', get) && whole('paga', pay);
+  const yes = byLabel(/^trocar$/i);
+  if (!cites || !yes) {
+    const closed = await shut();
+    return {ok: false, why: cites ? 'sem_confirmar' : 'confirmacao_diferente',
+            detail: [said.slice(0, 160), closed ? 'fechou' : 'ficou_aberta']};
+  }
+  if (Date.now() > until) { await shut(); return {ok: false, why: 'prazo'}; }
+  yes.click();
+  for (let k = 0; k < 15 && vis(md) && md.isConnected; k += 1) await sl(300);
+  return {ok: true};
+}"""
+
 # Correio, o começo de todo ciclo (regra do dono, 29/11): carta nova = algo vendeu, comprou,
 # venceu ou voltou. Reivindica tudo de uma vez ("REIVINDICAR TUDO"); um a um só se o botão não
 # existir. Devolve `why`: nada | tudo | um_a_um | preso (há carta e nada para clicar), e em
@@ -1214,6 +1287,20 @@ class MarketUI:
             arg = {"prefix": f"{br_number(gold)} Ouro", "total": f"/ {diamonds} /"}
         arg["maxRows"] = max_rows
         return await self._run(CANCEL_EXCHANGE_JS, arg, ACT_BUDGET_S)
+
+    async def take_exchange(
+        self, buying: bool, seller: str, diamonds: int, gold: int
+    ) -> StepResult:
+        """Toma a ordem de câmbio de `seller` pelo "Trocar" (a janela do Mercado precisa estar
+        aberta). `buying`: leva a venda dele (recebe 💎, paga ouro); senão vende no lance dele
+        (recebe ouro, paga 💎)."""
+        dia, coin = br_number(diamonds), br_number(gold)
+        arg = (
+            {"side": "Comprar diamantes", "seller": seller, "get": dia, "pay": coin}
+            if buying
+            else {"side": "Vender diamantes", "seller": seller, "get": coin, "pay": dia}
+        )
+        return await self._run(TAKE_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def claim_mail(self) -> StepResult:
         return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)

@@ -198,8 +198,11 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
-    iguais. Diamante (02/12): a recompra gasta todo o ouro que a venda rendeu, o cristal a mais
-    vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
+    iguais. Diamante (02/12; ordem própria desde 13/12): a recompra traz o mesmo cristal que
+    vendeu, a sobra fica de crédito nos lotes e o crédito junto compra cristal numa ordem própria
+    de 10 (ou 5) no topo ("compra do lucro em cristal", até 2 abertas), sem tocar no ouro das
+    recompras que esperam. Antes, a recompra saía maior (11, 12, 61💎), fora dos tamanhos que
+    enchem.
 - **Keeper desligado, rotinas desligadas** (dono, 02/12: "quando eu desligar o jogo, tudo precisa
   desligar junto"): desligar o keeper (pelo painel, por erro ou porque a conta entrou em outro
   aparelho) desliga mercado, masmorras, mina (vermelha e azul), cérebro e aplicar sozinho, com um
@@ -304,13 +307,24 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Preço (29/11):** a 1ª venda no topo - 1 e as seguintes em escada (+1% cada desde 30/11,
     era 2,5%; até a 7ª linha da página 1 e dentro da faixa da trava). Uma escada por tamanho de
     lote (30/11): o 1º de cada tamanho (5, 10, 15, 50) fica no topo da classe dele. Vende primeiro o lote mais
-    caro que ainda dá lucro no preço do degrau (30/11); sem nenhum com lucro, o que pode pivotar; a recompra sobe quando perde o topo (até 3 por olhada, teto na
+    caro que ainda dá lucro no preço do degrau (30/11); sem nenhum com lucro, o que pode pivotar. Tamanho
+    da venda (13/12, estudo de 08 a 13/12): 10, 50, 10, 10, 5, 50, nessa ordem; sem um lote do
+    tamanho, junta lotes do estoque com lucro no degrau (os mais caros primeiro, inteiros) num
+    lote só com o custo médio. O estoque era 27 lotes de 5 em 31, e a venda de 5 é a que menos
+    enche. A recompra é do tamanho do lote e sobe quando perde o topo (até 3 por olhada, teto na
     venda - 1); as 6 vagas de compra vão primeiro para os lotes maiores. Na alta, ou sem 3 dias de
     série, no máximo metade do cristal de giro fica vendido ou à venda.
   - **Salto na compra (08/12):** lance sem companhia (até 30💎 de rivais entre ele e 2,5% abaixo)
     não define o preço da compra nem o meio do book. Um lance solto de 10💎 a 800.000, com o resto
     a 710.201, levou a recompra a 800.001, e venderam 11💎 nela depois que ele baixou
     (`docs/mercado/plano.md`, seção 4b).
+  - **Ordem cruzada (13/12):** o robô toma pelo "Trocar" do câmbio a venda de outro jogador
+    abaixo do lance de verdade (ou vende no lance acima da venda de verdade, com cristal que tem
+    lucro nele), até 50💎, uma por olhada, 2 por hora e 6 por dia, nunca de amigo nem fora de
+    ±15% do meio. Só a ordem cruzada: tomar ordem justa para fechar recompra perde ~12% por 💎
+    contra esperar (estudo). O "Trocar" abre o confirm do jogo; o robô só confirma se ele cita os
+    mesmos números ("Você recebe … e paga …"), senão cancela. Sem resposta do jogo depois do
+    confirm, o ciclo para e o livro não muda.
   - **Estudo do mercado (08/12, `study.py`, `study_report.py`):** só coleta, nada age no jogo.
     A cada olhada grava o book em `slots/<n>/study.db`, um arquivo à parte do `market.db`: cada
     ordem da 1ª à última vez vista, o nível de verdade de cada lado e quando sumiu. A cada 10 min

@@ -420,3 +420,84 @@ def test_write_off_keeps_the_history_of_a_lot_that_left(book: Ledger) -> None:
     order = book.order(901)
     assert order is not None and order.lot_id is None  # a ordem fica, sem o lote
     assert [lot.id for lot in book.lots()] == [2]
+
+
+# --- 13/12: venda que junta lotes, lucro em cristal na ordem própria, ordem cruzada ---------------
+
+
+def test_a_joined_sale_merges_the_lots_at_the_mean_cost(book: Ledger) -> None:
+    stock = {lot.diamonds: lot for lot in _stock(book)}  # 50, 20, 10 e 5
+    five, ten = stock[5], stock[10]
+    book._conn.execute("UPDATE lots SET credit_gold = 300 WHERE id = ?", (five.id,))
+    book._conn.execute("UPDATE lots SET credit_gold = 700 WHERE id = ?", (ten.id,))
+    # 10💎: os 5 inteiros (675.701) + 5 do lote de 10 (673.001).
+    lot_id = book.record_post(
+        30, "venda", 10, 7_179_990, five.id, 0, 1, False, at=2.0,
+        parts=((five.id, 5), (ten.id, 5)),
+    )  # fmt: skip
+    joined = _lot_by(book, lot_id)
+    assert (joined.diamonds, joined.state, joined.listing_id, joined.cost_unit) == (
+        10, LotState.SELLING, 30, -(-(5 * 675_701 + 5 * 673_001) // 10))  # fmt: skip
+    assert joined.origin == f"junção dos lotes {five.id}, {ten.id}"
+    assert joined.credit_gold == 300  # o crédito do lote que saiu inteiro
+    assert all(lot.id != five.id for lot in book.lots())
+    assert (_lot_by(book, ten.id).diamonds, _lot_by(book, ten.id).credit_gold) == (5, 700)
+    # A venda fecha o ciclo no lote junto e ele espera a recompra de 10.
+    assert book.record_sold(30, at=3.0) == "venda"
+    assert _lot_by(book, lot_id).state is LotState.BUYING
+
+
+def test_a_joined_sale_refuses_parts_the_book_cannot_back(book: Ledger) -> None:
+    five = next(lot for lot in _stock(book) if lot.diamonds == 5)
+    before = book.lots()
+    with pytest.raises(ValueError, match="menor que a parte"):
+        book.record_post(31, "venda", 10, 1, five.id, 0, 1, False, at=2.0, parts=((five.id, 10),))
+    with pytest.raises(ValueError, match="não somam"):
+        book.record_post(32, "venda", 10, 1, five.id, 0, 1, False, at=2.0, parts=((five.id, 5),))
+    assert book.lots() == before and book.open_orders() == []
+
+
+def test_the_profit_buy_spends_the_lot_credit_when_it_fills(book: Ledger) -> None:
+    stock = {lot.diamonds: lot for lot in _stock(book)}
+    book._conn.execute("UPDATE lots SET credit_gold = ? WHERE id = ?", (5_000_000, stock[50].id))
+    book._conn.execute("UPDATE lots SET credit_gold = ? WHERE id = ?", (4_000_000, stock[20].id))
+    lot_id = book.record_post(40, "compra", 10, 7_200_010, None, 0, 1, False, at=2.0,
+                              origin=ledger_mod.PROFIT_BUY_ORIGIN)  # fmt: skip
+    assert _lot_by(book, lot_id).origin == ledger_mod.PROFIT_BUY_ORIGIN
+    # Cancelada (reposição), o lote sai; a repostagem volta com a mesma origem.
+    assert book.record_closed(40, at=3.0)
+    lot_id = book.record_post(41, "compra", 10, 7_300_010, None, 0, 1, False, at=4.0,
+                              origin=ledger_mod.PROFIT_BUY_ORIGIN)  # fmt: skip
+    assert book.record_sold(41, at=5.0, crystal_profit=True) == "compra"
+    bought = _lot_by(book, lot_id)
+    assert (bought.state, bought.diamonds, bought.cost_unit) == (LotState.STOCK, 10, 730_001)
+    # Sai dos maiores créditos primeiro: 5M do lote de 50, o resto do de 20.
+    assert _lot_by(book, stock[50].id).credit_gold == 0
+    assert _lot_by(book, stock[20].id).credit_gold == 4_000_000 - 2_300_010
+    assert book.rebuy_gain(41) == 10
+
+
+def test_a_taken_sale_opens_a_lot_and_counts_as_a_take(book: Ledger) -> None:
+    lot_id = book.record_take(5_001, "compra", 10, 7_000_003, (), at=100.0)
+    taken = _lot_by(book, lot_id)
+    assert (taken.state, taken.diamonds, taken.cost_unit, taken.origin) == (
+        LotState.STOCK, 10, 700_001, ledger_mod.TAKE_ORIGIN)  # fmt: skip
+    assert book.takes_since(50.0) == 1 and book.takes_since(101.0) == 0
+    assert book.orders_changed_since(99.0)  # o cristal dela pode estar no correio
+    assert book.open_orders() == []  # não é ordem do robô
+    assert book.recent_activity(0.0).actions == 0  # nem conta no teto de ações por hora
+    with pytest.raises(ValueError):
+        book.record_take(5_002, "compra", 0, 1, (), at=101.0)
+
+
+def test_a_taken_bid_closes_a_cycle_from_the_joined_stock(book: Ledger) -> None:
+    stock = {lot.diamonds: lot for lot in _stock(book)}
+    five, ten = stock[5], stock[10]
+    lot_id = book.record_take(6_001, "venda", 10, 7_800_000, ((five.id, 5), (ten.id, 5)),
+                              at=100.0)  # fmt: skip
+    sold = _lot_by(book, lot_id)
+    assert (sold.state, sold.diamonds, sold.sale_unit, sold.listing_id) == (
+        LotState.BUYING, 10, 780_000, None)  # fmt: skip
+    cost = -(-(5 * 675_701 + 5 * 673_001) // 10)
+    assert book.profit() == {"cycles": 1, "gold": 7_800_000 - cost * 10}
+    assert book.takes_since(0.0) == 1

@@ -1241,6 +1241,23 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
     ou com o motivo da falha. Motivo: em 01/12 o preço da Pedra sumiu por horas e não dava para
     saber se a vitrine estava vazia ou se a busca falhava.
 
+### F2c — Depois do estudo do mercado (13/12)
+
+Pedido do dono (13/12): "ao invés de só colocar ordem, começar a encher as ordens dos outros
+players [...] lucrando enchendo ordem também". O estudo de 08 a 13/12 (`study.db` da vaga 1)
+respondeu que tomar ordem dos outros para fechar a recompra perde, em média, ~12% por 💎 contra
+esperar o lance encher; a alavanca é o tamanho (a venda de 5💎 é a que menos enche). Entrou:
+
+- **Ordem cruzada:** só a ordem do lado errado do book (venda abaixo do lance de verdade, lance
+  acima da venda de verdade), até 50💎, uma por olhada, 2/h e 6/dia, nunca de amigo, dentro de
+  ±15% do meio; G11 na trava. Pelo "Trocar" do câmbio, com o confirm conferido número a número.
+- **Tamanhos:** venda em 10, 50, 10, 10, 5, 50, juntando lotes de 5 com lucro no degrau quando não
+  há um lote do tamanho; recompra do tamanho do lote (G8 recusa a maior).
+- **Lucro em cristal em ordem própria:** o crédito dos lotes compra 10 (ou 5) no topo, até 2
+  abertas, sem o ouro das recompras que esperam. Em 13/12 eram 14,7M de crédito parado.
+
+Fica para depois, com dados: o robô tomar ordem justa quando o estudo mostrar o contrário.
+
 ### F3 — Correio e materiais
 
 - **Decisões do dono (29/11):**

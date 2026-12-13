@@ -52,9 +52,14 @@ Regras do dono que não mudam:
   ordens de câmbio por lado (12 no total) e as {KEY_TARGET} chaves de Pedra, contando as da bolsa
   e as dos pedidos abertos;
 - cada lote de cristal tem custo; venda a custo + 1 no mínimo, recompra no máximo à venda - 1;
-- lotes de 5/10/15/50💎 (só a recompra com lucro em cristal sai maior), até 6 ordens por lado;
+- lotes de 5/10/15/50💎, até 6 ordens por lado; a venda sai primeiro em 10 e 50 (juntando lotes
+  do estoque que têm lucro no topo) e a de 5 por último; a recompra é do tamanho do lote vendido;
   sardinha (até 30💎) disputa com sardinha, tubarão (31 a 99) com tubarão, baleia (100+) não se
   cobre;
+- ordem cruzada: o robô toma pelo "Trocar" a venda de outro jogador abaixo do lance de verdade (ou
+  vende no lance acima da venda de verdade), até {engine.TAKE_MAX_DIAMONDS}💎, uma por olhada,
+  {engine.TAKE_PER_HOUR} por hora e {engine.TAKE_PER_DAY} por dia, nunca de amigo. Tomar ordem
+  que não está cruzada perde (estudo de 08 a 13/12: ~12% a mais por 💎 contra esperar);
 - compra em dois níveis: com o topo da compra fino (até {engine.BID_TIER_THIN}💎 de rivais a
   {engine.BID_TIER_GAP} do melhor lance) só uma compra do robô cobre o topo; as outras ficam 1
   acima do nível de baixo, no máximo {engine.BID_TIER_MAX_DROP} abaixo do topo. Compra do robô
@@ -67,8 +72,9 @@ Regras do dono que não mudam:
 - o lucro vem do giro: comprar barato, vender caro, sem segurar cristal para sempre. O objetivo
   principal do dono é manter o lucro girando;
 - "Lucro em ouro" ligado = a recompra traz o mesmo cristal que vendeu e a sobra fica em ouro (sem
-  compra nova de cristal). Desligado = lucro em cristal: a recompra gasta todo o ouro que a venda
-  rendeu, o cristal a mais vai para o lote "lucro em cristal" e o troco fica de crédito no lote.
+  compra nova de cristal). Desligado = lucro em cristal: a recompra também traz o mesmo cristal,
+  a sobra fica de crédito nos lotes e o crédito junto compra cristal numa ordem própria de 10 (ou
+  5) no topo ("compra do lucro em cristal", até {engine.PROFIT_MAX_OPEN} abertas).
 
 Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, [] ou null):
 - ajustes: botao + valor (fração) + horas ({KNOB_HOURS[0]} a {KNOB_HOURS[1]} h):

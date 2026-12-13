@@ -121,6 +121,8 @@ class Attempt:
     lot_id: int | None
     pivot: bool
     at: float
+    parts: tuple[tuple[int, int], ...] = ()
+    origin: str | None = None
 
 
 @dataclass
@@ -565,7 +567,7 @@ class MarketRunner:
                 await asyncio.to_thread(
                     self.ledger.record_post, found.id, attempt.side.value, attempt.diamonds,
                     attempt.gold, attempt.lot_id, found.created_ms, found.expires_ms,
-                    attempt.pivot, now,
+                    attempt.pivot, now, attempt.parts, attempt.origin,
                 )  # fmt: skip
             except ValueError as exc:
                 logger.error("market ledger refused adoption %s: %s", found.id, exc)
@@ -750,6 +752,8 @@ class MarketRunner:
             actions_last_hour=hour.actions,
             cancels_last_hour=hour.cancels,
             gold_profit=self._flags.flags.gold_profit,
+            takes_last_hour=await asyncio.to_thread(self.ledger.takes_since, now - HOUR_S),
+            takes_today=await asyncio.to_thread(self.ledger.takes_since, now - DAY_S),
             knobs=bk.exchange,
         )
         proposed = engine.plan(snap)
@@ -834,6 +838,7 @@ class MarketRunner:
                 if action.kind is engine.Kind.POST and action.after in failed:
                     continue  # o cancelamento de que dependia não aconteceu: fica como estava
                 result = await (self._cancel(action, orders) if action.kind is engine.Kind.CANCEL
+                                else self._take(action) if action.kind is engine.Kind.TAKE
                                 else self._post(action))  # fmt: skip
                 if result is STOP:
                     break  # resultado incerto: o próximo ciclo lê e reconcilia antes de agir
@@ -855,7 +860,7 @@ class MarketRunner:
         selling = action.side is Side.ASK
         self._created.clear()
         attempt = Attempt(action.side, action.diamonds, action.gold, action.lot_id, action.pivot,
-                          self._clock())  # fmt: skip
+                          self._clock(), action.parts, action.origin)  # fmt: skip
         try:
             step = await self._do(
                 _describe(action),
@@ -882,7 +887,7 @@ class MarketRunner:
             await asyncio.to_thread(
                 self.ledger.record_post, created.id, action.side.value, action.diamonds,
                 action.gold, action.lot_id, created.created_ms, created.expires_ms, action.pivot,
-                self._clock(),
+                self._clock(), action.parts, action.origin,
             )  # fmt: skip
         except ValueError as exc:
             # A ordem está no jogo mas o livro recusou: para tudo e avisa (não fica ordem órfã
@@ -891,6 +896,46 @@ class MarketRunner:
             await self._event(f"Mercado: ordem {created.id} postada fora do livro ({exc})")
             await self._flags.set(market=False)
             return STOP
+        return OK
+
+    async def _take(self, action: engine.Action) -> Outcome:
+        """Toma a ordem cruzada de outro jogador pelo "Trocar" e registra no livro quando o jogo
+        confirma (`MarketBought`). O "Trocar" leva a oferta mais antiga da linha, que junta as
+        ofertas iguais do mesmo jogador: qualquer uma delas serve."""
+        buying = action.side is Side.BID
+        label = _describe(action)
+        twins = {
+            o.id for o in self.feed.view.book
+            if o.active and not o.mine and o.seller == action.seller
+            and o.diamonds == action.diamonds
+            and o.gold == action.gold and (o.side is Side.ASK) == buying
+        } | {action.listing_id or -1}  # fmt: skip
+        self._bought.clear()
+        step = await self._do(label, lambda: self._ui.take_exchange(
+            buying, action.seller, action.diamonds, action.gold))  # fmt: skip
+        if not step.ok:
+            await self._event(f"Mercado: não tomei ({step.why} {step.detail}): {label}")
+            return SKIP
+        if not await self._wait(lambda: any(b.listing_id in twins for b in self._bought),
+                                self.confirm_wait_s):  # fmt: skip
+            # Sem o MarketBought a troca pode não ter saído (outro jogador levou antes): o livro não
+            # muda, e a carteira da próxima olhada conta a verdade.
+            await self._event(f"Mercado: confirmei a troca e o jogo não respondeu: {label} (fica "
+                              "fora do livro; confira a carteira)")  # fmt: skip
+            return STOP
+        got = next(b for b in self._bought if b.listing_id in twins)
+        try:
+            await asyncio.to_thread(
+                self.ledger.record_take, got.listing_id, action.side.value, action.diamonds,
+                action.gold, action.parts, self._clock(),
+            )  # fmt: skip
+        except ValueError as exc:
+            logger.error("market ledger refused take %s: %s", got.listing_id, exc)
+            await self._event(f"Mercado: tomei a ordem {got.listing_id} e o livro recusou ({exc})")
+            await self._flags.set(market=False)
+            return STOP
+        self._activity = self._filled_between = True
+        await self._event(f"Mercado: ordem {got.listing_id} de {action.seller} tomada ({label})")
         return OK
 
     async def _cancel(self, action: engine.Action, orders: dict[int, Order]) -> Outcome:
@@ -1554,6 +1599,9 @@ def _status(raw: str) -> str:
 def _describe(a: engine.Action) -> str:
     if a.kind is engine.Kind.CANCEL:
         return f"cancelar {a.diamonds}💎 a {a.unit:,}".replace(",", ".")
+    if a.kind is engine.Kind.TAKE:
+        what = "levar a venda" if a.side is Side.BID else "vender no lance"
+        return f"{what} de {a.seller}: {a.diamonds}💎 por {a.gold:,}".replace(",", ".")
     verb = "vender" if a.side is Side.ASK else "comprar"
     return f"{verb} {a.diamonds}💎 a {a.unit:,}".replace(",", ".")
 

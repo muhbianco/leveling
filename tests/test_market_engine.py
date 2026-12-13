@@ -177,18 +177,20 @@ def test_plan_from_the_real_book_respects_costs_base_and_the_cycle_limit() -> No
     proposed = engine.plan(s)
     asks = [a for a in proposed.actions if a.side is Side.ASK]
     bids = [a for a in proposed.actions if a.side is Side.BID]
-    # Escada de 1% (30/11): as 6 vendas cabem abaixo do teto da escada.
-    assert [a.diamonds for a in asks] == [10, 5, 15, 50, 10, 50]
-    # O lote mais caro com lucro primeiro (30/11); o último 50 não cabe no que sobrou dele e vem
-    # do mais barato.
-    assert [a.lot_id for a in asks] == [2, 2, 2, 2, 2, 1]
+    # Escada de 1% (30/11): as 6 vendas cabem abaixo do teto da escada. Venda em 10 e 50 primeiro
+    # e a de 5 por último (estudo de 08 a 13/12).
+    assert [a.diamonds for a in asks] == [10, 50, 10, 10, 5, 50]
+    # O lote mais caro com lucro primeiro (30/11): os 138💎 do lote 2 cobrem as seis.
+    assert [a.lot_id for a in asks] == [2, 2, 2, 2, 2, 2]
     for a in asks:
         cost = 659_999 if a.lot_id == 1 else 684_000
         assert a.unit >= cost + 1
         assert a.unit > 650_000  # acima da melhor compra
-    # Escada: a 1ª no topo - 1 e as seguintes nunca abaixo da anterior.
+    # Escada: a 1ª de cada tamanho no topo - 1 e as seguintes do mesmo tamanho nunca abaixo.
     assert asks[0].unit == 717_999
-    assert [a.unit for a in asks] == sorted(a.unit for a in asks)
+    for size in (5, 10, 50):
+        same = [a.unit for a in asks if a.diamonds == size]
+        assert same[0] == 717_999 and same == sorted(same)
     # Ouro de giro: 8,5M -> cabe só um lote de 10 a ~650k.
     assert [(a.diamonds, a.unit) for a in bids] == [(10, 650_001)]
     allowed, refused = guard.check(proposed, s)
@@ -423,8 +425,8 @@ def test_rebuy_slots_go_to_the_bigger_lots_first() -> None:
     s = snap(thick_rebuy_book(655_000), lots, wallet=RICH, trend=FLAT)
     gold = replace(s, gold_profit=True)
     assert [a.diamonds for a in engine.plan(gold).actions] == [50, 50, 15, 10, 10, 5]
-    # Lucro em cristal (02/12): a mesma ordem, cada uma com o que a venda a 799.999 paga a 655.001.
-    assert [a.diamonds for a in engine.plan(s).actions] == [61, 61, 18, 12, 12, 6]
+    # Lucro em cristal: o mesmo (13/12: a recompra é do tamanho do lote; o lucro tem ordem própria).
+    assert [a.diamonds for a in engine.plan(s).actions] == [50, 50, 15, 10, 10, 5]
 
 
 def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
@@ -439,17 +441,17 @@ def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
     cancel = next(a for a in proposed.actions if a.kind is Kind.CANCEL)
     post = next(a for a in proposed.actions if a.kind is Kind.POST and a.lot_id == 99)
     assert (cancel.listing_id, cancel.diamonds) == (90, 5)  # a menor compra dá a vaga
-    # 50💎 vendidos a 799.999 pagam 61 a 655.001 (lucro em cristal, 02/12).
-    assert post.diamonds == 61 and "vaga para o lote 99" in cancel.reason
+    # A recompra é do tamanho do lote (13/12): 50💎.
+    assert post.diamonds == 50 and "vaga para o lote 99" in cancel.reason
 
 
 def test_rising_market_holds_half_of_the_working_crystal() -> None:
     lots = [lot(1, 100, 600_000), lot(2, 60, 650_000, LotState.BUYING, sale=700_000)]
     proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=RISING))
     asks = [a.diamonds for a in proposed.actions if a.side is Side.ASK]
-    # Giro 160, 60 já vendidos: cabem mais 20 até a metade (80).
-    assert asks == [10, 5]
-    assert any(n.startswith("segurando cristal na alta: 75💎 de 160") for n in proposed.notes)
+    # Giro 160, 60 já vendidos: cabem mais 20 até a metade (80); o 50 e o 5 esperam.
+    assert asks == [10, 10]
+    assert any(n.startswith("segurando cristal na alta: 80💎 de 160") for n in proposed.notes)
 
 
 def test_unknown_trend_also_holds_and_flat_market_does_not() -> None:
@@ -457,8 +459,8 @@ def test_unknown_trend_also_holds_and_flat_market_does_not() -> None:
     held = engine.plan(snap(simple_book(), lots, wallet=RICH))  # sem série: segura
     flat = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=FLAT))
     assert sum(a.diamonds for a in held.actions if a.side is Side.ASK) <= 50
-    # Parado: vende tudo o que cabe nos tamanhos da regra (10+5+15+50+10; o 2º 50 não cabe).
-    assert sum(a.diamonds for a in flat.actions if a.side is Side.ASK) == 90
+    # Parado: vende tudo o que cabe nos tamanhos da regra (10+50+10+10+5; o 2º 50 não cabe).
+    assert sum(a.diamonds for a in flat.actions if a.side is Side.ASK) == 85
 
 
 def test_ladder_climbs_inside_page_one_and_the_guard_band() -> None:
@@ -466,9 +468,9 @@ def test_ladder_climbs_inside_page_one_and_the_guard_band() -> None:
     s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
     proposed = engine.plan(s)
     units = [a.unit for a in proposed.actions if a.side is Side.ASK]
-    # Uma escada por tamanho (30/11): o 1º de cada tamanho no topo, o 2º do mesmo tamanho +1%.
-    assert units == [717_999] * 4 + [725_179] * 2
-    assert units == sorted(units)
+    # Uma escada por tamanho (30/11): o 1º de cada tamanho no topo, o 2º do mesmo tamanho +1%, o 3º
+    # +2%. Na ordem do plano: 10, 50, 10, 10, 5, 50.
+    assert units == [717_999, 717_999, 725_179, 732_359, 717_999, 725_179]
     assert max(units) <= int(684_000 * 1.149)  # meio do book 684.000, faixa da trava
     _allowed, refused = guard.check(proposed, s)
     assert not [r for r in refused if r.code == "G9"]
@@ -744,7 +746,8 @@ def test_the_rebuy_that_followed_a_loose_bid_steps_back_down() -> None:
             "710.201") in proposed.notes  # fmt: skip
     allowed, refused = guard.check(proposed, s)
     assert len(allowed) == 2 and not refused
-    assert (post.diamonds, post.gold) == (12, 12 * 710_202)  # o ouro dos 11 a 800.001 paga 12
+    # A recompra inchada de antes (11💎) volta no tamanho do lote (13/12).
+    assert (post.diamonds, post.gold) == (10, 10 * 710_202)
     # Sem o salto (o paradox69 com companhia), a recompra fica cobrindo o topo.
     backed = replace(s, book=tuple(jump_book(j(Side.BID, 25, 790_000, "par"))))
     assert not [a for a in engine.plan(backed).actions if 599_428 in (a.listing_id, a.after)]
@@ -819,8 +822,9 @@ def test_ladder_stops_at_the_seventh_row_and_never_stacks() -> None:
     proposed = engine.plan(snap(ladder_book(), [lot(1, 100, 600_000)], wallet=RICH, trend=FLAT))
     units = [a.unit for a in proposed.actions if a.side is Side.ASK]
     # 7ª linha = 732.000: o teto é 731.999. Uma escada por tamanho (30/11): o 1º de cada tamanho
-    # no topo; o 2º de 10 no degrau +1% (727.199); o 2º de 50 já não cabe no lote de 100.
-    assert units == [719_999] * 4 + [727_199]
+    # no topo; o 2º de 10 no degrau +1% (727.199), o 3º achatado no teto; o 2º de 50 já não cabe
+    # no lote de 100.
+    assert units == [719_999, 719_999, 727_199, 731_999, 719_999]
 
 
 def test_each_size_keeps_one_sell_at_the_ceiling_and_waits_after_it() -> None:
@@ -832,7 +836,7 @@ def test_each_size_keeps_one_sell_at_the_ceiling_and_waits_after_it() -> None:
     new = [(a.diamonds, a.unit) for a in proposed.actions
            if a.kind is Kind.POST and a.side is Side.ASK and not a.after]  # fmt: skip
     assert (10, 734_399) not in new and not [d for d, _ in new if d == 10]
-    assert sorted(d for d, _ in new if d != 10) == [5, 15, 50]
+    assert sorted(d for d, _ in new if d != 10) == [5, 50]
     assert any(n.startswith("escada cheia") for n in proposed.notes)
 
 
@@ -948,10 +952,9 @@ def test_a_fresh_gold_bid_gives_way_to_a_rebuy_without_gold() -> None:
     cancel, post = proposed.actions[:2]
     assert (cancel.kind, cancel.listing_id, cancel.reason) == (
         Kind.CANCEL, 80, "ouro para a recompra do lote 6")  # fmt: skip
-    # A venda pagaria 12💎, mas o ouro livre com o da compra nova (7,33M) só paga 11: encolhe até
-    # caber, nunca abaixo dos 10 vendidos.
+    # A recompra traz os 10 vendidos (13/12), com o ouro livre mais o da compra nova.
     assert (post.kind, post.lot_id, post.diamonds, post.unit, post.after) == (
-        Kind.POST, 6, 11, 666_001, 80)  # fmt: skip
+        Kind.POST, 6, 10, 666_001, 80)  # fmt: skip
     allowed, refused = guard.check(proposed, s)
     assert allowed[:2] == [cancel, post] and not refused
     # Uma recompra de lote vendido nunca sai para dar lugar a outra coisa que não seja lote maior.
@@ -1052,62 +1055,52 @@ def test_gold_profit_cancels_the_open_fresh_bid_and_leaves_the_rebuy() -> None:
     assert len(allowed) == 2 and not refused
 
 
-# --- lucro em cristal (02/12) --------------------------------------------------------------------
-# Dono: "eu vendo cristal caro e compro barato. O lucro fica em cristal." A recompra gasta todo o
-# ouro da venda; com "Lucro em ouro" ligado ela traz o mesmo cristal que vendeu.
+# --- lucro em cristal (02/12; ordem separada desde 13/12) ---------------------------------------
+# Dono: "eu vendo cristal caro e compro barato. O lucro fica em cristal." A recompra traz o mesmo
+# cristal que vendeu e o ouro a mais fica de crédito nos lotes; o crédito junto compra cristal numa
+# ordem própria de 10 (ou 5) no topo.
 
 
-def test_crystal_profit_rebuys_with_all_the_gold_of_the_sale() -> None:
+def test_rebuy_brings_back_the_same_crystal_in_both_profit_modes() -> None:
     sold = lot(6, 10, 716_006, LotState.BUYING, sale=799_999)
     s = snap(rebuy_book(720_000), [sold], wallet=RICH, trend=FLAT)
     proposed = engine.plan(s)
     post = next(a for a in proposed.actions if a.lot_id == 6)
-    # 10 x 799.999 = 7.999.990 de ouro a 720.001: 11💎.
-    assert (post.kind, post.diamonds, post.unit) == (Kind.POST, 11, 720_001)
-    assert post.reason == "recomprar lote 6 (vendido a 799999) com o ouro da venda: +1💎"
+    assert (post.kind, post.diamonds, post.unit) == (Kind.POST, 10, 720_001)
+    assert post.reason == "recomprar lote 6 (vendido a 799999)"
     allowed, refused = guard.check(proposed, s)
     assert post in allowed and not refused
-    # O troco da volta anterior entra: com 700k de crédito a venda paga 12💎.
-    credit = snap(rebuy_book(720_000), [replace(sold, credit_gold=700_000)], wallet=RICH,
-                  trend=FLAT)  # fmt: skip
-    assert next(a for a in engine.plan(credit).actions if a.lot_id == 6).diamonds == 12
-    # Lucro em ouro: o mesmo cristal que vendeu.
     gold = engine.plan(replace(s, gold_profit=True))
     assert next(a for a in gold.actions if a.lot_id == 6).diamonds == 10
 
 
-def test_a_rebuy_that_lost_the_top_reposts_with_the_crystal_the_sale_pays() -> None:
-    mine = bid_order(70, 10, 715_001, lot_id=6)
+def test_a_rebuy_that_lost_the_top_reposts_with_the_same_crystal() -> None:
+    mine = bid_order(70, 11, 715_001, lot_id=6)  # recompra inchada de antes de 13/12
     sold = replace(lot(6, 10, 716_006, LotState.BUYING, sale=799_999), listing_id=70)
-    tight = Wallet(gold=31_000_000, diamonds=323)  # 1M livre + os 7,15M presos na compra
+    tight = Wallet(gold=31_000_000, diamonds=323)
     s = snap(rebuy_book(720_000), [sold], wallet=tight, robot=[mine], trend=FLAT)
     proposed = engine.plan(s)
     cancel, post = proposed.actions
     assert (cancel.kind, cancel.listing_id) == (Kind.CANCEL, 70)
-    assert (post.diamonds, post.unit, post.after) == (11, 720_001, 70)
+    assert (post.diamonds, post.unit, post.after) == (10, 720_001, 70)
     allowed, refused = guard.check(proposed, s)
     assert cancel in allowed and post in allowed and not refused
 
 
-def test_the_guard_lets_a_bigger_rebuy_through_only_within_the_sale_gold() -> None:
-    sold = lot(6, 10, 716_006, LotState.BUYING, sale=799_999)
+def test_the_guard_takes_only_the_lot_size_outside_the_standard_sizes() -> None:
+    sold = lot(6, 7, 716_006, LotState.BUYING, sale=799_999)  # 7💎 de uma tomada
     s = snap(rebuy_book(720_000), [sold], wallet=RICH, trend=FLAT)
 
     def refused(action: Action, where: Snapshot = s) -> list[tuple[str, str]]:
         return [(r.code, r.detail) for r in guard.check(Plan((action,), (), {}), where)[1]]
 
-    ok = Action(Kind.POST, Side.BID, 11, 720_001, "x", lot_id=6)
+    ok = Action(Kind.POST, Side.BID, 7, 720_001, "x", lot_id=6)
     assert refused(ok) == []
-    # 12 x 720k = 8,64M: mais do que os 8M da venda.
-    assert refused(replace(ok, diamonds=12)) == [("G8", "tamanho 12 fora de 5/10/15/50")]
-    assert refused(ok, replace(s, gold_profit=True)) == [("G8", "tamanho 11 fora de 5/10/15/50")]
+    assert next(a for a in engine.plan(s).actions if a.lot_id == 6).diamonds == 7
+    # Maior que o lote (a recompra inchada de 02 a 13/12) não passa mais.
+    assert refused(replace(ok, diamonds=8)) == [("G8", "tamanho 8 fora de 5/10/15/50")]
     fresh = replace(ok, lot_id=None)  # compra com ouro novo: só 5/10/15/50
-    assert refused(fresh) == [("G8", "tamanho 11 fora de 5/10/15/50")]
-    # Nunca muda de classe: 10 vendidos não viram 31, nem com crédito sobrando.
-    huge = replace(sold, credit_gold=100_000_000)
-    rich = snap(rebuy_book(720_000), [huge], wallet=RICH, trend=FLAT)
-    assert engine.rebuy_size(rich, huge, 720_001) == engine.WALL
-    assert refused(replace(ok, diamonds=31), rich)[0][0] == "G8"
+    assert refused(fresh) == [("G8", "tamanho 7 fora de 5/10/15/50")]
 
 
 def test_the_rebuy_gold_and_the_lot_credit_stay_out_of_fresh_buys() -> None:
@@ -1115,6 +1108,217 @@ def test_the_rebuy_gold_and_the_lot_credit_stay_out_of_fresh_buys() -> None:
             replace(lot(7, 10, 716_000), credit_gold=500_000)]  # fmt: skip
     assert engine.reserved_gold(lots) == 7_999_990 + 500_000
     assert engine.reserved_gold(lots, skip=[6]) == 500_000
+
+
+def credited(credits: Sequence[int]) -> list[Lot]:
+    return [replace(lot(40 + i, 5, 700_000 + i), credit_gold=c) for i, c in enumerate(credits)]
+
+
+def test_the_lot_credit_buys_crystal_in_its_own_order() -> None:
+    # 14,7M de crédito parado em 40 lotes em 13/12; aqui 8M em quatro lotes paga 10💎 a 720.001.
+    lots = credited([2_500_000, 2_500_000, 2_000_000, 1_000_000])
+    s = snap(rebuy_book(720_000), lots, wallet=RICH, trend=FLAT)
+    proposed = engine.plan(s)
+    profit = [a for a in proposed.actions if a.reason == engine.PROFIT_REASON]
+    assert [(a.diamonds, a.unit, a.lot_id, a.origin) for a in profit] == [
+        (10, 720_001, None, engine.PROFIT_BUY_ORIGIN)]  # fmt: skip
+    allowed, refused = guard.check(proposed, s)
+    assert profit[0] in allowed and not [r for r in refused if r.action is profit[0]]
+    # Crédito que não paga 10 paga 5; o que não paga nem 5 espera.
+    five = engine.plan(snap(rebuy_book(720_000), credited([4_000_000]), wallet=RICH, trend=FLAT))
+    assert [a.diamonds for a in five.actions if a.reason == engine.PROFIT_REASON] == [5]
+    none = engine.plan(snap(rebuy_book(720_000), credited([3_000_000]), wallet=RICH, trend=FLAT))
+    assert not [a for a in none.actions if a.reason == engine.PROFIT_REASON]
+    # Lucro em ouro: o crédito fica em ouro.
+    gold = engine.plan(replace(s, gold_profit=True))
+    assert not [a for a in gold.actions if a.reason == engine.PROFIT_REASON]
+
+
+def test_the_profit_order_never_spends_what_a_waiting_rebuy_needs() -> None:
+    # 8M de crédito, mas só 8,5M livres e uma recompra de 10💎 esperando que a venda pagou com 8M.
+    waiting = lot(6, 10, 716_006, LotState.BUYING, sale=799_999)
+    lots = [waiting, *credited([8_000_000])]
+    tight = Wallet(gold=38_500_000, diamonds=323)
+    s = snap(rebuy_book(720_000), lots, wallet=tight, trend=FLAT)
+    proposed = engine.plan(s)
+    assert [a.lot_id for a in proposed.actions if a.side is Side.BID] == [6]
+    assert not [a for a in proposed.actions if a.reason == engine.PROFIT_REASON]
+
+
+def test_open_profit_orders_hold_their_credit_and_stop_at_two() -> None:
+    profit_lot = Lot(90, 10, LotState.BUYING, None, None, 80, engine.PROFIT_BUY_ORIGIN, None, 0.0,
+                     0.0)  # fmt: skip
+    robot = [bid_order(80, 10, 720_001, lot_id=90)]
+    lots = [profit_lot, *credited([9_000_000, 7_000_000])]  # 16M - 7,2M presos = 8,8M livres
+    s = snap(rebuy_book(720_000), lots, wallet=RICH, robot=robot, trend=FLAT)
+    assert engine.profit_engaged(s.lots, s.robot_orders) == 7_200_010
+    proposed = engine.plan(s)
+    assert [a.diamonds for a in proposed.actions if a.reason == engine.PROFIT_REASON] == [10]
+    second = replace(lots[0], id=91, listing_id=81)
+    full = replace(s, lots=(*lots, second),
+                   robot_orders=(*robot, bid_order(81, 10, 720_002, lot_id=91)))  # fmt: skip
+    assert not [a for a in engine.plan(full).actions if a.reason == engine.PROFIT_REASON]
+
+
+def test_a_profit_order_that_lost_the_top_keeps_its_origin() -> None:
+    profit_lot = Lot(90, 10, LotState.BUYING, None, None, 80, engine.PROFIT_BUY_ORIGIN, None, 0.0,
+                     0.0)  # fmt: skip
+    robot = [bid_order(80, 10, 715_001, lot_id=90)]
+    s = snap(rebuy_book(720_000), [profit_lot, *credited([8_000_000])], wallet=RICH, robot=robot,
+             trend=FLAT)  # fmt: skip
+    post = next(a for a in engine.plan(s).actions if a.after == 80)
+    assert (post.unit, post.origin) == (720_001, engine.PROFIT_BUY_ORIGIN)
+
+
+# --- venda em 10 e 50 juntando lotes (13/12) -----------------------------------------------------
+# Em 13/12 o estoque era 27 lotes de 5 em 31: venda de 10 só saía de 3 lotes e a de 50 de nenhum.
+
+
+def test_a_stock_of_fives_sells_in_tens_and_fifty_by_joining_lots() -> None:
+    lots = [lot(10 + i, 5, 690_000 + 1_000 * i) for i in range(20)]  # 100💎, custo 690k a 709k
+    s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
+    proposed = engine.plan(s)
+    asks = [a for a in proposed.actions if a.side is Side.ASK]
+    assert [a.diamonds for a in asks] == [10, 50, 10, 10, 5]
+    # Os mais caros primeiro (como a venda de um lote só), inteiros.
+    assert asks[0].parts == ((29, 5), (28, 5)) and asks[0].lot_id == 29
+    assert asks[0].reason == "vender 10💎 juntando os lotes 29, 28 (custo médio 708500)"
+    assert sum(n for a in asks for _, n in a.parts) == 80
+    assert asks[-1].parts == () and asks[-1].diamonds == 5  # a de 5 sai de um lote só
+    allowed, refused = guard.check(proposed, s)
+    assert all(a in allowed for a in asks)
+    assert not [r for r in refused if r.action.side is Side.ASK]
+
+
+def test_joining_takes_only_lots_with_profit_at_the_top() -> None:
+    # Topo a 717.999: o lote de 720k não entra na junção (custo + 1 acima do topo).
+    lots = [lot(1, 5, 720_000), lot(2, 5, 700_000), lot(3, 5, 650_000)]
+    proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=FLAT))
+    ten = next(a for a in proposed.actions if a.side is Side.ASK and a.diamonds == 10)
+    assert ten.parts == ((2, 5), (3, 5)) and ten.unit == 717_999
+    # Só um lote de 5 com lucro: a venda de 10 não sai (a de 5 sai dele).
+    alone = engine.plan(snap(simple_book(), lots[:2], wallet=RICH, trend=FLAT))
+    assert [(a.diamonds, a.lot_id) for a in alone.actions if a.side is Side.ASK] == [(5, 2)]
+
+
+def test_the_guard_checks_every_part_of_a_joined_sale() -> None:
+    lots = [lot(1, 5, 700_000), lot(2, 5, 650_000)]
+    s = snap(simple_book(), lots, wallet=RICH, trend=FLAT)
+
+    def refused(action: Action) -> list[tuple[str, str]]:
+        return [(r.code, r.detail) for r in guard.check(Plan((action,), (), {}), s)[1]]
+
+    ok = Action(Kind.POST, Side.ASK, 10, 717_999, "x", lot_id=1, parts=((1, 5), (2, 5)))
+    assert refused(ok) == []
+    cheap = [("G1", "lote 1 sem lucro a 700000 (custo 700000)")]
+    assert refused(replace(ok, unit=700_000)) == cheap
+    assert refused(replace(ok, parts=((1, 5), (2, 6)))) == [("G1", "as partes não somam a venda")]
+    assert refused(replace(ok, parts=((1, 5), (3, 5)))) == [("G1", "lote 3 não está em estoque")]
+    assert refused(replace(ok, parts=((1, 10),))) == [("G1", "lote 1 menor que a parte")]
+    assert refused(replace(ok, pivot=True)) == [("G1", "venda que junta lotes não pivota")]
+
+
+# --- ordem cruzada (13/12) -----------------------------------------------------------------------
+# Estudo de 08 a 13/12: tomar ordem dos outros para fechar recompra perde ~12% por 💎; só vale a
+# ordem do lado errado do book. Lance de verdade = o que tem mais de 30💎 de rivais nos 2,5% abaixo.
+
+
+def crossed_book(*extra: ExchangeOrder) -> list[ExchangeOrder]:
+    return [
+        o(Side.ASK, 10, 760_000, "a1"), o(Side.ASK, 20, 765_000, "a2"),
+        o(Side.ASK, 15, 770_000, "a3"),
+        o(Side.BID, 20, 720_000, "b1"), o(Side.BID, 15, 715_000, "b2"),
+        o(Side.BID, 10, 712_000, "b3"),
+        *extra,
+    ]  # fmt: skip
+
+
+def test_a_sale_below_the_real_bid_is_taken() -> None:
+    cheap = o(Side.ASK, 10, 700_000, "pressa", id=5_001)
+    s = snap(crossed_book(cheap), wallet=RICH, trend=FLAT)
+    proposed = engine.plan(s)
+    take = proposed.actions[0]
+    assert (take.kind, take.side, take.listing_id, take.diamonds, take.gold, take.seller) == (
+        Kind.TAKE, Side.BID, 5_001, 10, 7_000_000, "pressa")  # fmt: skip
+    assert take.reason == "venda de pressa abaixo do lance de verdade (720.000)"
+    allowed, refused = guard.check(proposed, s)
+    assert allowed[0] == take and not [r for r in refused if r.action is take]
+
+
+def test_crossed_orders_only() -> None:
+    # Venda acima do lance de verdade (o resto do book) não é tomada.
+    fair = snap(crossed_book(o(Side.ASK, 10, 721_000, "x")), wallet=RICH, trend=FLAT)
+    assert not [a for a in engine.plan(fair).actions if a.kind is Kind.TAKE]
+    # Lance solto (sem companhia) acima dela não é nível de verdade: 722k sozinho, 30💎 nos 2,5%.
+    loose = snap([o(Side.ASK, 10, 760_000, "a"), o(Side.BID, 10, 760_500, "solto"),
+                  o(Side.BID, 30, 700_000, "b"), o(Side.ASK, 10, 730_000, "x")],
+                 wallet=RICH, trend=FLAT)  # fmt: skip
+    assert not [a for a in engine.plan(loose).actions if a.kind is Kind.TAKE]
+
+
+def test_no_take_from_friends_the_account_whales_or_far_from_the_book() -> None:
+    def takes(*extra: ExchangeOrder, **kw: object) -> list[Action]:
+        s = replace(snap(crossed_book(*extra), wallet=RICH, trend=FLAT), **kw)  # type: ignore[arg-type]
+        return [a for a in engine.plan(s).actions if a.kind is Kind.TAKE]
+
+    assert takes(o(Side.ASK, 10, 700_000, "Acais"), friends=frozenset({"acais"})) == []
+    assert takes(o(Side.ASK, 10, 700_000, "dono", mine=True)) == []
+    assert takes(o(Side.ASK, 51, 700_000, "baleia")) == []
+    assert takes(o(Side.ASK, 10, 1, "presente")) == []  # 1 de ouro: presente entre contas
+    assert takes(o(Side.ASK, 10, 700_000, "x"), gold_profit=True) == []
+    assert takes(o(Side.ASK, 10, 700_000, "x"), takes_last_hour=engine.TAKE_PER_HOUR) == []
+    assert takes(o(Side.ASK, 10, 700_000, "x"), takes_today=engine.TAKE_PER_DAY) == []
+    assert takes(o(Side.ASK, 10, 700_000, "x"),
+                 knobs=engine.Knobs(paused=frozenset({Side.BID}))) == []  # fmt: skip
+    assert len(takes(o(Side.ASK, 10, 700_000, "x"))) == 1
+
+
+def test_a_take_never_uses_the_gold_of_a_waiting_rebuy() -> None:
+    waiting = lot(6, 10, 700_000, LotState.BUYING, sale=799_999)
+    tight = Wallet(gold=12_000_000, diamonds=323)  # 12M livres, 8M da venda esperando a recompra
+    s = replace(snap(crossed_book(o(Side.ASK, 10, 700_000, "x")), [waiting], wallet=tight,
+                     trend=FLAT), base=Base(0, 0))  # fmt: skip
+    assert not [a for a in engine.plan(s).actions if a.kind is Kind.TAKE]
+
+
+def test_a_bid_above_the_real_ask_is_sold_into_from_profitable_stock() -> None:
+    rich_bid = o(Side.BID, 10, 780_000, "compra_cara", id=6_001)
+    lots = [lot(1, 5, 790_000), lot(2, 5, 760_000), lot(3, 5, 740_000)]
+    s = snap(crossed_book(rich_bid), lots, wallet=RICH, trend=FLAT)
+    proposed = engine.plan(s)
+    take = proposed.actions[0]
+    assert (take.kind, take.side, take.listing_id, take.diamonds, take.gold) == (
+        Kind.TAKE, Side.ASK, 6_001, 10, 7_800_000)  # fmt: skip
+    # O lote de 790k não tem lucro a 780k: entram os dois de baixo, o mais caro primeiro.
+    assert take.parts == ((2, 5), (3, 5)) and take.lot_id == 2
+    allowed, refused = guard.check(proposed, s)
+    assert allowed[0] == take and not [r for r in refused if r.action is take]
+    # Sem cristal com lucro no lance, nada.
+    poor = snap(crossed_book(rich_bid), [lot(1, 10, 790_000)], wallet=RICH, trend=FLAT)
+    assert not [a for a in engine.plan(poor).actions if a.kind is Kind.TAKE]
+
+
+def test_the_guard_rechecks_a_take_against_the_book() -> None:
+    cheap = o(Side.ASK, 10, 700_000, "pressa", id=5_001)
+    s = snap(crossed_book(cheap), wallet=RICH, trend=FLAT)
+    take = next(a for a in engine.plan(s).actions if a.kind is Kind.TAKE)
+
+    def refused(action: Action, where: Snapshot = s) -> list[tuple[str, str]]:
+        return [(r.code, r.detail) for r in guard.check(Plan((action,), (), {}), where)[1]]
+
+    assert refused(take) == []
+    gone = snap(crossed_book(), wallet=RICH, trend=FLAT)
+    assert refused(take, gone) == [("G11", "ordem que não está no book")]
+    assert refused(replace(take, total=6_900_000)) == [
+        ("G11", "a ordem não tem mais os números que o motor viu")]  # fmt: skip
+    assert refused(take, replace(s, takes_today=engine.TAKE_PER_DAY)) == [
+        ("G11", "limite de 6 tomadas por dia")]  # fmt: skip
+    assert refused(take, replace(s, friends=frozenset({"pressa"}))) == [("G11", "ordem de amigo")]
+    poor = replace(s, wallet=Wallet(gold=36_000_000, diamonds=323))  # 6M livres
+    assert refused(take, poor) == [("G3", "sem ouro livre para levar a venda")]
+    two = guard.check(Plan((take, take), (), {}), s)
+    assert len(two[0]) == 1 and [(r.code, r.detail) for r in two[1]] == [
+        ("G11", "uma tomada por ciclo")]  # fmt: skip
 
 
 # --- cérebro (F5): botões com faixa e validade --------------------------------------------------
@@ -1143,13 +1347,14 @@ def test_brain_pauses_a_side_without_touching_the_other() -> None:
 def test_brain_moves_the_hold_share_and_the_ladder_step() -> None:
     lots = [lot(1, 100, 600_000), lot(2, 60, 650_000, LotState.BUYING, sale=700_000)]
     s = snap(simple_book(), lots, wallet=RICH, trend=RISING)
-    # Metade em 0,6: cabem 96 - 60 = 36 (antes, 20 até 80).
+    # Metade em 0,6: cabem 96 - 60 = 36 (antes, 20 até 80): 10 + 10 + 10 + 5; o 50 espera.
     wider = engine.plan(with_knobs(s, hold_share=0.6))
-    assert sum(a.diamonds for a in wider.actions if a.side is Side.ASK) == 30
+    assert sum(a.diamonds for a in wider.actions if a.side is Side.ASK) == 35
     flat = snap(simple_book(), [lot(1, 200, 600_000)], wallet=RICH, trend=FLAT)
     units = [a.unit for a in engine.plan(with_knobs(flat, ladder_step=0.02)).actions
              if a.side is Side.ASK]  # fmt: skip
-    assert units == [717_999] * 4 + [732_359] * 2  # 2º degrau do mesmo tamanho a +2%
+    # 2º degrau do mesmo tamanho a +2%, o 3º a +4%.
+    assert units == [717_999, 717_999, 732_359, 746_719, 717_999, 732_359]
 
 
 def test_brain_decides_the_pivot_of_a_stuck_lot() -> None:

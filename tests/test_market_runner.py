@@ -14,6 +14,7 @@ from playwright.async_api import Error as PlaywrightError
 from app.brain.advice import BrainKnobs
 from app.config import Settings
 from app.market import engine, ui
+from app.market import ledger as ledger_mod
 from app.market import runner as runner_mod
 from app.market.engine import Action, Kind
 from app.market.feed import MarketFeed
@@ -82,6 +83,10 @@ class FakeBrowser:
     # Aba Histórico (estudo, 08/12): as vendas que ela manda; sem a aba, o jogo não a mostra.
     history: list[dict[str, Any]] = field(default_factory=list)
     history_tab: bool = True
+    # Ordens de outros jogadores a mais no book do câmbio (ordem cruzada, 13/12) e o que o "Trocar"
+    # responde: o `bought` da oferta, ou nada (outro jogador levou antes).
+    book_extra: list[dict[str, Any]] = field(default_factory=list)
+    take_answers: bool = True
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
@@ -98,7 +103,9 @@ class FakeBrowser:
             name = arg["name"]
             self.calls.append(f"tab:{name}")
             if name == ui.TAB_EXCHANGE:
-                self.feed.on_frame(frame("market_exchange_book"))
+                book = decoded("market_exchange_book")
+                book["market_response"]["exchange_book"]["listings"].extend(self.book_extra)
+                self.feed.on_frame(encode(book))
             elif name == ui.TAB_MINE:
                 mine = decoded("market_mine")
                 mine["market_response"]["mine"]["listings"].extend(self.extra_mine)
@@ -140,6 +147,15 @@ class FakeBrowser:
                 closed = self.cancel_emits.pop(0)
                 self.feed.on_frame(encode({"market_response": {"canceled": {"id": str(closed)}}}))
             return reply
+        if script == ui.TAKE_EXCHANGE_JS:
+            self.calls.append(f"trocar:{arg['side']}:{arg['seller']}:{arg['get']}:{arg['pay']}")
+            hit = next(x for x in self.book_extra if x["seller_name"] == arg["seller"])
+            if self.take_answers:
+                self.book_extra.remove(hit)
+                bought = {"id": hit["id"], "quantity": hit["quantity"], "total": hit["total"],
+                          "remaining": "0", "to_mail": True}  # fmt: skip
+                self.feed.on_frame(encode({"market_response": {"bought": bought}}))
+            return {"ok": True}
         if script == ui.SEARCH_VITRINE_JS:
             self.calls.append(f"vitrine:{arg['name']}")
             if not self.vitrine_ok:
@@ -473,7 +489,7 @@ async def test_live_posts_confirms_and_books_the_orders(world: World) -> None:
     assert [o.side for o in orders].count("venda") == 5 and len(orders) == 6
     # Cada venda separou a sua parte do lote em estoque, com o custo dele.
     selling = [lot for lot in world.ledger.lots() if lot.state is LotState.SELLING]
-    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 15, 50]
+    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 10, 50]
     assert all(lot.listing_id for lot in selling)
     assert world.runner.status()["state"] == "ativo"
     assert any(m.startswith("Mercado: vender 10💎 a 717.999") for m in events(world))
@@ -1391,23 +1407,23 @@ def owner_listing(listing_id: int, **fields: str) -> dict[str, Any]:
 
 async def test_crystal_the_owner_spent_leaves_the_book_after_two_clean_looks(world: World) -> None:
     await settle(world)
-    assert stock(world) == 123 and not any("não estão na carteira" in m for m in events(world))
+    assert stock(world) == 128 and not any("não estão na carteira" in m for m in events(world))
     spend(world, 40)
     await look(world)
-    assert stock(world) == 123  # a 1ª olhada limpa só anota a falta
+    assert stock(world) == 128  # a 1ª olhada limpa só anota a falta
     await look(world)
     # Sai do lote mais barato (50💎 a 659.999 vira 10): o que fica no livro é o mais caro.
-    assert stock(world) == 83
+    assert stock(world) == 88
     cheapest = min(world.ledger.lots(), key=lambda lot: lot.cost_unit or 10**9)
     assert (cheapest.diamonds, cheapest.cost_unit) == (10, 659_999)
     assert any(
         m == "Mercado: 40💎 do estoque do livro não estão na carteira (gastos fora do robô): "
-        "baixa em 1 lotes, dos mais baratos, custo 659.999; estoque do livro de 123💎 para 83💎"
+        "baixa em 1 lotes, dos mais baratos, custo 659.999; estoque do livro de 128💎 para 88💎"
         for m in events(world)
     )
     await look(world)
     await look(world)
-    assert stock(world) == 83  # livro e carteira batem: nada mais sai
+    assert stock(world) == 88  # livro e carteira batem: nada mais sai
 
 
 async def test_crystal_on_its_way_in_the_mail_is_not_written_off(world: World) -> None:
@@ -1432,11 +1448,11 @@ async def test_crystal_on_its_way_in_the_mail_is_not_written_off(world: World) -
 
     world.browser.evaluate = fill_after_mail  # type: ignore[method-assign]
     await look(world)
-    assert stock(world) == 133  # ordem fechada depois do correio: a olhada não conta
+    assert stock(world) == 138  # ordem fechada depois do correio: a olhada não conta
     await look(world)
     # Na olhada limpa seguinte a falta é 40 + 10 (a carteira de mentira não recebe o cristal da
     # compra); sai só o que faltava nas duas olhadas limpas: 40.
-    assert stock(world) == 93
+    assert stock(world) == 98
 
 
 async def test_stuck_mail_or_shadow_never_write_off(world: World, shadow: World) -> None:
@@ -1452,7 +1468,7 @@ async def test_stuck_mail_or_shadow_never_write_off(world: World, shadow: World)
     world.browser.evaluate = stuck  # type: ignore[method-assign]
     for _ in range(3):
         await look(world)
-    assert stock(world) == 123
+    assert stock(world) == 128
     await shadow.runner.tick()
     before = stock(shadow)
     spend(shadow, 40)
@@ -1474,7 +1490,7 @@ async def test_guarantees_of_the_owners_own_listings_are_not_spent_crystal(world
     spend(world, 6)  # as 6 garantias saíram da carteira
     for _ in range(3):
         await look(world)
-    assert stock(world) == 123 and not any("não estão na carteira" in m for m in events(world))
+    assert stock(world) == 128 and not any("não estão na carteira" in m for m in events(world))
 
 
 async def test_crystal_in_the_owners_own_sale_is_still_in_the_account(world: World) -> None:
@@ -1487,8 +1503,54 @@ async def test_crystal_in_the_owners_own_sale_is_still_in_the_account(world: Wor
     spend(world, 50)
     for _ in range(3):
         await look(world)
-    assert stock(world) == 123
+    assert stock(world) == 128
     sale["status"] = "MARKET_STATUS_SOLD"
     await look(world)
     await look(world)
-    assert stock(world) == 73
+    assert stock(world) == 78
+
+
+# --- ordem cruzada (13/12) -----------------------------------------------------------------------
+
+
+def crossed_sale(listing_id: int, diamonds: int, gold: int, seller: str) -> dict[str, Any]:
+    """Venda de câmbio de outro jogador, como o book do jogo manda (`unit_price` = total)."""
+    return {
+        "id": str(listing_id), "kind": "MARKET_KIND_EXCHANGE", "status": "MARKET_STATUS_ACTIVE",
+        "currency": "MARKET_CURRENCY_GOLD", "unit_price": str(gold), "quantity": str(diamonds),
+        "total": str(gold), "name": "Diamante", "category": "cambio", "def_id": "cambio:diamante",
+        "offer_currency": "MARKET_CURRENCY_DIAMOND", "seller_name": seller,
+        "created_at_ms": "1800000000000", "expires_at_ms": "1800086400000",
+    }  # fmt: skip
+
+
+async def test_a_crossed_sale_is_taken_by_trocar_and_booked(world: World) -> None:
+    # O lance de verdade do book real é 650.000: uma venda de 10💎 a 640.000 está cruzada.
+    world.browser.book_extra.append(crossed_sale(990_001, 10, 6_400_000, "pressa"))
+    await world.runner.tick()
+    assert "trocar:Comprar diamantes:pressa:10:6.400.000" in world.browser.calls
+    # A tomada vem antes das postagens do plano.
+    first = next(c for c in world.browser.calls if c.startswith(("trocar:", "post:")))
+    assert first.startswith("trocar:")
+    (taken,) = [lot for lot in world.ledger.lots() if lot.origin == ledger_mod.TAKE_ORIGIN]
+    assert (taken.diamonds, taken.cost_unit, taken.state) == (10, 640_000, LotState.STOCK)
+    assert world.ledger.takes_since(0.0) == 1
+    assert any(m.startswith("Mercado: ordem 990001 de pressa tomada") for m in events(world))
+
+
+async def test_a_take_the_game_never_confirms_stays_out_of_the_book(world: World) -> None:
+    world.browser.book_extra.append(crossed_sale(990_002, 10, 6_400_000, "pressa"))
+    world.browser.take_answers = False
+    await world.runner.tick()
+    assert "trocar:Comprar diamantes:pressa:10:6.400.000" in world.browser.calls
+    # Resultado incerto: o ciclo para (nada postado depois) e o livro não muda.
+    assert not [c for c in world.browser.calls if c.startswith("post:")]
+    assert not [lot for lot in world.ledger.lots() if lot.origin == ledger_mod.TAKE_ORIGIN]
+    assert world.ledger.takes_since(0.0) == 0
+    assert any("confirmei a troca e o jogo não respondeu" in m for m in events(world))
+
+
+async def test_a_fair_sale_is_not_taken(world: World) -> None:
+    world.browser.book_extra.append(crossed_sale(990_003, 10, 6_600_000, "justo"))  # 660k
+    await world.runner.tick()
+    assert not [c for c in world.browser.calls if c.startswith("trocar:")]
