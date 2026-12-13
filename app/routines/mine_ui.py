@@ -150,9 +150,11 @@ STATE_JS = """({benign}) => {
 # padrão (dono, 08/12: "o foco vai ser o veio vermelho, que só tem 1 no centro do mapa"): pronto,
 # vai nele com o AUTO ligado (as 2 cargas encadeadas); voltando (~300 s), faz no intervalo os
 # coloridos de `fill` que cabem antes dele renascer (a ida, as cargas e a volta; olha 2 veios à
-# frente, para fazer um par no intervalo) e, sem nenhum que caiba, espera num cristal perto dele
-# (`crystal` falso: parado). Minerando um colorido que não é o alvo, o AUTO só fica ligado se mais
-# uma carga ainda deixa chegar no alvo a tempo. Sem alvo (só cristal ligado, 13/12): o AUTO.
+# frente, para fazer um par no intervalo), mais os de `near` que estão a uma tela do herói, e, sem
+# nenhum que caiba, espera num cristal perto dele (`crystal` falso: parado). Entre planos com as
+# mesmas cargas, vai primeiro no veio mais alto na prioridade do painel (a ordem de `fill` e depois
+# `near`; 13/12). Minerando um colorido que não é o alvo, o AUTO só fica ligado se mais uma carga
+# ainda deixa chegar no alvo a tempo. Sem alvo (cristal no topo da prioridade, 13/12): o AUTO.
 # `speed` em unidades do mundo por segundo (~150 andando, medido em 08/12).
 #
 # O clique no veio é o do próprio jogo (`world.mine.click(x, y)`, o mesmo que o toque no canvas
@@ -160,7 +162,7 @@ STATE_JS = """({benign}) => {
 # tela ou não. Com o navegador a 100% a câmera mostra só ~1.400 x 850 do mundo (08/12: o caminho
 # por veios visíveis e setas ficava preso entre paredes); e o toque no canvas em cima de um rival,
 # na Praça, miraria nele.
-STEP_JS = """async ({focus, load, speed, slack, fill, crystal}) => {
+STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) => {
   const M = window.__lvlMine;
   if (!M || !M.game) return {ok: false, why: 'sem_gancho'};
   const cls = document.documentElement.classList;
@@ -312,7 +314,13 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal}) => {
     return out(why + ': AUTO');
   };
   if (!busy && R.left <= secs(own, R) + 4) return wait(label + ': indo');
-  const fills = veins.filter((v) => (fill || ['lunar', 'ambar']).includes(v.kind)
+  const hunt = fill || ['lunar', 'ambar'];
+  const close = nearby || [];
+  // "Perto" é a tela da Prioridade do AUTO do jogo ("cerca de uma tela": ~1.400 x 850 a 100%).
+  const order = [...hunt, ...close];
+  const rank = (k) => (order.indexOf(k) < 0 ? 99 : order.indexOf(k));
+  const fills = veins.filter((v) => (hunt.includes(v.kind)
+      || (close.includes(v.kind) && Math.hypot(v.x - own.x, v.y - own.y) < 700))
     && v.ready && !v.crowd && !crowded(v));
   const loadsOf = (v) => [...new Set([Math.min(2, v.free), 1])].filter((n) => n > 0);
   const opts = [];
@@ -329,7 +337,8 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal}) => {
       }
     }
   }
-  opts.sort((x, y) => (y.total - x.total) || (y.n - x.n) || (x.t - y.t));
+  opts.sort((x, y) => (y.total - x.total) || (rank(x.v.kind) - rank(y.v.kind)) || (y.n - x.n)
+    || (x.t - y.t));
   if (opts.length) {
     const o = opts[0];
     return go(o.v, o.v.kind + ' x' + o.n + ' (' + o.total + ' cargas até a ' + label + ')');
@@ -626,10 +635,12 @@ class MineUI:
         slack: float,
         fill: tuple[str, ...],
         crystal: bool = True,
+        near: tuple[str, ...] = (),
     ) -> Step:
-        """`focus` vazio: só cristal (o AUTO do jogo). `crystal` falso: sem cristal nas esperas."""
+        """`focus` vazio: o AUTO do jogo. `crystal` falso: sem cristal nas esperas. `near`: raras
+        que só entram no intervalo quando estão a uma tela do herói."""
         arg = {"focus": focus, "load": load, "speed": speed, "slack": slack, "fill": list(fill),
-               "crystal": crystal}  # fmt: skip
+               "crystal": crystal, "near": list(near)}  # fmt: skip
         raw = await self._page.evaluate(STEP_JS, arg)
         if not isinstance(raw, dict):
             return Step(False, "resposta_invalida")

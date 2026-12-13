@@ -637,3 +637,49 @@ def test_an_ambar_target_cycles_over_the_nearest_ambar(tmp_path: Path) -> None:
     )
     assert out["r"]["phase"] == "ambar pronta"
     assert out["clicks"] == [[1904, 1541]]
+
+
+def test_the_panel_priority_picks_which_rare_goes_first(tmp_path: Path) -> None:
+    # A sala azul de 08/12 com o âmbar acima da lunar no painel (13/12): o mesmo par de 4 cargas,
+    # começando pelo âmbar.
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 4026, y: 2931, moving: false};
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 299000}),
+    vein(1, 'lunar', 3155, 3094),
+    vein(7, 'ambar', 2122, 4019),
+  ]);
+  const r = await step({...ARG, fill: ['ambar', 'lunar']});
+  console.log(JSON.stringify({r, clicks}));
+""",
+    )
+    assert out["r"]["phase"] == "ambar x2 (4 cargas até a rubra em 299s)"
+    assert out["clicks"] == [[2122, 3989]]
+
+
+def test_a_rare_below_the_crystal_is_taken_only_when_close(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 4026, y: 2931, moving: false};
+  // Só um âmbar longe (a ~2.200): fica de fora; um cristal perto da rubra enche a espera.
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 299000}),
+    vein(7, 'ambar', 2122, 4019),
+    vein(5, 'cristal', 4200, 3100),
+  ]);
+  const far = await step({...ARG, fill: [], near: ['ambar']});
+  const c1 = clicks.splice(0);
+  // Um âmbar a ~350 do herói: entra no intervalo.
+  window.__lvlMine.veins.set(8, vein(8, 'ambar', 3800, 3200)[1]);
+  window.__lvlMine.step.lastTap = 0;
+  const close = await step({...ARG, fill: [], near: ['ambar']});
+  console.log(JSON.stringify({far, c1, close, clicks}));
+""",
+    )
+    assert out["far"]["phase"] == "esperando rubra em 299s"
+    assert out["c1"] == [[4200, 3070]]
+    assert out["close"]["phase"] == "ambar x2 (2 cargas até a rubra em 299s)"
+    assert out["clicks"] == [[3800, 3170]]

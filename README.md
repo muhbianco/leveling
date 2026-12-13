@@ -193,8 +193,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     herói para a caçada do grupo e desliga a própria chave (30/11).
   - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
     (`mine_blue`; 13/12): uma viagem por dia à mina, de madrugada, com todos os bilhetes vermelhos
-    e depois todos os azuis; os **Minérios** (`mine_ores`: cristal, âmbar, rubra, lunar; todos por
-    padrão, pelo menos um) dizem o que minerar (ver "Mina" abaixo).
+    e depois todos os azuis; a **Prioridade dos minérios** (`mine_prio`: os ligados em ordem, de
+    rubra, lunar, âmbar e cristal; padrão nessa ordem, pelo menos um) diz o que minerar (ver "Mina"
+    abaixo).
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -248,12 +249,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     fecha o resumo e entra com o próximo: os vermelhos (chave Mina vermelha) e depois os azuis
     (chave Mina azul). Portal sem bilhete (ou que não entrou 3 vezes) fica para amanhã; sem mais
     nenhum, volta. O dia fica feito mesmo sem bilhete nenhum.
-  - **Minérios:** o alvo é a rara mais valiosa ligada (rubra, senão lunar, senão âmbar); as outras
-    raras ligadas vão no intervalo; Cristal bruto ligado minera cristal nas esperas (desligado, o
-    herói fica parado até a pedra voltar); só Cristal bruto, o AUTO do jogo. A **Prioridade do AUTO**
-    do próprio jogo (novidade de 13/12: perto de uma rara ligada, o AUTO vai nela antes do cristal,
-    na ordem da lista) é posta com as raras ligadas, na mesma ordem, a cada bilhete e a cada troca
-    no painel.
+  - **Prioridade dos minérios** (dono, 13/12: "fazer as toogles seguir prioridade por ordem. ex.
+    1 - cristal bruto 2 - ambar"): os ligados numerados no painel, com setas; ligar põe no fim. As
+    raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo do ciclo, as
+    outras vão no intervalo (entre planos com as mesmas cargas, a mais alta primeiro). O Cristal
+    bruto enche as esperas; as raras abaixo dele só entram quando estão a uma tela do herói.
+    Cristal bruto em 1º: o AUTO do jogo. Cristal bruto desligado: busca todas as raras ligadas e
+    espera parado até a pedra voltar. A **Prioridade do AUTO** do próprio jogo (novidade de 13/12:
+    perto de uma rara ligada, o AUTO vai nela antes do cristal, na ordem da lista; lá o cristal é
+    sempre o último) é posta com as raras ligadas, na ordem do painel, a cada bilhete e a cada
+    troca. O `mine_ores` do patch 17 (só quais, sem ordem) vira a ordem padrão.
   - **Dentro:** no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil": o AUTO larga a
     pedra e ataca quem aparecer); o azul não tem modo. Os veios vêm do próprio cliente do
     jogo (o `miningPush` que ele já recebe), só lidos; o clique num veio é o do próprio jogo

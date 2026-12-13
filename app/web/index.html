@@ -118,22 +118,11 @@
           <label class="hour" for="mine-hour">às
             <select id="mine-hour" aria-label="Hora da viagem da mina (Brasília)"></select>
           </label>
-          <!-- O que minerar (13/12): escolha, não rotina; vale com o keeper desligado também. -->
-          <div class="ores" role="group" aria-label="Minérios da mina">
-            <span class="muted">Minérios</span>
-            <button type="button" class="toggle ore" data-ore="cristal" aria-pressed="true"
-                    title="Cristal nas esperas (pedrinhas para o Cristal Bruto)">
-              <span class="knob"></span><span class="label">Cristal bruto</span>
-            </button>
-            <button type="button" class="toggle ore" data-ore="ambar" aria-pressed="true">
-              <span class="knob"></span><span class="label">Âmbar</span>
-            </button>
-            <button type="button" class="toggle ore" data-ore="rubra" aria-pressed="true">
-              <span class="knob"></span><span class="label">Rubra</span>
-            </button>
-            <button type="button" class="toggle ore" data-ore="lunar" aria-pressed="true">
-              <span class="knob"></span><span class="label">Lunar</span>
-            </button>
+          <!-- O que minerar, em ordem de prioridade (13/12): escolha, não rotina; vale com o keeper
+               desligado também. As linhas vêm do app.js (ligados numerados, desligados embaixo). -->
+          <div class="ores" role="group" aria-labelledby="mine-prio-title">
+            <span class="muted" id="mine-prio-title">Prioridade dos minérios</span>
+            <ol class="ore-list" id="mine-prio"></ol>
           </div>
           <!-- Não é rotina, é a moeda do lucro: a seta aponta para ela (dono, 02/12). -->
           <button type="button" id="routine-gold" class="toggle direction market-only">
@@ -176,10 +165,12 @@
           da caçada e joga todos os bilhetes vermelhos (Mina vermelha) e depois todos os azuis (Mina
           azul), um depois do outro, até o fim de cada um (nunca compra bilhete nem usa o Dourado).
           No vermelho, na sala da sua faixa, no modo Hostil; se o herói cair, troca de sala (ou
-          renasce). O foco é a rara mais valiosa ligada em Minérios (rubra, depois lunar, depois
-          âmbar): enquanto ela volta, faz as outras ligadas que dão tempo; com Cristal bruto ligado,
-          minera cristal nas esperas (desligado, fica parado); só Cristal bruto, o AUTO do jogo. A
-          Prioridade do AUTO do jogo acompanha os minérios ligados. Acabados os bilhetes, volta para
+          renasce). Na Prioridade dos minérios, de cima para baixo: as raras acima do Cristal bruto o
+          herói vai buscar onde estiverem (a 1ª é o foco; enquanto ela volta, faz as outras que dão
+          tempo, na ordem); o Cristal bruto enche as esperas; as raras abaixo dele, só quando estão
+          perto (cerca de uma tela). Cristal bruto em 1º: o AUTO do jogo. Cristal bruto desligado:
+          busca todas as raras ligadas e espera parado. A Prioridade do AUTO do jogo segue a mesma
+          ordem. Acabados os bilhetes, volta para
           a caçada do grupo. Na hora marcada a mina tem a vez: as masmorras terminam a que está no
           meio e esperam, e o mercado pausa; no fim, as duas voltam sozinhas, com as chaves do painel
           como estavam. Evite 13h e 20h: é a Hora Vermelha, com a Praça cheia e o chefe

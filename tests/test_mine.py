@@ -271,7 +271,8 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
                          "prio:pedra-rubra,lagrima-lunar,ambar-profundo"]  # fmt: skip
     # O ciclo da rubra, com lunar e âmbar no intervalo e cristal nas esperas.
     assert w.game.step_args[0] == {"focus": "rubra", "load": 62.0, "speed": 150.0, "slack": 8.0,
-                                   "fill": ["lunar", "ambar"], "crystal": True}  # fmt: skip
+                                   "fill": ["lunar", "ambar"], "crystal": True,
+                                   "near": []}  # fmt: skip
     # Caiu uma vez na Praça: trocou de sala.
     assert calls.count("rise") == 1 and w.runner.state.downs == 1
     # Os dois bilhetes até o fim, cada um com o resumo; o terceiro não existe: volta para o grupo.
@@ -584,11 +585,19 @@ async def test_switching_account_mid_trip_closes_the_old_account_trip(make: Any)
     assert w.runner.state.account == "margot"
 
 
-def test_plan_picks_the_most_valuable_rare_as_the_target() -> None:
-    assert plan(("cristal", "ambar", "rubra", "lunar")) == ("rubra", ("lunar", "ambar"), True)
-    assert plan(("ambar", "lunar")) == ("lunar", ("ambar",), False)
-    assert plan(("cristal", "ambar")) == ("ambar", (), True)
-    assert plan(("cristal",)) == ("", (), True)
+def test_plan_follows_the_panel_priority() -> None:
+    # Dono, 13/12: "fazer as toogles seguir prioridade por ordem. ex. 1 - cristal bruto 2 - ambar".
+    # O padrão: as três raras buscadas (a rubra é o alvo) e o cristal nas esperas.
+    assert plan(("rubra", "lunar", "ambar", "cristal")) == ("rubra", ("lunar", "ambar"), (), True)
+    # A ordem manda: âmbar em 1º é o alvo; a lunar vai no intervalo.
+    assert plan(("ambar", "lunar", "cristal")) == ("ambar", ("lunar",), (), True)
+    # Abaixo do cristal, só perto do herói.
+    assert plan(("rubra", "cristal", "ambar", "lunar")) == ("rubra", (), ("ambar", "lunar"), True)
+    # Cristal em 1º: o AUTO do jogo (as raras de baixo pela prioridade dele).
+    assert plan(("cristal", "ambar")) == ("", (), ("ambar",), True)
+    assert plan(("cristal",)) == ("", (), (), True)
+    # Sem cristal: todas as ligadas buscadas, esperas paradas.
+    assert plan(("lunar", "ambar")) == ("lunar", ("ambar",), (), False)
 
 
 async def test_blue_tickets_come_after_the_red_ones_on_the_same_trip(make: Any) -> None:
@@ -629,33 +638,37 @@ async def test_no_ticket_anywhere_names_both_portals(make: Any) -> None:
     assert w.game.hunting == "op-7"
 
 
-async def test_the_chosen_ores_drive_the_cycle_and_the_game_priority(make: Any) -> None:
-    w = make(flags='{"mine": true, "mine_ores": ["ambar", "lunar"]}', ticket_s=60.0)
+async def test_the_priority_drives_the_cycle_and_the_game_priority(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_prio": ["ambar", "lunar"]}', ticket_s=60.0)
     w.clock.now = FOUR_AM + 60
     original = w.game.evaluate
 
     async def spy(script: str, arg: Any = None) -> Any:
         if script == mui.STEP_JS and w.game.steps == 10:
             # Trocou no painel no meio do bilhete: a prioridade do jogo acompanha.
-            await w.flags.set(mine_ores=["rubra"])
+            await w.flags.set(mine_prio=["rubra", "cristal", "lunar"])
         return await original(script, arg)
 
     w.game.evaluate = spy
     await run_trip(w)
     prios = [c for c in w.game.calls if c.startswith("prio:")]
-    assert prios == ["prio:lagrima-lunar,ambar-profundo", "prio:pedra-rubra"]
+    # No jogo, na ordem do painel (âmbar antes da lunar), e o cristal fica de fora (é o último lá).
+    assert prios == ["prio:ambar-profundo,lagrima-lunar", "prio:pedra-rubra,lagrima-lunar"]
     first, last = w.game.step_args[0], w.game.step_args[-1]
-    assert (first["focus"], first["fill"], first["crystal"]) == ("lunar", ["ambar"], False)
-    assert (last["focus"], last["fill"], last["crystal"]) == ("rubra", [], False)
-    assert any("Prioridade do AUTO do jogo em rubra" in m for m in events(w))
+    assert (first["focus"], first["fill"], first["near"], first["crystal"]) == (
+        "ambar", ["lunar"], [], False)  # fmt: skip
+    assert (last["focus"], last["fill"], last["near"], last["crystal"]) == (
+        "rubra", [], ["lunar"], True)  # fmt: skip
+    assert any("Prioridade do AUTO do jogo em rubra, lunar" in m for m in events(w))
 
 
-async def test_only_crystal_turns_every_rare_off_in_the_game_priority(make: Any) -> None:
-    w = make(flags='{"mine": true, "mine_ores": ["cristal"]}', ticket_s=30.0)
+async def test_crystal_first_leaves_it_to_the_game_auto(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_prio": ["cristal", "ambar"]}', ticket_s=30.0)
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
-    assert "prio:" in w.game.calls
-    assert w.game.step_args[0]["focus"] == "" and w.game.step_args[0]["crystal"] is True
+    assert "prio:ambar-profundo" in w.game.calls
+    arg = w.game.step_args[0]
+    assert (arg["focus"], arg["fill"], arg["near"], arg["crystal"]) == ("", [], ["ambar"], True)
 
 
 async def test_keeper_restart_inside_a_blue_ticket_stays_peaceful(make: Any) -> None:
@@ -675,18 +688,34 @@ async def test_keeper_restart_inside_a_blue_ticket_stays_peaceful(make: Any) -> 
     assert w.runner.state.last_trip["used"] == {"red": 1, "blue": 1}
 
 
-async def test_flags_keep_the_chosen_ores_in_the_panel_order(tmp_path: Path) -> None:
+async def test_flags_keep_the_priority_in_the_given_order(tmp_path: Path) -> None:
     path = tmp_path / "routines.json"
-    path.write_text('{"mine_ores": ["lunar", "xx"], "mine_blue": true}', encoding="utf-8")
+    path.write_text('{"mine_prio": ["cristal", "xx", "ambar", "cristal"], "mine_blue": true}',
+                    encoding="utf-8")  # fmt: skip
     flags = FlagStore(path)
     flags.load()
-    assert flags.flags.mine_ores == ("lunar",) and flags.flags.mine_blue
-    await flags.set(mine_ores=["rubra", "cristal"])
-    assert flags.flags.mine_ores == ("cristal", "rubra")
-    assert json.loads(path.read_text(encoding="utf-8"))["mine_ores"] == ["cristal", "rubra"]
-    await flags.set(mine_ores=[])
-    assert flags.flags.mine_ores == ("cristal", "ambar", "rubra", "lunar")
+    assert flags.flags.mine_prio == ("cristal", "ambar") and flags.flags.mine_blue
+    await flags.set(mine_prio=["lunar", "rubra"])
+    assert flags.flags.mine_prio == ("lunar", "rubra")
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["mine_prio"] == ["lunar", "rubra"] and "mine_ores" not in saved
+    await flags.set(mine_prio=[])
+    assert flags.flags.mine_prio == ("rubra", "lunar", "ambar", "cristal")
     path.write_text("{}", encoding="utf-8")
     flags.load()
-    assert flags.flags.mine_ores == ("cristal", "ambar", "rubra", "lunar")
+    assert flags.flags.mine_prio == ("rubra", "lunar", "ambar", "cristal")
     assert not flags.flags.mine_blue
+
+
+async def test_the_patch_17_ores_become_the_default_order(tmp_path: Path) -> None:
+    # `mine_ores` (só quais, sem ordem) gravado com o padrão do patch 17: a rotina segue igual
+    # (rubra alvo, lunar e âmbar no intervalo, cristal nas esperas).
+    path = tmp_path / "routines.json"
+    path.write_text('{"mine": true, "mine_ores": ["cristal", "ambar", "rubra", "lunar"]}',
+                    encoding="utf-8")  # fmt: skip
+    flags = FlagStore(path)
+    flags.load()
+    assert flags.flags.mine_prio == ("rubra", "lunar", "ambar", "cristal")
+    path.write_text('{"mine_ores": ["ambar", "cristal"]}', encoding="utf-8")
+    flags.load()
+    assert flags.flags.mine_prio == ("ambar", "cristal")

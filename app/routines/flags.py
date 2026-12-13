@@ -15,8 +15,9 @@ from app.state import utcnow_iso, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
-# Os minérios da mina, na ordem do painel (as sub-chaves).
-ORES = ("cristal", "ambar", "rubra", "lunar")
+# Os minérios da mina na prioridade padrão: as raras da mais valiosa para a menos e o cristal por
+# último (enche as esperas).
+ORES = ("rubra", "lunar", "ambar", "cristal")
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,19 +43,30 @@ class Flags:
     # Portal azul (13/12, dono: "criar toogle pra fazer o portal azul tbm"): na mesma viagem, depois
     # dos bilhetes vermelhos. `mine` segue sendo a chave do portal vermelho.
     mine_blue: bool = False
-    # O que minerar (13/12, dono: "sub toogles pra escolher qual minerio focar: cristal bruto,
-    # ambar, rubro, lunar"). As coloridas vão na ordem rubra, lunar, âmbar; o cristal enche as
-    # esperas.
-    mine_ores: tuple[str, ...] = ORES
+    # O que minerar, em ordem de prioridade (13/12, dono: "sub toogles pra escolher qual minerio
+    # focar: cristal bruto, ambar, rubro, lunar" e "fazer as toogles seguir prioridade por ordem.
+    # ex. 1 - cristal bruto 2 - ambar"): os minérios ligados, o 1º primeiro. Ver `mine.plan`.
+    mine_prio: tuple[str, ...] = ORES
 
 
-def _ores(value: object) -> tuple[str, ...]:
-    """Os minérios ligados, na ordem do painel; nenhum válido (arquivo antigo, lista vazia) volta
-    para todos."""
+def _prio(value: object) -> tuple[str, ...]:
+    """Os minérios ligados, na ordem dada (sem repetir); nenhum válido (lista vazia, valor
+    estranho) volta para o padrão."""
     if not isinstance(value, (list, tuple)):
         return ORES
-    picked = tuple(ore for ore in ORES if ore in value)
-    return picked or ORES
+    picked: list[str] = []
+    for ore in value:
+        if ore in ORES and ore not in picked:
+            picked.append(ore)
+    return tuple(picked) or ORES
+
+
+def _old_ores(value: object) -> tuple[str, ...]:
+    """`mine_ores` do patch 17 (só quais estavam ligados, sem ordem): na prioridade padrão, que é
+    o que a rotina fazia com eles (as raras da mais valiosa para a menos, o cristal nas esperas)."""
+    if not isinstance(value, (list, tuple)):
+        return ORES
+    return tuple(ore for ore in ORES if ore in value) or ORES
 
 
 def _hour(value: object) -> int:
@@ -79,6 +91,9 @@ class FlagStore:
             logger.warning("routines file unreadable, all off: %s", type(exc).__name__)
             return
         if isinstance(raw, dict):
+            # `mine_ores` (patch 17) é de antes da prioridade: vira a ordem padrão.
+            old = _old_ores(raw.get("mine_ores"))
+            prio = _prio(raw["mine_prio"]) if "mine_prio" in raw else old
             self.flags = Flags(
                 market=raw.get("market") is True,
                 dungeons=raw.get("dungeons") is True,
@@ -90,7 +105,7 @@ class FlagStore:
                 mine=raw.get("mine") is True,
                 mine_hour=_hour(raw.get("mine_hour")),
                 mine_blue=raw.get("mine_blue") is True,
-                mine_ores=_ores(raw.get("mine_ores")),
+                mine_prio=prio,
             )
 
     async def set(
@@ -103,7 +118,7 @@ class FlagStore:
         mine: bool | None = None,
         mine_hour: int | None = None,
         mine_blue: bool | None = None,
-        mine_ores: Sequence[str] | None = None,
+        mine_prio: Sequence[str] | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -117,7 +132,7 @@ class FlagStore:
                 mine=current.mine if mine is None else mine,
                 mine_hour=current.mine_hour if mine_hour is None else _hour(mine_hour),
                 mine_blue=current.mine_blue if mine_blue is None else mine_blue,
-                mine_ores=current.mine_ores if mine_ores is None else _ores(mine_ores),
+                mine_prio=current.mine_prio if mine_prio is None else _prio(mine_prio),
             )
             if updated != current:
                 now = utcnow_iso()

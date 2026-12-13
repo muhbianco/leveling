@@ -55,10 +55,9 @@ BRT = timedelta(hours=-3)  # America/Sao_Paulo, sem horário de verão desde 201
 # Os portais na ordem da viagem: o vermelho de madrugada (menos gente na Praça), depois o azul.
 PORTALS = ("red", "blue")
 PORTAL_NAMES = {"red": "vermelho", "blue": "azul"}
-# As raras, da mais valiosa para a menos (a ordem do alvo e da Prioridade do AUTO do jogo), com o id
-# do item. No intervalo da rubra (dono, 08/12: "1 rubra, 1 lunar, 1 ambar por ciclo"): ~4 min 45 s
-# dos 5.
+# As raras com o id do item (a Prioridade do AUTO do jogo é pelos itens).
 RARES = {"rubra": "pedra-rubra", "lunar": "lagrima-lunar", "ambar": "ambar-profundo"}
+ORE_NAMES = {"rubra": "rubra", "lunar": "lunar", "ambar": "âmbar", "cristal": "cristal bruto"}
 LOAD_S = 62.0  # uma carga de veio colorido (60 s) com a folga do golpe
 SPEED = 150.0  # unidades do mundo por segundo andando (medido no portal azul, 08/12)
 SLACK_S = 8.0
@@ -79,11 +78,23 @@ AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
 OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhete acabar"
 
 
-def plan(ores: tuple[str, ...]) -> tuple[str, tuple[str, ...], bool]:
-    """Dos minérios ligados: o alvo (a rara mais valiosa; vazio = só cristal), as outras raras
-    para o intervalo e se o cristal enche as esperas."""
-    colored = [ore for ore in RARES if ore in ores]
-    return (colored[0] if colored else ""), tuple(colored[1:]), "cristal" in ores
+def plan(prio: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...], bool]:
+    """Da prioridade do painel (os minérios ligados, o 1º primeiro; dono, 13/12: "fazer as toogles
+    seguir prioridade por ordem"): o alvo do ciclo, as raras que ele vai buscar no intervalo (na
+    ordem), as que só pega perto do herói e se o cristal enche as esperas.
+
+    As raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo (como a rubra
+    de 08/12, "1 rubra, 1 lunar, 1 ambar por ciclo"), as outras no intervalo. As abaixo dele, só
+    perto (cerca de uma tela, como a Prioridade do AUTO do jogo). Cristal no topo: sem alvo, o AUTO
+    do jogo (com as raras de baixo na prioridade dele). Cristal desligado: busca todas as raras
+    ligadas e espera parado."""
+    if "cristal" in prio:
+        cut = prio.index("cristal")
+        hunt = [ore for ore in prio[:cut] if ore in RARES]
+        near = tuple(ore for ore in prio[cut + 1 :] if ore in RARES)
+    else:
+        hunt, near = [ore for ore in prio if ore in RARES], ()
+    return (hunt[0] if hunt else ""), tuple(hunt[1:]), near, "cristal" in prio
 
 
 def brt_now(ts: float) -> datetime:
@@ -167,7 +178,7 @@ class MineRunner:
         # O Entrar aceito, à espera do herói aparecer na mina: o bilhete conta quando ele chega.
         self._entering: Result | None = None
         self._enter_why = ""
-        self._prio: tuple[str, ...] | None = None
+        self._prio: tuple[str, ...] | None = None  # a prioridade posta no jogo neste bilhete
         self._spot: HuntSpot | None = None
         self._busy_with: Callable[[], str | None] = lambda: None
 
@@ -416,8 +427,8 @@ class MineRunner:
                 await self._set("parado", f"portal {name} desligado no painel: o herói fica com "
                                 "o AUTO até o bilhete acabar")  # fmt: skip
                 return GATE_CHECK_S
-            ores = self._flags.flags.mine_ores
-            focus, fill, crystal = plan(ores)
+            prio = self._flags.flags.mine_prio
+            focus, fill, near, crystal = plan(prio)
             async with self._ui_lock:
                 st = await self._mine.state()
                 if st.afk:
@@ -440,9 +451,9 @@ class MineRunner:
                     await self._event(f"Mina: o herói caiu {where} ({s.downs}ª vez); {what}"
                                       + (f" ({lost[:160]})" if lost else ""))  # fmt: skip
                     continue
-                if self._prio != ores:
-                    await self._sync_prio(ores)
-                step = await self._mine.step(focus, LOAD_S, SPEED, SLACK_S, fill, crystal)
+                if self._prio != prio:
+                    await self._sync_prio(prio)
+                step = await self._mine.step(focus, LOAD_S, SPEED, SLACK_S, fill, crystal, near)
             if step.ok and step.in_mine:
                 s.phase, s.card = step.phase, step.card
                 s.rares, s.loads, s.bag = dict(step.rares), step.loads, dict(step.bag)
@@ -481,14 +492,14 @@ class MineRunner:
             await self._set("erro", f"tela interrompida ({type(exc).__name__})")
             return GATE_CHECK_S
 
-    async def _sync_prio(self, ores: tuple[str, ...]) -> None:
-        """A Prioridade do AUTO do jogo com as raras ligadas, na ordem (13/12): perto de uma delas,
-        o AUTO vai nela antes do cristal. Uma vez por bilhete e a cada troca no painel. Chamada
-        com a trava da tela já pega."""
-        self._prio = ores
-        order = tuple(item for ore, item in RARES.items() if ore in ores)
-        got = await self._mine.prio(order)
-        names = ", ".join(ore for ore in RARES if ore in ores) or "nenhuma rara"
+    async def _sync_prio(self, prio: tuple[str, ...]) -> None:
+        """A Prioridade do AUTO do jogo com as raras ligadas, na ordem do painel (13/12): perto de
+        uma delas, o AUTO vai nela antes do cristal (no jogo o cristal é sempre o último). Uma vez
+        por bilhete e a cada troca no painel. Chamada com a trava da tela já pega."""
+        self._prio = prio
+        rares = [ore for ore in prio if ore in RARES]
+        got = await self._mine.prio(tuple(RARES[ore] for ore in rares))
+        names = ", ".join(ORE_NAMES[ore] for ore in rares) or "nenhuma rara"
         if not got.ok:
             await self._event(f"Mina: não consegui pôr a Prioridade do AUTO em {names} ({got.why})")
         elif len(got.detail) > 2 and got.detail[2] != "0":

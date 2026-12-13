@@ -626,24 +626,68 @@ function renderDungeons(d) {
 // Mina (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
 const RARE_NAMES = { "pedra-rubra": "rubra", "lagrima-lunar": "lunar", "ambar-profundo": "âmbar" };
 const PORTAL_NAMES = { red: "vermelho", blue: "azul" };
-const ORES = ["cristal", "ambar", "rubra", "lunar"];
-// Minérios ligados (13/12): uma chave pequena por minério; pelo menos um fica ligado.
-function setMineOres(ores) {
-  const on = new Set(ores && ores.length ? ores : ORES);
-  for (const btn of document.querySelectorAll(".toggle.ore")) {
-    const lit = on.has(btn.dataset.ore);
-    btn.setAttribute("aria-pressed", String(lit));
-    btn.classList.toggle("on", lit);
-  }
+// Prioridade dos minérios (13/12, dono: "fazer as toogles seguir prioridade por ordem"): os
+// ligados numerados, na ordem, com as setas; os desligados embaixo. Ligar põe no fim da lista.
+const ORES = ["rubra", "lunar", "ambar", "cristal"];
+const ORE_LABELS = { rubra: "Rubra", lunar: "Lunar", ambar: "Âmbar", cristal: "Cristal bruto" };
+const minePrio = () => {
+  const prio = current && current.routines && current.routines.mine_prio;
+  return prio && prio.length ? prio : ORES;
+};
+function renderMinePrio() {
+  const list = $("mine-prio");
+  const prio = minePrio();
+  const sig = prio.join(",");
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.textContent = "";
+  const rows = [...prio, ...ORES.filter((o) => !prio.includes(o))];
+  rows.forEach((ore, i) => {
+    const on = i < prio.length;
+    const li = document.createElement("li");
+    li.className = "ore-row";
+    const n = document.createElement("span");
+    n.className = "ore-n";
+    n.textContent = on ? `${i + 1}` : "";
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = `toggle ore${on ? " on" : ""}`;
+    sw.dataset.ore = ore;
+    sw.dataset.act = "toggle";
+    sw.setAttribute("aria-pressed", String(on));
+    sw.innerHTML = '<span class="knob"></span><span class="label"></span>';
+    sw.querySelector(".label").textContent = ORE_LABELS[ore];
+    li.append(n, sw);
+    for (const [act, text, label, off] of [
+      ["up", "↑", "Subir", !on || i === 0],
+      ["down", "↓", "Descer", !on || i === prio.length - 1],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ore-move";
+      b.dataset.ore = ore;
+      b.dataset.act = act;
+      b.textContent = text;
+      b.disabled = off;
+      b.setAttribute("aria-label", `${label} ${ORE_LABELS[ore]}`);
+      li.append(b);
+    }
+    list.append(li);
+  });
 }
-function toggleOre(ore) {
-  const now = (current && current.routines && current.routines.mine_ores) || ORES;
-  const next = now.includes(ore) ? now.filter((o) => o !== ore) : [...now, ore];
+function changeMinePrio(ore, act) {
+  const prio = [...minePrio()];
+  const i = prio.indexOf(ore);
+  let next = prio;
+  if (act === "toggle") next = i < 0 ? [...prio, ore] : prio.filter((o) => o !== ore);
+  else if (act === "up" && i > 0) [next[i - 1], next[i]] = [next[i], next[i - 1]];
+  else if (act === "down" && i >= 0 && i < prio.length - 1) [next[i], next[i + 1]] = [next[i + 1], next[i]];
+  else return;
   if (!next.length) {
     showError("routines-error", "Deixe pelo menos um minério ligado.");
     return;
   }
-  setRoutine("mine_ores", ORES.filter((o) => next.includes(o)));
+  setRoutine("mine_prio", next);
 }
 function setMineHour(hour) {
   const sel = $("mine-hour");
@@ -856,7 +900,7 @@ async function refreshMarket() {
     setToggle("routine-mine", !!current.routines.mine);
     setToggle("routine-mine-blue", !!current.routines.mine_blue);
     setMineHour(current.routines.mine_hour);
-    setMineOres(current.routines.mine_ores);
+    renderMinePrio();
     setProfitSide(!!current.routines.gold_profit);
     setToggle("routine-brain", !!current.routines.brain);
     setToggle("routine-brain-auto", !!current.routines.brain_auto);
@@ -1108,9 +1152,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const on = !(current && current.routines && current.routines.mine_blue);
     setRoutine("mine_blue", on);
   });
-  for (const btn of document.querySelectorAll(".toggle.ore")) {
-    btn.addEventListener("click", () => toggleOre(btn.dataset.ore));
-  }
+  $("mine-prio").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-act]");
+    if (btn && !btn.disabled) changeMinePrio(btn.dataset.ore, btn.dataset.act);
+  });
   $("mine-hour").addEventListener("change", (event) => {
     setRoutine("mine_hour", Number(event.target.value));
   });

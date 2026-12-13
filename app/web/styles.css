@@ -79,12 +79,20 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 /* Hora da mina (08/12), ao lado das chaves. */
 .hour { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .hour select { font: inherit; padding: 6px 8px; border-radius: 8px; }
-/* Minérios da mina (13/12): chaves pequenas, uma por minério. */
-.ores { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.toggle.ore { width: auto; padding: 8px 12px; gap: 8px; font-size: 0.95rem; }
+/* Prioridade dos minérios da mina (13/12): uma linha por minério, número, chave e setas. */
+.ores { width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.ore-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ore-row { display: flex; align-items: center; gap: 8px; }
+.ore-n { width: 1.6em; text-align: right; color: var(--muted); font-weight: 700; }
+.toggle.ore { width: auto; flex: 1; padding: 8px 12px; gap: 8px; font-size: 0.95rem; }
 .toggle.ore .knob { width: 36px; height: 20px; }
 .toggle.ore .knob::after { top: 2px; left: 2px; width: 16px; height: 16px; }
 .toggle.ore.on .knob::after { transform: translateX(16px); }
+.ore-move {
+  width: 40px; height: 36px; border-radius: 10px; border: 2px solid var(--line);
+  background: transparent; color: var(--text); font-size: 1rem; cursor: pointer;
+}
+.ore-move:disabled { opacity: 0.3; cursor: not-allowed; }
 
 /* Moeda do lucro (02/12): a bolinha corre para o lado que lucra e a seta aponta para ele. */
 .toggle.direction { gap: 10px; }

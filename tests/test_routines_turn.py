@@ -275,7 +275,7 @@ class FakeMine:
         return None
 
 
-async def test_the_blue_mine_and_the_ores(tmp_path: Path) -> None:
+async def test_the_blue_mine_and_the_ore_priority(tmp_path: Path) -> None:
     # Dono, 13/12: "criar toogle pra fazer o portal azul tbm" e os minérios.
     flags = FlagStore(tmp_path / "routines.json")
     flags.load()
@@ -285,20 +285,20 @@ async def test_the_blue_mine_and_the_ores(tmp_path: Path) -> None:
     try:
         routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
                             ledger=ledger, mine=cast(Any, FakeMine()))  # fmt: skip
-        await routines.set_flags(None, None, mine_blue=True, mine_ores=["lunar", "cristal"])
+        await routines.set_flags(None, None, mine_blue=True, mine_prio=["lunar", "cristal"])
         assert flags.flags.mine_blue and not flags.flags.mine
-        assert flags.flags.mine_ores == ("cristal", "lunar")
-        assert routines.status()["flags"]["mine_ores"] == ["cristal", "lunar"]
+        assert flags.flags.mine_prio == ("lunar", "cristal")
+        assert routines.status()["flags"]["mine_prio"] == ["lunar", "cristal"]
         messages = [e.message for e in store.events(10)]
         assert "Mina ligada (portal azul): uma viagem por dia às 04:00" in messages
-        assert "Mina: minérios ligados: cristal bruto, lunar" in messages
+        assert "Mina: prioridade dos minérios: 1 lunar · 2 cristal bruto" in messages
         await store.set_power(False)
-        assert not flags.flags.mine_blue and flags.flags.mine_ores == ("cristal", "lunar")
+        assert not flags.flags.mine_blue and flags.flags.mine_prio == ("lunar", "cristal")
         assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: mina azul"
-        # Com o keeper desligado, o portal não liga; os minérios mudam.
+        # Com o keeper desligado, o portal não liga; a prioridade muda.
         with pytest.raises(KeeperOff):
             await routines.set_flags(None, None, mine_blue=True)
-        await routines.set_flags(None, None, mine_ores=["rubra"])
-        assert flags.flags.mine_ores == ("rubra",) and not flags.flags.mine_blue
+        await routines.set_flags(None, None, mine_prio=["rubra"])
+        assert flags.flags.mine_prio == ("rubra",) and not flags.flags.mine_blue
     finally:
         ledger.close()
