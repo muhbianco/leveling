@@ -240,6 +240,12 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       e a margot, ativa depois na mesma vaga, ficou sem a viagem dela às 07:00, porque o dia
       feito era da vaga.
     - Troca de conta no meio da viagem: a viagem da conta anterior fica como feita no dia dela.
+    - Portal ligado depois da viagem do dia (13/12, dono: "libera a mina azul no mesmo dia"): a
+      viagem grava os portais que fez (`portals` no `last_trip`), e um portal ligado depois ainda
+      tem a viagem dele no mesmo dia, na hora marcada e dentro da janela, sem passar de novo pelos
+      feitos. Em 13/12 a vaga 1 fez o vermelho às 02h, o dono ligou o azul para as 11h e nada
+      aconteceu: o dia já contava como feito. Viagem gravada antes disso conta como só vermelho.
+      Com o dia feito, o painel diz "próxima viagem amanhã às HH:00".
     - O arquivo de antes de 10/12 não diz de qual conta era o dia, então não segura nenhuma.
   - **Entrada:** sai da caçada (guarda qual, como as masmorras), abre Mineração → Portal vermelho,
     a sala da própria faixa (nunca a de baixo, que entra como invasor) e um bilhete vermelho; no

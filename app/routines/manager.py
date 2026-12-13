@@ -248,7 +248,7 @@ class Routines:
             portals = " e ".join(on)
             await self._store.add_event(
                 "mina",
-                f"Mina ligada (portal {portals}): uma viagem por dia às {after.mine_hour:02d}:00"
+                f"Mina ligada (portal {portals}): viagem às {after.mine_hour:02d}:00"
                 if mining
                 else "Mina desligada",
             )

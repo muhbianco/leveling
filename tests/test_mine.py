@@ -16,7 +16,7 @@ from app.policy import Phase
 from app.routines import dungeon_ui as dui
 from app.routines import mine_ui as mui
 from app.routines.flags import FlagStore
-from app.routines.mine import MineRunner, due, plan
+from app.routines.mine import MineRunner, done_portals, due, plan
 from app.state import StateStore
 
 # 08/12/2026 04:00 em Brasília = 07:00 UTC.
@@ -719,3 +719,87 @@ async def test_the_patch_17_ores_become_the_default_order(tmp_path: Path) -> Non
     path.write_text('{"mine_ores": ["ambar", "cristal"]}', encoding="utf-8")
     flags.load()
     assert flags.flags.mine_prio == ("ambar", "cristal")
+
+
+# --- o azul ligado depois da viagem do dia (dono, 13/12: "libera a mina azul no mesmo dia") -----
+
+
+async def finish_second_trip(w: World, ticks: int = 20) -> None:
+    """Joga a 2ª viagem do mesmo dia até o fim (o `last_day` já vem marcado pela 1ª)."""
+    started = False
+    for _ in range(ticks):
+        await w.runner.tick()
+        started = started or bool(w.runner.state.trip_day)
+        if started and not w.runner.state.trip_day:
+            return
+    raise AssertionError(f"não terminou: {w.runner.status()}")
+
+
+async def test_blue_switched_on_after_the_red_trip_runs_the_same_day(make: Any) -> None:
+    w = make(red_tickets=1, blue_tickets=1, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.runner.state.last_trip["portals"] == ["red"]
+    assert w.runner.state.reason.endswith("próxima viagem amanhã às 04:00")
+    reds = w.game.calls.count("enter-red")
+    # 13/12: o dono ligou o azul depois da viagem vermelha das 02h; a viagem dele é na hora marcada,
+    # no mesmo dia, sem passar de novo pelo vermelho.
+    await w.flags.set(mine_blue=True)
+    await finish_second_trip(w)
+    assert w.game.calls.count("enter-red") == reds and w.game.calls.count("enter-blue") == 2
+    assert w.runner.state.last_day == "2026-12-08"
+    assert w.runner.state.last_trip["portals"] == ["red", "blue"]
+    assert w.runner.state.last_trip["used"] == {"blue": 1}
+    assert w.game.calls[-1] == "group-hunt"
+    # Os dois feitos: só amanhã, mesmo dentro da janela.
+    before = list(w.game.calls)
+    await w.runner.tick()
+    assert w.game.calls == before
+    assert w.runner.state.reason == "próxima viagem amanhã às 04:00"
+
+
+async def test_a_portal_switched_on_after_the_window_waits_for_tomorrow(make: Any) -> None:
+    w = make(red_tickets=1, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    await w.flags.set(mine_blue=True)
+    w.clock.now = FOUR_AM + 3 * 3600  # 07h: a janela das 04h já fechou
+    before = list(w.game.calls)
+    await w.runner.tick()
+    assert w.game.calls == before and w.runner.state.reason == "próxima viagem amanhã às 04:00"
+
+
+def write_day(w: World, last_trip: dict[str, Any]) -> None:
+    (w.dir / "mine.json").write_text(
+        json.dumps({"last_day": "2026-12-08", "trip_day": "", "last_trip": last_trip}),
+        encoding="utf-8",
+    )
+
+
+async def test_a_day_saved_before_the_portals_counts_as_red_only(make: Any) -> None:
+    # A viagem da vaga 1 em 13/12 (02h, código de antes do patch 17): sem `used` nem `portals`.
+    blue = make(flags='{"mine": true, "mine_blue": true}', blue_tickets=1, ticket_s=60.0)
+    write_day(blue, {"result": "ok", "tickets": 3})
+    blue.clock.now = FOUR_AM + 60
+    await finish_second_trip(blue)
+    assert "enter-red" not in blue.game.calls and blue.game.calls.count("enter-blue") == 2
+    # Com o patch 17 (`used`): os portais com bilhete; o dia sem bilhete nenhum fica feito.
+    red_used = make(flags='{"mine_blue": true}', blue_tickets=1, ticket_s=60.0)
+    write_day(red_used, {"result": "ok", "tickets": 3, "used": {"red": 3}})
+    red_used.clock.now = FOUR_AM + 60
+    await finish_second_trip(red_used)
+    assert red_used.game.calls.count("enter-blue") == 2
+    empty = make(flags='{"mine": true, "mine_blue": true}', blue_tickets=1)
+    write_day(empty, {"result": "sem bilhete vermelho; sem bilhete azul", "tickets": 0,
+                      "used": {}})  # fmt: skip
+    empty.clock.now = FOUR_AM + 60
+    await empty.runner.tick()
+    assert empty.game.calls == [] and "amanhã" in empty.runner.state.reason
+
+
+def test_done_portals_reads_every_day_format() -> None:
+    assert done_portals({"portals": ["blue"]}) == ("blue",)
+    assert done_portals({"used": {"red": 2, "blue": 0}}) == ("red",)
+    assert done_portals({"used": {}}) == ("red", "blue")
+    assert done_portals({"tickets": 3}) == ("red",)
+    assert done_portals({}) == ("red",)

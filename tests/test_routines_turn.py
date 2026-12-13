@@ -290,7 +290,7 @@ async def test_the_blue_mine_and_the_ore_priority(tmp_path: Path) -> None:
         assert flags.flags.mine_prio == ("lunar", "cristal")
         assert routines.status()["flags"]["mine_prio"] == ["lunar", "cristal"]
         messages = [e.message for e in store.events(10)]
-        assert "Mina ligada (portal azul): uma viagem por dia às 04:00" in messages
+        assert "Mina ligada (portal azul): viagem às 04:00" in messages
         assert "Mina: prioridade dos minérios: 1 lunar · 2 cristal bruto" in messages
         await store.set_power(False)
         assert not flags.flags.mine_blue and flags.flags.mine_prio == ("lunar", "cristal")

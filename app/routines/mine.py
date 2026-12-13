@@ -33,7 +33,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -95,6 +95,20 @@ def plan(prio: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...], 
     else:
         hunt, near = [ore for ore in prio if ore in RARES], ()
     return (hunt[0] if hunt else ""), tuple(hunt[1:]), near, "cristal" in prio
+
+
+def done_portals(trip: Mapping[str, Any]) -> tuple[str, ...]:
+    """Os portais que a viagem do dia já fez (dono, 13/12: "libera a mina azul no mesmo dia quando
+    ela for ligada depois da viagem"). Viagem gravada antes disso, sem `portals`: com `used` (o
+    patch 17), os que tiveram bilhete, ou todos se nenhum teve (o dia sem bilhete); sem `used`, só
+    o vermelho (o azul não existia)."""
+    portals = trip.get("portals")
+    if isinstance(portals, list):
+        return tuple(p for p in PORTALS if p in portals)
+    used = trip.get("used")
+    if isinstance(used, dict):
+        return tuple(p for p in PORTALS if used.get(p)) or PORTALS
+    return ("red",)
 
 
 def brt_now(ts: float) -> datetime:
@@ -196,13 +210,29 @@ class MineRunner:
         e esperam, com a chave ligada; o mercado pausa com o `active`."""
         if self.active or self._ours:
             return "o herói está na mina"
-        if (
-            self._loaded
-            and self._gate() is None
-            and due(self._clock(), self._flags.flags.mine_hour, self.state.last_day)
-        ):
+        if self._loaded and self._gate() is None and self._due():
             return "hora da mina"
         return None
+
+    def _pending(self) -> tuple[str, ...]:
+        """Os portais ligados que a viagem de hoje ainda não fez (vazio: o dia está feito)."""
+        s = self.state
+        done = done_portals(s.last_trip) if s.last_day == self._today() else ()
+        return tuple(p for p in PORTALS if self._enabled(p) and p not in done)
+
+    def _due(self) -> bool:
+        """Hora da viagem: o dia ainda sem viagem ou, com ela feita, um portal ligado depois dela
+        (o azul ligado à tarde roda no mesmo dia, na hora marcada)."""
+        day = self.state.last_day if not self._pending() else ""
+        return due(self._clock(), self._flags.flags.mine_hour, day)
+
+    def _wait_reason(self) -> str:
+        hour = self._flags.flags.mine_hour
+        now = brt_now(self._clock())
+        start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if not self._pending() or now >= start + timedelta(seconds=WINDOW_S):
+            return f"próxima viagem amanhã às {hour:02d}:00"
+        return f"próxima viagem às {hour:02d}:00"
 
     def _enabled(self, portal: str) -> bool:
         flags = self._flags.flags
@@ -229,10 +259,9 @@ class MineRunner:
             self.active = False
             await self._set("parado", reason)
             return GATE_CHECK_S
-        hour = self._flags.flags.mine_hour
-        if not self._ours and not due(self._clock(), hour, self.state.last_day):
+        if not self._ours and not self._due():
             self.active = False
-            await self._set("esperando", f"próxima viagem às {hour:02d}:00")
+            await self._set("esperando", self._wait_reason())
             return GATE_CHECK_S
         busy = self._busy_with()
         if busy is not None and not self._ours:
@@ -527,9 +556,12 @@ class MineRunner:
         """Fim da viagem do dia. O dia gravado é o da viagem, não o de agora: a das 23 h que passa
         da meia-noite não apaga a do dia seguinte."""
         s = self.state
+        # `portals`: os que o dia já fez (os desta viagem e os da anterior de hoje, que entraram
+        # nela como vazios); um portal ligado depois ainda tem a viagem dele hoje.
+        portals = [p for p in PORTALS if p in s.empty or s.used.get(p)]
         trip = {"result": "ok" if s.tickets else cause, "tickets": s.tickets,
-                "used": dict(s.used), "rares": dict(s.rares), "kept": dict(s.kept),
-                "loads": s.loads, "downs": s.downs}  # fmt: skip
+                "used": dict(s.used), "portals": portals, "rares": dict(s.rares),
+                "kept": dict(s.kept), "loads": s.loads, "downs": s.downs}  # fmt: skip
         await self._save_day(s.trip_day or self._today(), trip)
         got = ", ".join(f"{n} {k}" for k, n in s.rares.items()) or "nenhuma"
         kept = ", ".join(f"{n} {k}" for k, n in s.kept.items()) or "nenhuma"
@@ -581,8 +613,7 @@ class MineRunner:
         self.active = False
         await self._save_spot(None)
         await self._event(f"Mina: {cause}; voltei para a {where}")
-        await self._set("esperando", f"de volta à {where}; próxima viagem às "
-                        f"{self._flags.flags.mine_hour:02d}:00")  # fmt: skip
+        await self._set("esperando", f"de volta à {where}; {self._wait_reason()}")
         return GATE_CHECK_S
 
     @property
@@ -600,9 +631,12 @@ class MineRunner:
 
     async def _mark_trip(self) -> None:
         s = self.state
-        s.trip_day = self._today()
+        # Os portais que a viagem de hoje já fez ficam de fora desta (o azul ligado depois dela).
+        today = self._today()
+        done = list(done_portals(s.last_trip)) if s.last_day == today else []
+        s.trip_day = today
         self._trip_account = s.account
-        s.rares, s.bag, s.kept, s.used, s.empty = {}, {}, {}, {}, []
+        s.rares, s.bag, s.kept, s.used, s.empty = {}, {}, {}, {}, done
         s.tickets, s.loads, s.downs, s.portal = 0, 0, 0, ""
         self._enter_why = ""
         async with self._ui_lock:
@@ -673,8 +707,8 @@ class MineRunner:
             return
         if s.trip_day and self._trip_account not in ("", key):
             trip = {"result": "conta trocada no meio da viagem", "tickets": s.tickets,
-                    "rares": dict(s.rares), "kept": dict(s.kept), "loads": s.loads,
-                    "downs": s.downs}  # fmt: skip
+                    "portals": list(PORTALS), "rares": dict(s.rares), "kept": dict(s.kept),
+                    "loads": s.loads, "downs": s.downs}  # fmt: skip
             self._days[self._trip_account] = {"last_day": s.trip_day, "last_trip": trip}
             s.trip_day, self._trip_account = "", ""
             s.rares, s.bag, s.kept = {}, {}, {}
