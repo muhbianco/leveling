@@ -16,7 +16,7 @@ from app.policy import Phase
 from app.routines import dungeon_ui as dui
 from app.routines import mine_ui as mui
 from app.routines.flags import FlagStore
-from app.routines.mine import MineRunner, done_portals, due, plan
+from app.routines.mine import MineRunner, done_portals, due, plan, tried_portals
 from app.state import StateStore
 
 # 08/12/2026 04:00 em Brasília = 07:00 UTC.
@@ -739,7 +739,7 @@ async def test_blue_switched_on_after_the_red_trip_runs_the_same_day(make: Any) 
     w = make(red_tickets=1, blue_tickets=1, ticket_s=60.0)
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
-    assert w.runner.state.last_trip["portals"] == ["red"]
+    assert w.runner.state.last_trip["done"] == ["red"]
     assert w.runner.state.reason.endswith("próxima viagem amanhã às 04:00")
     reds = w.game.calls.count("enter-red")
     # 13/12: o dono ligou o azul depois da viagem vermelha das 02h; a viagem dele é na hora marcada,
@@ -748,7 +748,7 @@ async def test_blue_switched_on_after_the_red_trip_runs_the_same_day(make: Any) 
     await finish_second_trip(w)
     assert w.game.calls.count("enter-red") == reds and w.game.calls.count("enter-blue") == 2
     assert w.runner.state.last_day == "2026-12-08"
-    assert w.runner.state.last_trip["portals"] == ["red", "blue"]
+    assert w.runner.state.last_trip["done"] == ["red", "blue"]
     assert w.runner.state.last_trip["used"] == {"blue": 1}
     assert w.game.calls[-1] == "group-hunt"
     # Os dois feitos: só amanhã, mesmo dentro da janela.
@@ -783,23 +783,91 @@ async def test_a_day_saved_before_the_portals_counts_as_red_only(make: Any) -> N
     blue.clock.now = FOUR_AM + 60
     await finish_second_trip(blue)
     assert "enter-red" not in blue.game.calls and blue.game.calls.count("enter-blue") == 2
-    # Com o patch 17 (`used`): os portais com bilhete; o dia sem bilhete nenhum fica feito.
+    # Com o patch 17 (`used`): os portais com bilhete.
     red_used = make(flags='{"mine_blue": true}', blue_tickets=1, ticket_s=60.0)
     write_day(red_used, {"result": "ok", "tickets": 3, "used": {"red": 3}})
     red_used.clock.now = FOUR_AM + 60
     await finish_second_trip(red_used)
     assert red_used.game.calls.count("enter-blue") == 2
-    empty = make(flags='{"mine": true, "mine_blue": true}', blue_tickets=1)
-    write_day(empty, {"result": "sem bilhete vermelho; sem bilhete azul", "tickets": 0,
-                      "used": {}})  # fmt: skip
+    # O dia sem bilhete gravado antes do `tried` não diz a hora: não segura nenhuma (a vaga 2 em
+    # 14/12, sem bilhete à 01h, com `portals` dos dois).
+    empty = make(flags='{"mine": true, "mine_blue": true}', blue_tickets=1, ticket_s=60.0)
+    why = "sem bilhete vermelho; não entrei no portal azul (entrar_desligado)"
+    write_day(empty, {"result": why, "tickets": 0, "used": {}, "portals": ["red", "blue"]})
     empty.clock.now = FOUR_AM + 60
-    await empty.runner.tick()
-    assert empty.game.calls == [] and "amanhã" in empty.runner.state.reason
+    await finish_second_trip(empty)
+    assert empty.game.calls.count("enter-red") == 2 and empty.game.calls.count("enter-blue") == 2
 
 
 def test_done_portals_reads_every_day_format() -> None:
-    assert done_portals({"portals": ["blue"]}) == ("blue",)
+    assert done_portals({"done": ["blue"], "used": {"red": 1}}) == ("blue",)
     assert done_portals({"used": {"red": 2, "blue": 0}}) == ("red",)
-    assert done_portals({"used": {}}) == ("red", "blue")
+    # O `portals` de 13/12 misturava os sem bilhete: vale o `used`.
+    assert done_portals({"used": {}, "portals": ["red", "blue"]}) == ()
     assert done_portals({"tickets": 3}) == ("red",)
-    assert done_portals({}) == ("red",)
+    assert done_portals({"tickets": 0}) == ()
+    assert tried_portals({"tried": {"red": 16, "blue": "x", "gold": 4}}) == {"red": 16}
+    assert tried_portals({"portals": ["red"]}) == {}
+
+
+# --- dia sem bilhete (14/12, vaga 2: "a mineração fica pra sempre 'próxima amanhã'") -------------
+
+
+async def test_no_ticket_holds_only_that_hour_and_a_new_hour_tries_again(make: Any) -> None:
+    w = make(red_tickets=0, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.runner.state.last_trip["tried"] == {"red": 4}
+    assert w.runner.state.last_trip["done"] == []
+    # Na mesma hora não tenta de novo (sair da caçada a cada volta), e o painel diz o porquê.
+    before = list(w.game.calls)
+    for _ in range(3):
+        w.clock.now += 600
+        await w.runner.tick()
+    assert w.game.calls == before
+    assert w.runner.state.reason == (
+        "sem bilhete no portal vermelho às 04:00; próxima viagem amanhã às 04:00 "
+        "(mudar a hora tenta de novo hoje)"
+    )
+    # O jogador pegou bilhete e mudou a hora para as 06h: a viagem sai hoje.
+    w.game.red_tickets = 1
+    await w.flags.set(mine_hour=6)
+    w.clock.now = FOUR_AM + 5400  # 05:30
+    await w.runner.tick()
+    assert w.runner.state.reason == "próxima viagem às 06:00"
+    w.clock.now = FOUR_AM + 2 * 3600 + 60
+    await finish_second_trip(w)
+    assert w.game.calls.count("enter-red") == 3
+    trip = w.runner.state.last_trip
+    assert trip["used"] == {"red": 1} and trip["done"] == ["red"] and trip["tried"] == {}
+    assert w.runner.state.last_day == "2026-12-08"
+
+
+async def test_tickets_played_still_close_the_day_at_any_hour(make: Any) -> None:
+    w = make(red_tickets=1, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    await w.flags.set(mine_hour=6)
+    w.clock.now = FOUR_AM + 2 * 3600 + 60
+    before = list(w.game.calls)
+    await w.runner.tick()
+    assert w.game.calls == before
+    assert w.runner.state.reason == "próxima viagem amanhã às 06:00"
+
+
+async def test_a_portal_without_ticket_keeps_its_hour_while_the_other_is_done(make: Any) -> None:
+    # Vermelho jogado e azul sem bilhete às 04h: mudar a hora só traz o azul de volta.
+    w = make(flags='{"mine": true, "mine_blue": true}', red_tickets=1, blue_tickets=0,
+             ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    trip = w.runner.state.last_trip
+    assert trip["done"] == ["red"] and trip["tried"] == {"blue": 4}
+    w.game.blue_tickets = 1
+    await w.flags.set(mine_hour=6)
+    w.clock.now = FOUR_AM + 2 * 3600 + 60
+    reds = w.game.calls.count("enter-red")
+    await finish_second_trip(w)
+    assert w.game.calls.count("enter-red") == reds and w.game.calls.count("enter-blue") == 3
+    assert w.runner.state.last_trip["done"] == ["red", "blue"]
+    assert w.runner.state.last_trip["tried"] == {}
