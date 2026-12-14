@@ -267,6 +267,10 @@ async def test_a_routine_being_switched_on_while_the_keeper_goes_off_ends_off(
 @dataclass
 class FakeMine:
     active: bool = False
+    asked: int = 0
+
+    async def request_now(self) -> None:
+        self.asked += 1
 
     def status(self) -> dict[str, Any]:
         return {"state": "parado", "reason": ""}
@@ -300,5 +304,28 @@ async def test_the_blue_mine_and_the_ore_priority(tmp_path: Path) -> None:
             await routines.set_flags(None, None, mine_blue=True)
         await routines.set_flags(None, None, mine_prio=["rubra"])
         assert flags.flags.mine_prio == ("rubra",) and not flags.flags.mine_blue
+    finally:
+        ledger.close()
+
+
+async def test_mine_now_goes_to_the_mine_routine(tmp_path: Path) -> None:
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    await store.set_power(True)
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        mine = FakeMine()
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
+                            ledger=ledger, mine=cast(Any, mine))  # fmt: skip
+        await routines.mine_now()
+        assert mine.asked == 1
+        await store.set_power(False)
+        with pytest.raises(KeeperOff):
+            await routines.mine_now()
+        assert mine.asked == 1
+        bare = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=2, ledger=ledger)
+        with pytest.raises(RoutineUnavailable):
+            await bare.mine_now()
     finally:
         ledger.close()

@@ -208,6 +208,14 @@ class Routines:
             after = await self._set(market, dungeons, gold_profit, brain, brain_auto, mine_args)
         await self._announce(before, after)
 
+    async def mine_now(self) -> None:
+        """'Minerar agora' do painel. Sobe `RoutineUnavailable` (vaga sem a rotina da mina),
+        `KeeperOff` ou `MineRefused` (com o motivo) sem mudar nada."""
+        if self.mine is None:
+            raise RoutineUnavailable
+        self._refuse_if_off(True)
+        await self.mine.request_now()
+
     async def _set(
         self,
         market: bool | None,

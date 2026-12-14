@@ -689,14 +689,40 @@ function changeMinePrio(ore, act) {
   }
   setRoutine("mine_prio", next);
 }
+// "Minerar agora" (dono, 14/12): a última opção da hora. Não é hora: pede a viagem já e o
+// seletor volta para a hora marcada.
+const MINE_NOW = "now";
 function setMineHour(hour) {
   const sel = $("mine-hour");
   if (!sel.options.length) {
     for (let h = 0; h < 24; h += 1) {
       sel.append(new Option(`${String(h).padStart(2, "0")}:00`, String(h)));
     }
+    sel.append(new Option("Minerar agora", MINE_NOW));
   }
   if (document.activeElement !== sel) sel.value = String(hour ?? 4);
+}
+async function mineNow() {
+  showError("routines-error", "");
+  const res = await send("/api/mine/now", "POST");
+  if (!res) return;
+  if (!res.ok) {
+    let body = {};
+    try {
+      body = await res.json();
+    } catch {
+      body = {};
+    }
+    if (body.detail === "mina_agora_recusada" && body.reason) {
+      showError("routines-error", `Não deu para minerar agora: ${body.reason}.`);
+    } else if (body.detail === "keeper_desligado") {
+      showError("routines-error", "Ligue o keeper primeiro: com ele desligado a mina não sai.");
+    } else {
+      showError("routines-error", "Não foi possível pedir a mina agora. Tente de novo.");
+    }
+  }
+  marketSig = "";
+  await refreshMarket();
 }
 const rareText = (rares) =>
   Object.entries(rares || {})
@@ -1157,7 +1183,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (btn && !btn.disabled) changeMinePrio(btn.dataset.ore, btn.dataset.act);
   });
   $("mine-hour").addEventListener("change", (event) => {
-    setRoutine("mine_hour", Number(event.target.value));
+    const sel = event.target;
+    if (sel.value === MINE_NOW) {
+      // Volta para a hora marcada antes do pedido (o refresh não mexe no seletor com foco).
+      const routines = current && current.routines;
+      sel.value = String(routines && routines.mine_hour != null ? routines.mine_hour : 4);
+      sel.blur();
+      mineNow();
+      return;
+    }
+    setRoutine("mine_hour", Number(sel.value));
   });
   $("routine-gold").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.gold_profit);

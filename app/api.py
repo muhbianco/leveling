@@ -38,6 +38,7 @@ from app.auth import (
 )
 from app.config import Settings
 from app.routines.manager import KeeperOff, RoutineUnavailable
+from app.routines.mine import MineRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
     ACCOUNT_ID_PATTERN,
@@ -464,6 +465,30 @@ def build_router(settings: Settings) -> APIRouter:
         except DungeonBusy as exc:
             return JSONResponse(
                 {"detail": "masmorra_em_uso", "instance": exc.holder},
+                status_code=status.HTTP_409_CONFLICT,
+                headers={"Cache-Control": "no-store"},
+            )
+        payload = runtime.market.status()
+        payload.update(await asyncio.to_thread(runtime.market.ledger_report))
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/mine/now")
+    async def mine_now(svc: Svc, sess: WriteSession) -> JSONResponse:
+        """'Minerar agora' (opção da hora da mina, 14/12): a viagem do slot da sessão sai já.
+        Recusado: 409 `mina_agora_recusada` com o motivo (keeper fora do jogo, mina desligada,
+        viagem rodando) ou `keeper_desligado`; vaga sem a rotina da mina: 404."""
+        runtime = _runtime(svc, sess)
+        if runtime.market is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mina")
+        try:
+            await runtime.market.mine_now()
+        except RoutineUnavailable:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mina") from None
+        except KeeperOff:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="keeper_desligado") from None
+        except MineRefused as exc:
+            return JSONResponse(
+                {"detail": "mina_agora_recusada", "reason": exc.reason},
                 status_code=status.HTTP_409_CONFLICT,
                 headers={"Cache-Control": "no-store"},
             )

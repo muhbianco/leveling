@@ -66,6 +66,9 @@ STEP_S = 1.0
 # Depois da hora marcada, ainda vale começar a viagem do dia por esta janela (keeper reiniciado,
 # herói numa luta do Coliseu, uma masmorra no meio).
 WINDOW_S = 2 * 3600.0
+# "Minerar agora" (dono, 14/12): o pedido vale por este tempo se a viagem não puder sair já (as
+# masmorras terminando a que está no meio, uma luta, um modal); depois disso caduca.
+NOW_S = 30 * 60.0
 MAX_TRIP_S = 3 * 3600.0
 # A entrada carrega a Praça inteira: com a CPU da hel1 apertada (WebGL em software, 3 vagas) passa
 # dos 20 s. Se nem assim o herói aparecer, a viagem já é nossa (`trip_day`): chegando depois, o
@@ -74,6 +77,7 @@ ENTER_CONFIRM_S = 60.0
 RETURN_CONFIRM_S = 20.0
 MAX_ENTER_FAILS = 3
 FLAG_OFF = "mina desligada no painel"
+ASKED = "mina pedida agora no painel"
 AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
 OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhete acabar"
 
@@ -135,6 +139,14 @@ def due(ts: float, hour: int, last_day: str) -> bool:
         return False
     start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
     return start <= now < start + timedelta(seconds=WINDOW_S)
+
+
+class MineRefused(Exception):
+    """'Minerar agora' recusado: o motivo vai para o painel."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass
@@ -206,6 +218,8 @@ class MineRunner:
         self._prio: tuple[str, ...] | None = None  # a prioridade posta no jogo neste bilhete
         self._spot: HuntSpot | None = None
         self._trip_hour: int | None = None  # a hora da viagem em andamento (o `tried` grava ela)
+        self._now_until: float | None = None  # "Minerar agora" pedido, até quando vale
+        self._wake = asyncio.Event()  # o pedido não espera o próximo tick (30 s)
         self._busy_with: Callable[[], str | None] = lambda: None
 
     def wait_for(self, busy_with: Callable[[], str | None]) -> None:
@@ -223,8 +237,28 @@ class MineRunner:
         if self.active or self._ours:
             return "o herói está na mina"
         if self._loaded and self._gate() is None and self._due():
-            return "hora da mina"
+            return ASKED if self._asked() else "hora da mina"
         return None
+
+    def _asked(self) -> bool:
+        return self._now_until is not None and self._clock() < self._now_until
+
+    async def request_now(self) -> None:
+        """'Minerar agora' (dono, 14/12: "coloca uma opção no dropdown de 'minerar agora'"): a
+        viagem sai já, fora da hora marcada, com todos os portais ligados, mesmo os que o dia já
+        fez (bilhete novo); o portal sem bilhete é pulado, como na viagem da hora. Sobe
+        `MineRefused` com o motivo quando não dá (keeper fora do jogo, mina desligada, viagem já
+        rodando). As masmorras terminam a que está no meio, como na hora marcada."""
+        await self._load()
+        if self.active or self._ours:
+            raise MineRefused("a mina já está rodando")
+        reason = self._gate()
+        if reason is not None:
+            raise MineRefused(reason)
+        self._now_until = self._clock() + NOW_S
+        await self._write()
+        await self._event("Mina: viagem pedida agora no painel")
+        self._wake.set()
 
     def _held(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """Os portais que hoje não têm mais viagem: (feitos, tentados sem bilhete nesta hora)."""
@@ -244,6 +278,8 @@ class MineRunner:
     def _due(self) -> bool:
         """Hora da viagem: o dia ainda sem viagem ou, com ela feita, um portal ligado depois dela
         (o azul ligado à tarde roda no mesmo dia, na hora marcada)."""
+        if self._asked():
+            return True
         day = self.state.last_day if not self._pending() else ""
         return due(self._clock(), self._flags.flags.mine_hour, day)
 
@@ -259,7 +295,7 @@ class MineRunner:
         if not pending and empty:
             # Sem isso o painel só dizia "amanhã" e parecia travado (14/12, vaga 2).
             return (f"sem bilhete no portal {' e '.join(empty)} às {hour:02d}:00; próxima viagem "
-                    f"amanhã às {hour:02d}:00 (mudar a hora tenta de novo hoje)")  # fmt: skip
+                    f"amanhã às {hour:02d}:00, ou Minerar agora")  # fmt: skip
         return f"próxima viagem amanhã às {hour:02d}:00"
 
     def _enabled(self, portal: str) -> bool:
@@ -272,8 +308,19 @@ class MineRunner:
 
     async def run(self) -> None:
         while True:
+            self._wake.clear()
             delay = await self.tick()
-            await self._sleep(delay)
+            await self._rest(delay)
+
+    async def _rest(self, delay: float) -> None:
+        """Espera `delay`, ou até o "Minerar agora" do painel (pedido durante o tick também)."""
+        nap = asyncio.ensure_future(self._sleep(delay))
+        wake = asyncio.ensure_future(self._wake.wait())
+        try:
+            await asyncio.wait({nap, wake}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            nap.cancel()
+            wake.cancel()
 
     async def tick(self) -> float:
         await self._load()
@@ -668,7 +715,10 @@ class MineRunner:
         s = self.state
         # Os portais que hoje já foram (feitos, ou sem bilhete nesta hora) ficam de fora desta.
         today = self._today()
-        done, tried = self._held()
+        # "Minerar agora": todos os portais ligados de novo (bilhete novo); o que não tiver é
+        # pulado e fica em `tried` nesta hora, então a viagem da hora não repete a tentativa.
+        done, tried = ((), ()) if self._asked() else self._held()
+        self._now_until = None
         self._trip_hour = self._flags.flags.mine_hour
         s.trip_day = today
         self._trip_account = s.account
@@ -709,6 +759,9 @@ class MineRunner:
             self.state.last_day = str(current.get("last_day") or "")
             self.state.last_trip = dict(current.get("last_trip") or {})
             self.state.trip_day = str(raw.get("trip_day") or "")
+            until = raw.get("now_until")
+            if isinstance(until, int | float) and until > self._clock():
+                self._now_until = float(until)
             progress = raw.get("trip") if isinstance(raw.get("trip"), dict) else {}
             if self.state.trip_day and progress:
                 tickets, downs = progress.get("tickets"), progress.get("downs")
@@ -779,7 +832,7 @@ class MineRunner:
         # rollback ler); `accounts` guarda o dia de cada conta.
         data = {"last_day": s.last_day, "trip_day": s.trip_day, "last_trip": s.last_trip,
                 "account": s.account, "trip_account": self._trip_account,
-                "accounts": self._days,
+                "accounts": self._days, "now_until": self._now_until,
                 "spot": asdict(self._spot) if self._spot else None,
                 "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs, "used": s.used,
                          "empty": s.empty}}  # fmt: skip

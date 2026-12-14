@@ -16,7 +16,14 @@ from app.policy import Phase
 from app.routines import dungeon_ui as dui
 from app.routines import mine_ui as mui
 from app.routines.flags import FlagStore
-from app.routines.mine import MineRunner, done_portals, due, plan, tried_portals
+from app.routines.mine import (
+    MineRefused,
+    MineRunner,
+    done_portals,
+    due,
+    plan,
+    tried_portals,
+)
 from app.state import StateStore
 
 # 08/12/2026 04:00 em Brasília = 07:00 UTC.
@@ -826,8 +833,7 @@ async def test_no_ticket_holds_only_that_hour_and_a_new_hour_tries_again(make: A
         await w.runner.tick()
     assert w.game.calls == before
     assert w.runner.state.reason == (
-        "sem bilhete no portal vermelho às 04:00; próxima viagem amanhã às 04:00 "
-        "(mudar a hora tenta de novo hoje)"
+        "sem bilhete no portal vermelho às 04:00; próxima viagem amanhã às 04:00, ou Minerar agora"
     )
     # O jogador pegou bilhete e mudou a hora para as 06h: a viagem sai hoje.
     w.game.red_tickets = 1
@@ -871,3 +877,115 @@ async def test_a_portal_without_ticket_keeps_its_hour_while_the_other_is_done(ma
     assert w.game.calls.count("enter-red") == reds and w.game.calls.count("enter-blue") == 3
     assert w.runner.state.last_trip["done"] == ["red", "blue"]
     assert w.runner.state.last_trip["tried"] == {}
+
+
+# --- Minerar agora (dono, 14/12: "coloca uma opção no dropdown de 'minerar agora'") ------------
+
+TWO_AM = FOUR_AM - 2 * 3600  # fora da janela das 04h
+
+
+async def test_mine_now_runs_out_of_the_hour_and_only_once(make: Any) -> None:
+    w = make(red_tickets=1, ticket_s=60.0)
+    w.clock.now = TWO_AM
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.reason == "próxima viagem às 04:00"
+    await w.runner.request_now()
+    # As masmorras terminam a que está no meio e esperam, como na hora marcada.
+    assert w.runner.busy_reason() == "mina pedida agora no painel"
+    await run_trip(w)
+    assert w.game.calls.count("enter-red") == 2 and w.game.calls[-1] == "group-hunt"
+    assert w.runner.state.last_trip["done"] == ["red"]
+    assert any("viagem pedida agora no painel" in m for m in events(w))
+    # O pedido foi gasto, e a hora marcada do mesmo dia não repete o vermelho jogado.
+    assert w.runner.busy_reason() is None
+    before = list(w.game.calls)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.game.calls == before
+
+
+async def test_mine_now_plays_a_new_ticket_after_the_day_was_done(make: Any) -> None:
+    w = make(red_tickets=1, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    w.game.red_tickets = 1  # bilhete novo depois da viagem do dia
+    w.clock.now = FOUR_AM + 3 * 3600
+    await w.runner.request_now()
+    await finish_second_trip(w)
+    assert w.game.calls.count("enter-red") == 4
+    assert w.runner.state.last_trip["used"] == {"red": 1}
+    assert w.runner.state.last_trip["done"] == ["red"]
+
+
+async def test_mine_now_without_a_ticket_goes_back_and_does_not_loop(make: Any) -> None:
+    w = make(red_tickets=0)
+    w.clock.now = TWO_AM
+    await w.runner.request_now()
+    await run_trip(w)
+    assert w.game.calls[-1] == "group-hunt"
+    # Fica como tentado na hora marcada: nem o tick seguinte nem a janela das 04h repetem.
+    assert w.runner.state.last_trip["tried"] == {"red": 4}
+    before = list(w.game.calls)
+    for _ in range(3):
+        w.clock.now += 600
+        await w.runner.tick()
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.game.calls == before
+    assert w.runner.state.reason.endswith("ou Minerar agora")
+
+
+async def test_mine_now_is_refused_with_the_reason(make: Any) -> None:
+    off = make(flags='{"mine": false}')
+    with pytest.raises(MineRefused) as flag:
+        await off.runner.request_now()
+    assert flag.value.reason == "mina desligada no painel"
+    away = make()
+    away.runner._slot.phase = Phase.ASSUMIDO
+    with pytest.raises(MineRefused) as gone:
+        await away.runner.request_now()
+    assert gone.value.reason == "keeper não está jogando (assumido)"
+    w = make(red_tickets=2, ticket_s=1800.0)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()  # sai da caçada e entra com o 1º bilhete
+    with pytest.raises(MineRefused) as running:
+        await w.runner.request_now()
+    assert running.value.reason == "a mina já está rodando"
+    assert not any("viagem pedida agora" in m for m in events(off) + events(away) + events(w))
+
+
+async def test_mine_now_waits_for_the_dungeon_then_expires(make: Any) -> None:
+    w = make(red_tickets=1)
+    busy: list[str | None] = ["masmorra no meio"]
+    w.runner.wait_for(lambda: busy[0])
+    w.clock.now = TWO_AM
+    await w.runner.request_now()
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.reason == "masmorra no meio; a mina espera"
+    # 30 min sem poder sair: o pedido caduca e a mina volta a esperar a hora marcada.
+    w.clock.now += 31 * 60
+    busy[0] = None
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.reason == "próxima viagem às 04:00"
+
+
+async def test_mine_now_survives_a_keeper_restart(make: Any) -> None:
+    w = make(red_tickets=1, ticket_s=60.0)
+    w.clock.now = TWO_AM
+    await w.runner.request_now()
+    saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
+    assert saved["now_until"] == TWO_AM + 30 * 60
+    again = build(w.dir, red_tickets=1, ticket_s=60.0)
+    again.clock.now = TWO_AM + 60
+    await again.runner.tick()
+    assert "enter-red" in again.game.calls
+
+
+async def test_mine_now_wakes_the_runner_before_the_next_tick(make: Any) -> None:
+    w = make()
+    w.runner._sleep = asyncio.sleep
+    rest = asyncio.create_task(w.runner._rest(30.0))
+    await asyncio.sleep(0.01)
+    assert not rest.done()
+    w.runner._wake.set()
+    await asyncio.wait_for(rest, 1.0)

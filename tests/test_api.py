@@ -30,6 +30,7 @@ from app.main import create_app
 from app.oidc import OidcClient
 from app.policy import BlockKind, Observation, Screen
 from app.routines.manager import KeeperOff, RoutineUnavailable
+from app.routines.mine import MineRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
     AccountStore,
@@ -908,6 +909,8 @@ class FakeMarket:
     has_market: bool = True
     busy: int | None = None  # instância com a vez das masmorras
     keeper_off: bool = False  # keeper desligado: rotina não liga (02/12)
+    mine_refusal: str | None = None  # motivo do "Minerar agora" recusado
+    mined_now: int = 0
 
     def cpu_tier(self) -> str | None:
         return "rotina" if self.flags["market"] else None
@@ -952,6 +955,13 @@ class FakeMarket:
                            ("brain_auto", brain_auto)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value
+
+    async def mine_now(self) -> None:
+        if self.keeper_off:
+            raise KeeperOff
+        if self.mine_refusal is not None:
+            raise MineRefused(self.mine_refusal)
+        self.mined_now += 1
 
     async def stop(self) -> None:
         self.stopped = True
@@ -1024,6 +1034,38 @@ def test_red_mine_switch_and_hour(client: TestClient, google: FakeGoogle, world:
     # Hora fora de 0 a 23: recusada antes de chegar na rotina.
     bad = client.post("/api/routines", json={"mine_hour": 24}, headers=write(csrf))
     assert bad.status_code == 422 and market.flags["mine_hour"] == 3
+
+
+def test_mine_now_from_the_hour_dropdown(
+    client: TestClient, other: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # Dono, 14/12: "coloca uma opção no dropdown de 'minerar agora'".
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    assert client.post("/api/mine/now", headers=write(csrf)).status_code == 404
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    assert client.post("/api/mine/now").status_code in (401, 403)
+    assert market.mined_now == 0
+    res = client.post("/api/mine/now", headers=write(csrf))
+    assert res.status_code == 200 and market.mined_now == 1
+    assert res.json()["state"] == "ativo"
+    # Recusado pela rotina: o motivo vai para o painel.
+    market.mine_refusal = "keeper não está jogando (assumido)"
+    res = client.post("/api/mine/now", headers=write(csrf))
+    assert res.status_code == 409
+    assert res.json() == {"detail": "mina_agora_recusada",
+                          "reason": "keeper não está jogando (assumido)"}  # fmt: skip
+    market.keeper_off = True
+    res = client.post("/api/mine/now", headers=write(csrf))
+    assert res.status_code == 409 and res.json()["detail"] == "keeper_desligado"
+    # Outro jogador só alcança o slot dele.
+    other_csrf = login(other, google, PLAYER)
+    create_instance(other, other_csrf, username="outro")
+    assert other.post("/api/mine/now", headers=write(other_csrf)).status_code == 404
+    assert market.mined_now == 1
 
 
 def test_blue_mine_switch_and_the_ore_priority(
