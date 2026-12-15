@@ -109,9 +109,9 @@ class Settings(BaseSettings):
     # Jogadores que o robô nunca ultrapassa no book, no máximo empata (o acais, 25/11).
     market_friends: str = "acais"
     # Sem base (dono, 03/12: "o keeper pode usar todo meu dinheiro"): a carteira inteira é capital
-    # de giro, e o que limita o robô são as 6 ordens de câmbio por lado e as 200 chaves. Era 100💎 +
-    # 30M de ouro (29/11); o cristal já estava em 0 na stack desde 01/12. Um valor acima de 0 (Env
-    # da stack) volta a deixar esse tanto fora do giro.
+    # de giro, e o que limita o robô são as 10 ordens de câmbio por lado (6 até 15/12) e as 200
+    # chaves. Era 100💎 + 30M de ouro (29/11); o cristal já estava em 0 na stack desde 01/12. Um
+    # valor acima de 0 (Env da stack) volta a deixar esse tanto fora do giro.
     market_base_diamonds: int = Field(default=0, ge=0)
     market_base_gold: int = Field(default=0, ge=0)
     # Cadência (regra 15): 2 min; com o mercado parado cresce até o teto; movimento volta a 2 min.

@@ -564,6 +564,7 @@ class MarketRunner:
                     await self._event(f"Mercado: o post sem confirmação não apareceu no jogo "
                                       f"({_describe_attempt(attempt)}); esquecido")  # fmt: skip
                 continue
+            self._own(listing=found.id)
             try:
                 await asyncio.to_thread(
                     self.ledger.record_post, found.id, attempt.side.value, attempt.diamonds,
@@ -582,6 +583,16 @@ class MarketRunner:
                 "postada sem confirmação)"
             )
         self._uncertain = keep
+
+    def _own(self, *, listing: int | None = None, request: int | None = None) -> None:
+        """Ordem que o robô acabou de criar entra já na marca do painel: o `_reconcile` monta a
+        marca antes de agir, e o jogo manda "Minhas vendas" de novo com a ordem nova (15/12: a
+        compra a 1.109.827, postada na olhada, apareceu como "à mão")."""
+        o = self._owned
+        self._owned = currencies.Owned(
+            o.listings | ({listing} if listing is not None else set()),
+            o.requests | ({request} if request is not None else set()),
+        )
 
     async def _reconcile(self) -> None:
         """O livro contra "Minhas vendas": ordem do robô que sumiu sem o push vira vendida ou
@@ -890,6 +901,7 @@ class MarketRunner:
                 "Minhas vendas no próximo ciclo)"
             )
             return STOP
+        self._own(listing=created.id)
         try:
             await asyncio.to_thread(
                 self.ledger.record_post, created.id, action.side.value, action.diamonds,
@@ -1326,6 +1338,7 @@ class MarketRunner:
                 return None
             await self._event(f"Mercado: anunciei e o jogo não confirmou: {label}")
             return None
+        self._own(listing=created.id)
         await asyncio.to_thread(
             self.ledger.record_good, GOOD_LISTING, created.id, model.STONE, created.quantity,
             action.unit, created.created_ms, created.expires_ms,
@@ -1396,6 +1409,7 @@ class MarketRunner:
         if created is None:
             await self._event(f"Mercado: pedi e o jogo não confirmou: {label}")
             return None
+        self._own(request=created.id)
         await asyncio.to_thread(
             self.ledger.record_good, GOOD_REQUEST, created.id, created.def_id or action.def_id,
             action.quantity, action.unit, created.created_ms, created.expires_ms,

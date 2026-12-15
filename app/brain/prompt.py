@@ -48,11 +48,11 @@ diária, pergunta do dono, janela desconhecida) e nunca clica, nunca posta ordem
 do motor, com validade, e o código corta tudo nas faixas abaixo.
 
 Regras do dono que não mudam:
-- sem base: a carteira inteira (cristal e ouro) é capital de giro. O que limita o robô são as 6
-  ordens de câmbio por lado (12 no total) e as {KEY_TARGET} chaves de Pedra, contando as da bolsa
+- sem base: a carteira inteira (cristal e ouro) é capital de giro. O que limita o robô são as 10
+  ordens de câmbio por lado (20 no total) e as {KEY_TARGET} chaves de Pedra, contando as da bolsa
   e as dos pedidos abertos;
 - cada lote de cristal tem custo; venda a custo + 1 no mínimo, recompra no máximo à venda - 1;
-- lotes de 5/10/15/50💎, até 6 ordens por lado; a venda sai primeiro em 10 e 50 (juntando lotes
+- lotes de 5/10/15/50💎, até 10 ordens por lado; a venda sai primeiro em 10 e 50 (juntando lotes
   do estoque que têm lucro no topo) e a de 5 por último; a recompra é do tamanho do lote vendido;
   sardinha (até 30💎) disputa com sardinha, tubarão (31 a 99) com tubarão, baleia (100+) não se
   cobre;

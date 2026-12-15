@@ -433,7 +433,7 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - `MARKET_GAME_USERS`;
   - `MARKET_FRIENDS`: padrão `acais`, nunca ultrapassado no book;
   - `MARKET_BASE_DIAMONDS` e `MARKET_BASE_GOLD`: padrão 0 (sem base). Acima de 0, esse tanto
-    fica fora do giro. Os limites do robô são as 6 ordens de câmbio por lado e as 200 chaves;
+    fica fora do giro. Os limites do robô são as 10 ordens de câmbio por lado (6 até 15/12) e as 200 chaves;
   - `MARKET_MIN_INTERVAL_S` (120) e `MARKET_MAX_INTERVAL_S` (900).
 - **Laboratório:** ferramentas em `docs/mercado/lab/ferramentas/`.
   - O container descartável da imagem entra com a conta do dono num perfil novo.

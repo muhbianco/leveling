@@ -11,8 +11,8 @@ clique. Função pura; nenhuma regra daqui é desligável por quem propõe.
   29-30/11 foram 72 cancelamentos para 24 fills); renovar a ordem que vai vencer passa do teto de
   cancelamentos (senão ela vence e volta pelo correio);
 - G8 tamanhos 5/10/15/50 (a recompra é do tamanho do lote, que pode ser outro quando veio de uma
-  tomada), até 6 ordens por lado, dentro do limite de anúncios; a venda que junta lotes confere
-  cada um (em estoque, com o cristal e com lucro no preço: junção não pivota);
+  tomada), até 10 ordens por lado (6 até 15/12), dentro do limite de anúncios; a venda que junta
+  lotes confere cada um (em estoque, com o cristal e com lucro no preço: junção não pivota);
 - G9 preço dentro de ±15% do meio do book e sem cruzar o outro lado;
 - G11 tomada (13/12) só de ordem cruzada: no book, de outro jogador (nem amigo nem da conta), até
   50💎, com o total que o motor viu, do lado errado do nível de verdade (venda abaixo do lance,

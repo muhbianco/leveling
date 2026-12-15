@@ -3,7 +3,7 @@
 
 Regras do dono (docs/mercado/plano.md, seção 4b):
 - sem base (dono, 03/12: "o keeper pode usar todo meu dinheiro"): a carteira inteira é giro, sem
-  teto de %. O que limita são as 6 ordens por lado (12 no câmbio) e, nos materiais, as 200 chaves.
+  teto de %. O que limita são as 10 ordens por lado (20 no câmbio) e, nos materiais, as 200 chaves.
   A `Base` segue no `Snapshot` (0 e 0 por padrão; era 100💎 + 30M de ouro até 03/12) para quem
   quiser voltar a guardar um tanto fora do giro pelo Env;
 - vende só lote com custo, a custo + 1 no mínimo; recompra no máximo à média das vendas - 1;
@@ -56,14 +56,17 @@ from app.market.ledger import PROFIT_BUY_ORIGIN, Lot, LotState, PricePoint
 from app.market.model import ExchangeOrder, Side, Wallet
 
 SIZES = frozenset({5, 10, 15, 50})
-# Ordem de preferência da compra com ouro novo (regra 8: 5/10/15/50, até 6 por lado).
-SIZE_PRIORITY = (10, 5, 15, 50, 10, 50)
+# Ordem de preferência da compra com ouro novo (regra 8: 5/10/15/50; até 10 por lado desde 15/12).
+SIZE_PRIORITY = (10, 5, 15, 50, 10, 50, 10, 5, 10, 50)
 # Venda (estudo de 08 a 13/12, 4,9 dias): do lado da venda o mercado levou 43% do volume em lotes de
 # 10 e 13,9% em lotes de 50 (nenhum nosso); o de 5 era 11% do volume e 58% dele era nosso (97 de 166
 # negócios). A venda sai primeiro em 10 e 50 e a de 5 fica por último. O estoque está quase todo em
 # lotes de 5 (13/12: 27 de 31), então a venda de 10 ou 50 junta lotes (`_compose`).
-ASK_SIZE_PRIORITY = (10, 50, 10, 10, 5, 50)
-MAX_PER_SIDE = 6
+ASK_SIZE_PRIORITY = (10, 50, 10, 10, 5, 50, 10, 50, 10, 5)
+# Ordens de câmbio por lado. Eram 6 (dono, 03/12); 10 desde 15/12 (dono: "10 pra cada lado, total
+# 20. isso vai fazer a gente aproveitar melhor o mercado", com a venda a 1,5M). A trava (G7) segue
+# em 6 ações por ciclo: a escada enche em duas olhadas.
+MAX_PER_SIDE = 10
 PAGE_ROWS = 10
 # Classes de tamanho (dono, 29/11): sardinha até 30💎, tubarão de 31 a 99, baleia de 100 para cima.
 # Cada lote nosso disputa preço só com a sua classe; o "topo acessível" (melhor lote de até 30💎)
