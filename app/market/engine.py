@@ -102,9 +102,11 @@ DAY_S = 86_400.0
 # trava aceitaria só os cancelamentos e o lado ficaria vazio até a olhada seguinte.
 MAX_REPOSITIONS = 3
 # Venda na alta (dono, 29/11, "implementar os três"): com a tendência acima de +2%/dia, ou sem os
-# 3 dias de série ainda, no máximo metade do cristal de giro fica vendido ou à venda.
+# 3 dias de série ainda, no máximo `HOLD_SHARE` do cristal de giro fica vendido ou à venda.
 HOLD_TREND_PER_DAY = 0.02
-HOLD_SHARE = 0.5
+# Era metade (0,5) até 15/12. Dono, com a venda a 1,5M: "o valor de venda está astronômico. vamos
+# aproveitar" -> 80% ("Sim, para 80%"). O Cérebro ainda mexe de 0,3 a 0,8 por algumas horas.
+HOLD_SHARE = 0.8
 # Escada de venda: a 1ª venda no topo - 1, cada uma seguinte 1% acima, até a 7ª linha da página 1
 # e dentro da faixa da trava (±15% do meio do book; 14,9% para não encostar). Era 2,5% até 30/11:
 # com o topo a 784k e a 7ª linha perto de 800k cabiam 1 ou 2 vendas, e o robô tinha 15💎 à venda de

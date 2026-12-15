@@ -481,16 +481,16 @@ async def test_shadow_reads_imports_and_records_without_acting(shadow: World) ->
 async def test_live_posts_confirms_and_books_the_orders(world: World) -> None:
     await world.runner.tick()
     posts = [c for c in world.browser.calls if c.startswith("post:")]
-    # O plano do book real: 6 ações por ciclo (G7). Sem 3 dias de série o robô segura metade do
-    # giro (223💎 -> até 111 vendidos ou à venda). Com 10 por lado (15/12) as 6 ações do 1º ciclo
-    # são vendas em escada; a compra vem na olhada seguinte.
+    # O plano do book real: 6 ações por ciclo (G7). Sem 3 dias de série o robô segura parte do
+    # giro (80% desde 15/12: 223💎 -> até 178 vendidos ou à venda). Com 10 por lado (15/12) as 6
+    # ações do 1º ciclo são vendas em escada; a compra vem na olhada seguinte.
     assert posts[0] == "post:Diamante:10:7179990:717.999"
     assert len(posts) == 6
     orders = world.ledger.open_orders()
     assert [o.side for o in orders].count("venda") == 6 and len(orders) == 6
     # Cada venda separou a sua parte do lote em estoque, com o custo dele.
     selling = [lot for lot in world.ledger.lots() if lot.state is LotState.SELLING]
-    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 10, 10, 50]
+    assert sorted(lot.diamonds for lot in selling) == [5, 10, 10, 10, 50, 50]
     assert all(lot.listing_id for lot in selling)
     assert world.runner.status()["state"] == "ativo"
     assert any(m.startswith("Mercado: vender 10💎 a 717.999") for m in events(world))
@@ -1255,19 +1255,18 @@ async def test_without_a_base_the_book_starts_with_the_whole_wallet(free_shadow:
 
 async def test_without_a_base_the_robot_still_stops_at_ten_orders_per_side(free: World) -> None:
     # "10 pra cada lado, total 20" (15/12; eram 6 desde 03/12): a carteira inteira no giro, ouro
-    # para muito mais do que 10 compras, e o robô para nas 10. A venda para em 9: sem 3 dias de
-    # série ele segura metade do cristal (160💎 de 323 vendidos ou à venda).
+    # para muito mais do que 10 ordens, e o robô para nas 10 de cada lado.
     w = free
     assert w.feed.view.wallet is not None
     w.feed.view.wallet = replace(w.feed.view.wallet, gold=5_000_000_000)
     await settle(w)
     sides = [o.side for o in w.ledger.open_orders()]
-    assert (sides.count("venda"), sides.count("compra")) == (9, 10)
-    # Mais olhadas não abrem a 11ª compra.
+    assert (sides.count("venda"), sides.count("compra")) == (10, 10)
+    # Mais olhadas não abrem a 11ª.
     for _ in range(3):
         w.clock.now = w.runner.state.next_read_at + 1
         await w.runner.tick()
-    assert len(w.ledger.open_orders()) == 19
+    assert len(w.ledger.open_orders()) == 20
 
 
 @pytest.mark.parametrize(("gold", "quantity"), [(None, 184), (5_000_000_000, 200)])
@@ -1445,23 +1444,23 @@ def owner_listing(listing_id: int, **fields: str) -> dict[str, Any]:
 
 async def test_crystal_the_owner_spent_leaves_the_book_after_two_clean_looks(world: World) -> None:
     await settle(world)
-    assert stock(world) == 113 and not any("não estão na carteira" in m for m in events(world))
+    assert stock(world) == 53 and not any("não estão na carteira" in m for m in events(world))
     spend(world, 40)
     await look(world)
-    assert stock(world) == 113  # a 1ª olhada limpa só anota a falta
+    assert stock(world) == 53  # a 1ª olhada limpa só anota a falta
     await look(world)
     # Sai do lote mais barato (50💎 a 659.999 vira 10): o que fica no livro é o mais caro.
-    assert stock(world) == 73
+    assert stock(world) == 13
     cheapest = min(world.ledger.lots(), key=lambda lot: lot.cost_unit or 10**9)
     assert (cheapest.diamonds, cheapest.cost_unit) == (10, 659_999)
     assert any(
         m == "Mercado: 40💎 do estoque do livro não estão na carteira (gastos fora do robô): "
-        "baixa em 1 lotes, dos mais baratos, custo 659.999; estoque do livro de 113💎 para 73💎"
+        "baixa em 1 lotes, dos mais baratos, custo 659.999; estoque do livro de 53💎 para 13💎"
         for m in events(world)
     )
     await look(world)
     await look(world)
-    assert stock(world) == 73  # livro e carteira batem: nada mais sai
+    assert stock(world) == 13  # livro e carteira batem: nada mais sai
 
 
 async def test_crystal_on_its_way_in_the_mail_is_not_written_off(world: World) -> None:
@@ -1486,13 +1485,12 @@ async def test_crystal_on_its_way_in_the_mail_is_not_written_off(world: World) -
 
     world.browser.evaluate = fill_after_mail  # type: ignore[method-assign]
     await look(world)
-    # Ordem fechada depois do correio: a olhada não conta. O lote volta (+10) e a vaga livre de
-    # venda leva 5 (10 por lado, 15/12).
-    assert stock(world) == 118
+    # Ordem fechada depois do correio: a olhada não conta. O lote volta (+10).
+    assert stock(world) == 63
     await look(world)
     # Na olhada limpa seguinte a falta é 40 + 10 (a carteira de mentira não recebe o cristal da
     # compra); sai só o que faltava nas duas olhadas limpas: 40.
-    assert stock(world) == 78
+    assert stock(world) == 23
 
 
 async def test_stuck_mail_or_shadow_never_write_off(world: World, shadow: World) -> None:
@@ -1508,7 +1506,7 @@ async def test_stuck_mail_or_shadow_never_write_off(world: World, shadow: World)
     world.browser.evaluate = stuck  # type: ignore[method-assign]
     for _ in range(3):
         await look(world)
-    assert stock(world) == 113
+    assert stock(world) == 53
     await shadow.runner.tick()
     before = stock(shadow)
     spend(shadow, 40)
@@ -1530,7 +1528,7 @@ async def test_guarantees_of_the_owners_own_listings_are_not_spent_crystal(world
     spend(world, 6)  # as 6 garantias saíram da carteira
     for _ in range(3):
         await look(world)
-    assert stock(world) == 113 and not any("não estão na carteira" in m for m in events(world))
+    assert stock(world) == 53 and not any("não estão na carteira" in m for m in events(world))
 
 
 async def test_crystal_in_the_owners_own_sale_is_still_in_the_account(world: World) -> None:
@@ -1543,11 +1541,11 @@ async def test_crystal_in_the_owners_own_sale_is_still_in_the_account(world: Wor
     spend(world, 50)
     for _ in range(3):
         await look(world)
-    assert stock(world) == 113
+    assert stock(world) == 53
     sale["status"] = "MARKET_STATUS_SOLD"
     await look(world)
     await look(world)
-    assert stock(world) == 63
+    assert stock(world) == 3
 
 
 # --- ordem cruzada (13/12) -----------------------------------------------------------------------

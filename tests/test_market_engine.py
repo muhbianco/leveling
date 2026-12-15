@@ -456,20 +456,23 @@ def test_full_slots_give_way_to_a_bigger_waiting_lot() -> None:
     assert post.diamonds == 50 and "vaga para o lote 99" in cancel.reason
 
 
-def test_rising_market_holds_half_of_the_working_crystal() -> None:
+def test_rising_market_holds_part_of_the_working_crystal() -> None:
     lots = [lot(1, 100, 600_000), lot(2, 60, 650_000, LotState.BUYING, sale=700_000)]
     proposed = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=RISING))
     asks = [a.diamonds for a in proposed.actions if a.side is Side.ASK]
-    # Giro 160, 60 já vendidos: cabem mais 20 até a metade (80); o 50 e o 5 esperam.
-    assert asks == [10, 10]
-    assert any(n.startswith("segurando cristal na alta: 80💎 de 160") for n in proposed.notes)
+    # Giro 160, 60 já vendidos: cabem mais 68 até 80% (128; era metade até 15/12): 10 + 50 + 5;
+    # o 2º 10 passaria do teto e espera.
+    assert engine.HOLD_SHARE == 0.8
+    assert asks == [10, 50, 5]
+    note = "segurando cristal na alta: 125💎 de 160 vendidos ou à venda (teto 80%)"
+    assert note in proposed.notes
 
 
 def test_unknown_trend_also_holds_and_flat_market_does_not() -> None:
     lots = [lot(1, 100, 600_000)]
     held = engine.plan(snap(simple_book(), lots, wallet=RICH))  # sem série: segura
     flat = engine.plan(snap(simple_book(), lots, wallet=RICH, trend=FLAT))
-    assert sum(a.diamonds for a in held.actions if a.side is Side.ASK) <= 50
+    assert sum(a.diamonds for a in held.actions if a.side is Side.ASK) <= 80
     # Parado: vende tudo o que cabe nos tamanhos da regra (10+50+10+10+5, o 2º 50 não cabe, e com
     # 10 por lado, 15/12, mais 10+5: o lote de 100 inteiro).
     assert sum(a.diamonds for a in flat.actions if a.side is Side.ASK) == 100
