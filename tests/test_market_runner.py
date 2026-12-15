@@ -514,6 +514,30 @@ def test_status_carries_the_currency_card(world: World) -> None:
     assert world.browser.calls == []
 
 
+async def test_status_shows_what_is_in_the_market_and_whose(world: World) -> None:
+    # Dono, 15/12: "não consigo ver a currency que está dentro do mercado nem as ordens que estão
+    # abertas". As do robô são as do livro; a venda feita à mão fica marcada.
+    world.browser.extra_mine.append({
+        "id": "777001", "kind": "MARKET_KIND_EXCHANGE", "mine": True,
+        "status": "MARKET_STATUS_ACTIVE", "currency": "MARKET_CURRENCY_GOLD",
+        "quantity": "5", "total": "6000000", "created_at_ms": "1800000000000",
+        "expires_at_ms": "1800086400000",
+    })  # fmt: skip
+    await world.runner.tick()
+    world.clock.now += 121  # a olhada seguinte, 2 min depois de agir
+    await world.runner.tick()
+    assert world.browser.calls.count("tab:" + ui.TAB_MINE) == 2
+    held = world.runner.status()["currencies"]["market"]
+    rows = {o["id"]: o for o in held["orders"]}
+    # O que o jogo mostrou em Minhas vendas na olhada (o postado depois entra na seguinte).
+    robot = {o.listing_id for o in world.ledger.open_orders()}
+    shown = [o for o in held["orders"] if o["id"] in robot]
+    assert shown and all(o["robot"] for o in shown)
+    assert rows[777001]["robot"] is False and rows[777001]["unit"] == 1_200_000
+    assert held["diamonds"] == sum(o["qty"] for o in held["orders"] if o["kind"] == "venda")
+    assert held["gold"] == sum(o["total"] for o in held["orders"] if o["kind"] == "compra")
+
+
 async def test_post_past_the_deadline_is_adopted_from_my_sales(world: World) -> None:
     # 29/11: o passo estourou com o container no teto de CPU, mas o anúncio entrou no jogo.
     world.browser.post_timeout = True

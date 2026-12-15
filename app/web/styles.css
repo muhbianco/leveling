@@ -286,6 +286,12 @@ body.login .card.access-card { max-width: 440px; }
 .coin.unknown .coin-qty { color: var(--muted); font-weight: 400; }
 .coins.keys .coin { grid-template-columns: minmax(0, 1fr) auto; font-size: 0.9rem; }
 .coins.keys:empty::before { content: "nenhuma na bolsa"; color: var(--muted); font-size: 0.9rem; }
+/* Ordens abertas (15/12): o que é, o preço por unidade; a feita à mão leva a marca. */
+.coins.orders .coin { grid-template-columns: minmax(0, 1fr) auto; font-size: 0.9rem; align-items: baseline; }
+.coins.orders .coin-name { white-space: normal; }
+.coins.orders:empty::before { content: "nenhuma"; color: var(--muted); font-size: 0.9rem; }
+.coin .tag { color: var(--muted); font-size: 0.8rem; margin-left: 4px; }
+.coins-card .empty-line { color: var(--muted); font-size: 0.9rem; }
 .coins-card .hint { margin-top: 10px; }
 .coins-card .hint.stale { color: var(--warn); }
 @media (min-width: 480px) and (max-width: 959px) {

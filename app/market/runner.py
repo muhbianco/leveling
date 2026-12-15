@@ -218,6 +218,7 @@ class MarketRunner:
         self._via_menu = False
         self._errors_in_row = 0
         self._uncertain: list[Attempt] = []
+        self._owned = currencies.Owned()  # as ordens do robô no jogo (o resto é do dono)
         # Baixa de estoque (03/12): hora do correio desta olhada, se ele ficou limpo (nada para
         # reivindicar, ou reivindicou e o saldo chegou), e o cristal que faltava na olhada limpa
         # anterior (a baixa só sai com a falta vista em duas olhadas limpas).
@@ -596,7 +597,13 @@ class MarketRunner:
                                   "diamonds": exchange.diamonds,
                                   "unit": exchange.gold // max(1, exchange.diamonds)})  # fmt: skip
         self.state.untracked = untracked
-        for good in await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING):
+        listed = await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING)
+        requested = await asyncio.to_thread(self.ledger.open_goods, GOOD_REQUEST)
+        self._owned = currencies.Owned(
+            frozenset(known) | frozenset(g.game_id for g in listed),
+            frozenset(g.game_id for g in requested),
+        )
+        for good in listed:
             seen = mine.get(good.game_id)
             if seen is None or seen.active:
                 continue
@@ -1526,7 +1533,7 @@ class MarketRunner:
             "materials": {k: v for k, v in view.materials.items() if k in self._shown()},
             "materials_notes": s.materials_notes,
             # Painel lateral de moedas (08/12): só leitura do feed.
-            "currencies": currencies.snapshot(view, self._clock()),
+            "currencies": currencies.snapshot(view, self._clock(), self._owned),
             "feed": {
                 "frames": self.feed.stats.frames,
                 "decoded": self.feed.stats.decoded,

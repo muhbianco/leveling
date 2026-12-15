@@ -853,6 +853,7 @@ let marketSig = "";
 // a página volta a uma coluna. Quantidade nula = o jogo ainda não mandou o item: "—", nunca zero.
 let coinsSig = "";
 let coinsShown = false;
+let heldSig = "";
 const COIN_UNKNOWN = "Ainda não lido: o jogo manda quando o item muda ou quando o keeper entra.";
 
 function setCoin(id, qty) {
@@ -879,6 +880,7 @@ function renderCurrencies(c) {
     // A lista de chaves abre sozinha só na lateral (tela larga); no celular fica o total.
     coinsShown = true;
     $("coin-keys-box").open = window.matchMedia("(min-width: 960px)").matches;
+    $("coin-orders-box").open = window.matchMedia("(min-width: 960px)").matches;
   }
   const sig = JSON.stringify(keys.list);
   if (sig !== coinsSig) {
@@ -891,6 +893,7 @@ function renderCurrencies(c) {
       }),
     );
   }
+  renderHeld(c);
   const age = $("coins-age");
   const on = !!(current && current.desired_on);
   if (c.age_s === null || c.age_s === undefined) {
@@ -901,6 +904,72 @@ function renderCurrencies(c) {
     age.textContent = `Lido do jogo ${fmtSeconds(c.age_s)}.`;
   }
   age.classList.toggle("stale", c.age_s !== null && c.age_s !== undefined && c.age_s > 600);
+}
+
+// No mercado (dono, 15/12: "não consigo ver a currency que está dentro do mercado nem as ordens
+// que estão abertas"): o que as ordens seguram e a lista delas, do que o jogo mandou.
+const HELD_ITEM_CLASS = { "pedra-encantamento": "c-stone" };
+const fmtWhen = (ms) =>
+  ms ? new Date(ms).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+function heldRow(cls, name, qty, where) {
+  const li = el("li", `coin ${cls}`, "");
+  li.append(el("span", "dot"), el("span", "coin-name", name), el("span", "coin-qty", fmtInt(qty)));
+  li.title = `${fmtInt(qty)} ${where}`;
+  return li;
+}
+function orderRow(o) {
+  const li = el("li", "coin order", "");
+  const name = el("span", "coin-name", "");
+  // Câmbio: "Venda 10💎"; anúncio: "Venda 30 Pedra de Encantamento"; pedido de compra:
+  // "Compra 10 Chave do Ogro Tirano (faltam 4)".
+  const exchange = o.kind === "venda" || o.kind === "compra";
+  const verb = o.kind === "venda" || o.kind === "anuncio" ? "Venda" : "Compra";
+  const asked = o.kind === "pedido" && o.of ? o.of : o.qty;
+  const what = exchange ? `${fmtInt(o.qty)}💎` : `${fmtInt(asked)} ${o.name}`;
+  const left = o.kind === "pedido" && asked !== o.qty ? ` (faltam ${fmtInt(o.qty)})` : "";
+  name.append(`${verb} ${what}${left}`);
+  if (!o.robot) name.append(el("span", "tag", "à mão"));
+  const coin = o.currency === "diamante" ? "💎" : "";
+  li.append(name, el("span", "coin-qty", `${fmtInt(o.unit)}${coin}`));
+  li.title =
+    `${fmtInt(o.unit)} ${o.currency === "diamante" ? "💎" : "ouro"} cada · total ${fmtInt(o.total)} ` +
+    `${o.currency === "diamante" ? "💎" : "ouro"} · vence ${fmtWhen(o.expires_ms)} · ` +
+    (o.robot ? "do robô" : "feita à mão");
+  return li;
+}
+function renderHeld(c) {
+  const mk = c.market || null;
+  const sig = JSON.stringify([mk && mk.diamonds, mk && mk.gold, mk && mk.items, mk && mk.orders]);
+  if (sig !== heldSig) {
+    heldSig = sig;
+    if (!mk) {
+      $("coin-market-list").replaceChildren(
+        el("li", "empty-line", "Ainda não lido: o jogo manda as ordens quando o mercado abre."),
+      );
+      $("coin-order-list").replaceChildren();
+    } else {
+      $("coin-market-list").replaceChildren(
+        heldRow("c-diamond", "Diamante", mk.diamonds, "nas vendas de câmbio"),
+        heldRow("c-gold", "Ouro", mk.gold, "nas compras de câmbio e no que falta chegar dos pedidos"),
+        ...(mk.items || []).map((it) => heldRow(HELD_ITEM_CLASS[it.id] || "", it.name, it.qty, "anunciado")),
+      );
+      $("coin-order-list").replaceChildren(...(mk.orders || []).map(orderRow));
+    }
+  }
+  $("coin-orders").textContent = mk ? fmtInt((mk.orders || []).length) : "—";
+  const age = $("coins-market-age");
+  if (!mk) {
+    age.textContent = "";
+    return;
+  }
+  const parts = [];
+  if (c.diamonds !== null && c.diamonds !== undefined && c.gold !== null && c.gold !== undefined) {
+    parts.push(`Bolsa + mercado: ${fmtInt(c.diamonds + mk.diamonds)}💎 · ${fmtInt(c.gold + mk.gold)} ouro.`);
+  }
+  const slots = mk.listings && mk.listings.limit ? ` · ${mk.listings.active} de ${mk.listings.limit} anúncios` : "";
+  parts.push(`Ordens lidas do jogo ${fmtSeconds(mk.age_s)}${slots}.`);
+  age.textContent = parts.join(" ");
+  age.classList.toggle("stale", mk.age_s > 1800);
 }
 
 async function refreshMarket() {
