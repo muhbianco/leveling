@@ -277,7 +277,7 @@ class Routines:
             await self._store.add_event(
                 "mina",
                 f"Mina com dourado ligada: {after.mine_gold_count} por dia no portal {where}, "
-                "depois dos bilhetes do dia (sem dourado, compra com diamante)"
+                "só sem bilhete do dia na conta (sem dourado, compra com diamante)"
                 if after.mine_gold
                 else "Mina com dourado desligada",
             )

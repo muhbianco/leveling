@@ -136,6 +136,12 @@ class Game:
             if arg["gold"]:
                 # O dourado (17/12): sem nenhum, compra 1 se o saldo e o teto deixarem.
                 self.calls.append("enter-gold-" + arg["portal"])
+                if self.red_tickets > 0 or self.blue_tickets > 0:
+                    return {
+                        "ok": False,
+                        "why": "tem_bilhete_comum",
+                        "detail": [str(self.red_tickets), str(self.blue_tickets), "0"],
+                    }
                 bought = 0
                 if self.gold_tickets < 1:
                     money = [str(self.diamonds), str(self.gold_price), "0"]
@@ -1059,13 +1065,15 @@ async def test_gold_without_diamonds_is_skipped(make: Any) -> None:
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     assert "buy-gold" not in w.game.calls and w.game.diamonds == 9
+    assert "Mina: sem diamante para o dourado (9 diamantes; custa 10)" in events(w)
     trip = w.runner.state.last_trip
     assert trip["used"] == {"red": 1} and trip["tried"] == {"gold": 4}
     assert w.game.hunting == "op-7"
 
 
 async def test_gold_price_above_ten_is_not_bought(make: Any) -> None:
-    w = make(flags='{"mine_gold": true}', diamonds=500, gold_price=50, ticket_s=60.0)
+    w = make(flags='{"mine_gold": true}', red_tickets=0, diamonds=500, gold_price=50,
+             ticket_s=60.0)  # fmt: skip
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     assert "buy-gold" not in w.game.calls and w.game.diamonds == 500
@@ -1074,14 +1082,57 @@ async def test_gold_price_above_ten_is_not_bought(make: Any) -> None:
 
 
 async def test_gold_in_the_red_portal_goes_hostile(make: Any) -> None:
-    w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', gold_tickets=1,
-             ticket_s=60.0)  # fmt: skip
+    w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', red_tickets=0,
+             gold_tickets=1, ticket_s=60.0)  # fmt: skip
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     calls = w.game.calls
     assert "enter-gold-red" in calls and "enter-red" not in calls and "enter-blue" not in calls
     assert calls.count("hostil") == 1 and "buy-gold" not in calls
     assert w.runner.state.last_trip["used"] == {"gold": 1}
+
+
+async def test_gold_waits_while_a_daily_ticket_is_left(make: Any) -> None:
+    # Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra dourado".
+    # A Mina vermelha desligada não libera o dourado: os 2 vermelhos seguem na conta.
+    w = make(flags='{"mine_blue": true, "mine_gold": true}', red_tickets=2, blue_tickets=1,
+             gold_tickets=0, diamonds=50, ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert "buy-gold" not in w.game.calls and w.game.diamonds == 50
+    assert w.game.red_tickets == 2 and w.game.gold_tickets == 0
+    trip = w.runner.state.last_trip
+    assert trip["used"] == {"blue": 1} and trip["tried"] == {"gold": 4}
+    assert "gold_day" not in trip
+    assert any("dourado guardado: ainda há bilhete do dia (vermelho 2)" in m
+               for m in events(w))  # fmt: skip
+    assert w.game.hunting == "op-7"
+
+
+async def test_mine_now_keeps_the_daily_gold_limit(make: Any) -> None:
+    # Dono, 17/12: "ele mesmo define o limite": o "Minerar agora" usa só o que falta do dia.
+    w = make(flags='{"mine_gold": true, "mine_gold_count": 2}', red_tickets=0,
+             gold_tickets=1, diamonds=0, ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    # O da bolsa entrou; o 2º não tinha diamante para comprar.
+    assert w.game.calls.count("enter-gold-blue") == 2 and "buy-gold" not in w.game.calls
+    assert w.runner.state.last_trip["gold_day"] == 1
+    w.game.diamonds = 50
+    w.clock.now = FOUR_AM + 3 * 3600
+    await w.runner.request_now()
+    await finish_second_trip(w)
+    assert w.game.calls.count("buy-gold") == 1 and w.game.diamonds == 40
+    assert w.runner.state.last_trip["used"] == {"gold": 1}
+    assert w.runner.state.last_trip["gold_day"] == 2
+    # O limite do dia acabou: o próximo "Minerar agora" nem tenta o dourado.
+    entered = w.game.calls.count("enter-gold-blue")
+    w.clock.now = FOUR_AM + 5 * 3600
+    await w.runner.request_now()
+    await run_trip(w)  # sem bilhete nenhum, a viagem começa e acaba no mesmo passo
+    assert w.runner.state.last_trip["result"] == "sem bilhete"
+    assert w.game.calls.count("enter-gold-blue") == entered and w.game.diamonds == 40
+    assert w.runner.state.last_trip["gold_day"] == 2
 
 
 async def test_gold_off_never_touches_the_gold_ticket(make: Any) -> None:
@@ -1134,16 +1185,16 @@ async def test_red_bag_throws_pedrinhas_away_when_almost_full(make: Any) -> None
 
 
 async def test_blue_bag_is_never_touched(make: Any) -> None:
-    w = make(flags='{"mine_blue": true, "mine_gold": true}', blue_tickets=1, gold_tickets=1,
-             ticket_s=60.0)  # fmt: skip
+    w = make(flags='{"mine_blue": true, "mine_gold": true}', red_tickets=0, blue_tickets=1,
+             gold_tickets=1, ticket_s=60.0)  # fmt: skip
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     assert w.game.calls.count("enter-gold-blue") == 1 and w.game.discard_calls == []
 
 
 async def test_gold_ticket_in_the_red_portal_also_throws_pedrinhas(make: Any) -> None:
-    w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', gold_tickets=1,
-             ticket_s=30.0)  # fmt: skip
+    w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', red_tickets=0,
+             gold_tickets=1, ticket_s=30.0)  # fmt: skip
     w.game.bag_answers = [{"ok": True, "why": "jogou", "detail": ["300", "26/28", "25/28"]}]
     w.clock.now = FOUR_AM + 60
     await run_trip(w)

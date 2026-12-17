@@ -272,6 +272,11 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     com o saldo de diamante do HUD cobrindo o preço e o preço até 10 (mais caro: não compra). O
     Entrar com ele pede "USAR O BILHETE DOURADO?": a rotina confirma "USAR DOURADO" só quando foi
     ela que escolheu o dourado. Sem diamante, o dourado fica para amanhã e a viagem volta.
+    Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra dourado":
+    com bilhete vermelho ou azul na conta (mesmo de um portal desligado, ou um que não
+    entrou), o dourado fica guardado e a viagem volta; o aviso do próprio jogo ("Você ainda
+    tem N bilhete(s) do dia deste portal") também cancela. O limite do painel é do dia: o
+    "Minerar agora" usa só o que falta dele (`gold_day` no `last_trip`).
   - **Bag cheia no vermelho** (dono, 17/12: "sempre que a bag no portal vermelho encher ... o
     keeper precisa desprezar as pedrinhas comuns, para caber mais pedra rara" e "somente no
     portal vermelho (ticket dourado ou comum)"): a bag conta casas (a placa "Bag 27/28"; muda por

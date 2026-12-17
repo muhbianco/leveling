@@ -229,33 +229,55 @@ def test_blue_portal_is_entered_with_the_blue_ticket(tmp_path: Path) -> None:
     assert not any(x.startswith("entrar") for x in out["log"]) and "COMPROU" not in out["log"]
 
 
+# Os dourados só valem sem bilhete do dia na conta (dono, 17/12).
+_NO_DAILY = "st.red = 0; st.blue = 0; "
+
+
+def test_gold_is_neither_used_nor_bought_with_a_daily_ticket_left(tmp_path: Path) -> None:
+    # Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra dourado".
+    # O vermelho aparece na seção do azul (desligado, com a quantidade): conta também.
+    out = _enter(tmp_path, "st.panelOpen = true; st.gold = 0; st.red = 2; st.blue = 0;", "blue",
+                 gold=True)  # fmt: skip
+    assert out["r"] == {"ok": False, "why": "tem_bilhete_comum", "detail": ["2", "0", "0"]}
+    assert "comprar?" not in out["log"] and "COMPROU" not in out["log"]
+    assert not any(x.startswith(("entrar", "bilhete")) for x in out["log"])
+    assert out["st"]["dia"] == 12
+    # A conta da seção errou, mas o jogo avisa na confirmação: cancela sem usar o dourado.
+    out = _enter(tmp_path, _NO_DAILY + "goldAsk.text += ' Você ainda tem 2 bilhete(s) do dia "
+                 "deste portal.';", "blue", gold=True)  # fmt: skip
+    assert out["r"] == {"ok": False, "why": "tem_bilhete_comum", "detail": ["0", "2", "0"]}
+    assert out["log"][-1] == "cancelar" and "usar-dourado" not in out["log"]
+    assert out["st"]["gold"] == 2
+
+
 def test_gold_ticket_is_used_only_when_asked(tmp_path: Path) -> None:
     # 17/12: com `gold`, o Dourado da bolsa e o "USAR DOURADO" da confirmação.
-    out = _enter(tmp_path, "st.panelOpen = true;", "blue", gold=True)
+    out = _enter(tmp_path, "st.panelOpen = true; st.red = 0; st.blue = 0;", "blue", gold=True)
     assert out["log"] == ["aba:entrar", "bilhete:gold", "entrar:pve:2:gold", "usar-dourado"]
     assert out["r"] == {"ok": True, "why": "Entrar | 1h de mina",
                         "detail": ["Entrar | 1h de mina", "2", "0"]}  # fmt: skip
     assert out["st"]["gold"] == 1 and out["st"]["dia"] == 12 and "COMPROU" not in out["log"]
     # No vermelho, na sala da faixa.
-    out = _enter(tmp_path, "", "red", gold=True)
+    out = _enter(tmp_path, "st.red = 0; st.blue = 0;", "red", gold=True)
     assert out["log"][-3:] == ["bilhete:gold", "entrar:pvp:2:gold", "usar-dourado"]
 
 
 def test_gold_is_bought_with_diamonds_only_when_missing(tmp_path: Path) -> None:
-    out = _enter(tmp_path, "st.panelOpen = true; st.gold = 0;", "blue", gold=True)
+    out = _enter(tmp_path, _NO_DAILY + "st.panelOpen = true; st.gold = 0;", "blue", gold=True)
     assert out["log"] == ["aba:entrar", "comprar?", "COMPROU", "bilhete:gold",
                           "entrar:pve:2:gold", "usar-dourado"]  # fmt: skip
     assert out["r"]["ok"] is True and out["r"]["detail"] == ["Entrar | 1h de mina", "1", "10"]
     assert out["st"]["dia"] == 2 and out["st"]["gold"] == 0
     # Sem diamante bastante: nem clica em comprar.
-    out = _enter(tmp_path, "st.gold = 0; st.dia = 9;", "blue", gold=True)
+    out = _enter(tmp_path, _NO_DAILY + "st.gold = 0; st.dia = 9;", "blue", gold=True)
     assert out["r"] == {"ok": False, "why": "sem_diamante", "detail": ["9", "10", "0"]}
     assert "comprar?" not in out["log"] and not any(x.startswith("entrar") for x in out["log"])
     # Mais caro que os 10 combinados com o dono: não compra (nem pelo botão, nem pela pergunta).
-    out = _enter(tmp_path, "st.gold = 0; st.dia = 500; st.price = 50;"
+    out = _enter(tmp_path, _NO_DAILY + "st.gold = 0; st.dia = 500; st.price = 50;"
                  " buy.text = 'Comprar dourado 50';", "blue", gold=True)  # fmt: skip
     assert out["r"]["why"] == "preco_mudou" and "comprar?" not in out["log"]
-    out = _enter(tmp_path, "st.gold = 0; st.dia = 500; st.price = 50;", "blue", gold=True)
+    out = _enter(tmp_path, _NO_DAILY + "st.gold = 0; st.dia = 500; st.price = 50;", "blue",
+                 gold=True)  # fmt: skip
     assert out["r"]["why"] == "preco_mudou" and out["log"][-1] == "cancelar"
     assert "COMPROU" not in out["log"] and out["st"]["dia"] == 500
 

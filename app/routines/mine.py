@@ -12,7 +12,7 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
 1. Herói numa caçada comum: guarda de onde saiu (o mesmo arquivo das masmorras) e sai dela.
 2. Mineração → Portal vermelho → a sala da própria faixa (nunca a de baixo, que entra como invasor)
    → um bilhete vermelho. O Dourado (e a compra dele com diamante) só com a chave do dourado,
-   depois dos bilhetes do dia (17/12).
+   só sem bilhete do dia na conta (17/12).
 3. Dentro: no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil"); a Prioridade do AUTO do
    jogo com as raras ligadas; o ciclo da rara mais valiosa ligada (`mine_ui.STEP_JS`: rubra, senão
    lunar, senão âmbar; as outras ligadas no intervalo) e, caído, troca de sala ou "Renascer" (o
@@ -22,7 +22,9 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
    vermelho, até acabarem (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
    grupo"); depois os azuis, com a chave do azul ligada; depois os dourados do dia (quantos e em
    qual portal o painel diz; sem dourado na conta, compra 1 por 10 diamantes, se o saldo der); aí
-   volta para a caçada do grupo (ou a guardada), como no fim das masmorras.
+   volta para a caçada do grupo (ou a guardada), como no fim das masmorras. Dono, 17/12:
+   "enquanto houver tickets comuns, o keeper nao consome nem compra dourado" (nem com o portal
+   do bilhete desligado) e o limite é do dia: o "Minerar agora" não ganha outra cota.
 
 Enquanto o herói está na mina a rotina de mercado fica pausada e a de masmorras espera (as três
 usam a mesma tela; o "Sair" da mina é o mesmo botão do "Sair da caçada" e a de masmorras o
@@ -449,11 +451,12 @@ class MineRunner:
         """Entra com o próximo bilhete: os vermelhos primeiro, depois os azuis (só os portais com a
         chave ligada) e, por último, os dourados do dia (dono, 17/12: "primeiro consumir as viagens
         free. e depois usar dourado"). Dono, 08/12: "utilize todos os tickets vermelhos, depois
-        volte a caçada de grupo". Sem bilhete em nenhum: a viagem do dia acabou e o herói volta."""
+        volte a caçada de grupo". Sem bilhete em nenhum: a viagem do dia acabou e o herói volta.
+        O limite de dourados é do dia (`_gold_today`), com o "Minerar agora" incluso."""
         s = self.state
         flags = self._flags.flags
         ticket = next((t for t in TICKETS if self._enabled(t) and t not in s.empty
-                       and (t != "gold" or s.used.get("gold", 0) < flags.mine_gold_count)),
+                       and (t != "gold" or self._gold_today() < flags.mine_gold_count)),
                       None)  # fmt: skip
         if ticket is None:
             cause = "bilhetes acabaram" if s.tickets else (self._enter_why or "sem bilhete")
@@ -477,14 +480,12 @@ class MineRunner:
         if bought not in ("", "0"):
             await self._event(f"Mina: comprei 1 bilhete dourado por {bought} diamantes")
         if not entered.ok:
-            if gold and entered.why in ("sem_diamante", "preco_mudou"):
-                dia, price = [*entered.detail, "?", "?"][:2]
-                why = ("sem diamante para o dourado" if entered.why == "sem_diamante"
-                       else "o dourado subiu de preço")  # fmt: skip
-                return await self._skip(ticket, f"{why} ({dia} diamantes; custa {price})")
-            if gold and entered.why == "sem_compra":
-                # O jogo não deixa comprar (botão desligado ou sumido): nada a tentar hoje.
-                return await self._skip(ticket, "sem dourado e o jogo não deixou comprar")
+            skip = self._gold_skip(entered) if gold else ""
+            if skip:
+                # O motivo vai para o histórico: com bilhete do dia jogado antes, o fim da viagem
+                # só diria "bilhetes acabaram" e o dono não veria por que o dourado não entrou.
+                await self._event(f"Mina: {skip}")
+                return await self._skip(ticket, skip)
             if entered.why == f"sem_bilhete_{name}" and not gold:
                 return await self._skip(ticket, f"sem bilhete {name}")
             self._fails += 1
@@ -505,6 +506,38 @@ class MineRunner:
                 return await self._skip(ticket, f"não entrei no {what} (Entrar sem efeito)")
             return GATE_CHECK_S
         return await self._follow()
+
+    @staticmethod
+    def _gold_skip(entered: Result) -> str:
+        """O dourado que fica para outro dia, com o motivo (vazio: uma falha comum do Entrar)."""
+        if entered.why in ("sem_diamante", "preco_mudou"):
+            dia, price = [*entered.detail, "?", "?"][:2]
+            why = ("sem diamante para o dourado" if entered.why == "sem_diamante"
+                   else "o dourado subiu de preço")  # fmt: skip
+            return f"{why} ({dia} diamantes; custa {price})"
+        if entered.why == "tem_bilhete_comum":
+            # Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra
+            # dourado" (o de um portal desligado, ou um do dia que não entrou).
+            reds, blues = [*entered.detail, "0", "0"][:2]
+            left = ", ".join(f"{name} {n}" for name, n in (("vermelho", reds), ("azul", blues))
+                             if n not in ("", "0"))  # fmt: skip
+            return f"dourado guardado: ainda há bilhete do dia ({left or '?'})"
+        if entered.why == "sem_compra":
+            # O jogo não deixa comprar (botão desligado ou sumido): nada a tentar hoje.
+            return "sem dourado e o jogo não deixou comprar"
+        return ""
+
+    def _gold_today(self) -> int:
+        """Dourados usados hoje nesta conta: os das viagens anteriores do dia (`gold_day` no
+        `last_trip`, que só muda no fim da viagem) e os desta."""
+        s = self.state
+        day = s.trip_day or self._today()
+        before = s.last_trip if s.last_day == day else {}
+        prev = before.get("gold_day")
+        if not isinstance(prev, int):
+            used = before.get("used")
+            prev = used.get("gold") if isinstance(used, dict) else 0
+        return (prev if isinstance(prev, int) else 0) + s.used.get("gold", 0)
 
     async def _skip(self, portal: str, why: str) -> float:
         """Sem bilhete (ou sem conseguir entrar) neste portal hoje: o próximo portal, ou a volta."""
@@ -711,6 +744,9 @@ class MineRunner:
                 "tried": {p: tried[p] for p in TICKETS if p in tried}, "rares": dict(s.rares),
                 "kept": dict(s.kept), "loads": s.loads, "downs": s.downs,
                 "dropped": s.dropped}  # fmt: skip
+        gold_day = self._gold_today()
+        if gold_day:
+            trip["gold_day"] = gold_day
         await self._save_day(day, trip)
         got = ", ".join(f"{n} {k}" for k, n in s.rares.items()) or "nenhuma"
         kept = ", ".join(f"{n} {k}" for k, n in s.kept.items()) or "nenhuma"

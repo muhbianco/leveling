@@ -360,7 +360,9 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
 # compra dele (`.pgTkBuy` "Comprar dourado 💎10", title "Comprar 1", que pede "Comprar o bilhete de
 # hoje por 10 diamantes?" [COMPRAR]) só com `gold`/`buy` (17/12, dono: "caso a conta nao tenha
 # ticket dourado, fica entendido que precisa comprar"); o Entrar com ele pede "USAR O BILHETE
-# DOURADO?" [USAR DOURADO]. Sem `gold`, o Dourado nunca é escolhido.
+# DOURADO?" [USAR DOURADO]. Sem `gold`, o Dourado nunca é escolhido. Com bilhete vermelho ou
+# azul na conta, nem usa nem compra (dono, 17/12: "enquanto houver tickets comuns, o keeper nao
+# consome nem compra dourado"): os dois aparecem na seção, o do outro portal desligado.
 ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
@@ -417,6 +419,11 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
   // A compra redesenha a seção (17/12: a `section.pg` velha ficou com "Dourado x1"): lida de novo.
   const secNow = () => w.querySelector('section.pg') || sec;
   const goldTk = () => secNow().querySelector('button.pgTkC.gold');
+  if (gold) {
+    const reds = count(secNow().querySelector('button.pgTkC.red'));
+    const blues = count(secNow().querySelector('button.pgTkC.blue'));
+    if (reds > 0 || blues > 0) return fail('tem_bilhete_comum', [String(reds), String(blues)]);
+  }
   if (gold && count(goldTk()) < 1) {
     // Sem dourado: compra 1 com diamante (17/12), só com o saldo do HUD (`.slMoneyDia`) cobrindo
     // o preço do botão e o preço no teto combinado com o dono.
@@ -473,8 +480,16 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
     .filter((m) => vis(m) && !benignRe.test(m.innerText));
   if (gold && ask.length && /BILHETE DOURADO/i.test(ask[ask.length - 1].innerText)) {
     // 17/12: "USAR O BILHETE DOURADO? Ele vale em qualquer portal. Usar agora no Portal azul
-    // (1h)? Você ainda tem 2 bilhete(s) do dia deste portal." [Cancelar] [USAR DOURADO].
-    const use = [...ask[ask.length - 1].querySelectorAll('button')]
+    // (1h)? Você ainda tem 2 bilhete(s) do dia deste portal." [Cancelar] [USAR DOURADO]. Com
+    // bilhete do dia sobrando, o próprio jogo avisa: cancela (a conta acima já devia ter visto).
+    const m = ask[ask.length - 1];
+    const left = Number((m.innerText.match(/ainda tem (\\d+) bilhete/i) || [])[1] || 0);
+    if (left > 0) {
+      const c = [...m.querySelectorAll('button')].find((b) => /^Cancelar$/i.test(text(b)));
+      if (c) c.click();
+      return fail('tem_bilhete_comum', red ? [String(left), '0'] : ['0', String(left)]);
+    }
+    const use = [...m.querySelectorAll('button')]
       .find((b) => /^USAR DOURADO$/i.test(text(b)));
     if (use) {
       use.click();
