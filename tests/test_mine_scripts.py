@@ -190,9 +190,15 @@ globalThis.setTimeout = (f) => { f(); return 0; };
 )
 
 
-def _enter(tmp_path: Path, setup: str, portal: str = "red", gold: bool = False) -> dict[str, Any]:
+def _enter(
+    tmp_path: Path,
+    setup: str,
+    portal: str = "red",
+    gold: bool = False,
+    commons: tuple[str, ...] = ("red", "blue"),
+) -> dict[str, Any]:
     arg = json.dumps({"benign": "CHAVE LIBERADA", "portal": portal, "gold": gold, "buy": gold,
-                      "maxPrice": mine_ui.GOLD_PRICE_MAX})  # fmt: skip
+                      "maxPrice": mine_ui.GOLD_PRICE_MAX, "commons": list(commons)})  # fmt: skip
     return _run(tmp_path, _PANEL + setup + f"\n({mine_ui.ENTER_JS})({arg})"
                 ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
 
@@ -248,6 +254,21 @@ def test_gold_is_neither_used_nor_bought_with_a_daily_ticket_left(tmp_path: Path
     assert out["r"] == {"ok": False, "why": "tem_bilhete_comum", "detail": ["0", "2", "0"]}
     assert out["log"][-1] == "cancelar" and "usar-dourado" not in out["log"]
     assert out["st"]["gold"] == 2
+
+
+def test_a_switched_off_portal_does_not_hold_the_gold(tmp_path: Path) -> None:
+    # Dono, 17/12: "se a toogle de mina azul estiver desligada, o keeper não pode me impedir de
+    # fazer dourado vermelho. as toogles devem ser isoladas".
+    out = _enter(tmp_path, "st.gold = 0; st.red = 0; st.blue = 2;", "red", gold=True,
+                 commons=("red",))  # fmt: skip
+    assert out["r"]["ok"] is True and out["r"]["detail"][2] == "10"
+    assert out["log"][-3:] == ["bilhete:gold", "entrar:pvp:2:gold", "usar-dourado"]
+    assert out["st"]["blue"] == 2
+    # Só o dourado ligado, no vermelho com vermelhos na conta: o aviso do jogo não segura.
+    out = _enter(tmp_path, "st.red = 2; st.blue = 2; goldAsk.text += ' Você ainda tem 2 "
+                 "bilhete(s) do dia deste portal.';", "red", gold=True, commons=())  # fmt: skip
+    assert out["r"]["ok"] is True and out["log"][-1] == "usar-dourado"
+    assert out["st"]["red"] == 2 and out["st"]["gold"] == 1
 
 
 def test_gold_ticket_is_used_only_when_asked(tmp_path: Path) -> None:

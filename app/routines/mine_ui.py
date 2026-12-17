@@ -360,10 +360,12 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
 # compra dele (`.pgTkBuy` "Comprar dourado 💎10", title "Comprar 1", que pede "Comprar o bilhete de
 # hoje por 10 diamantes?" [COMPRAR]) só com `gold`/`buy` (17/12, dono: "caso a conta nao tenha
 # ticket dourado, fica entendido que precisa comprar"); o Entrar com ele pede "USAR O BILHETE
-# DOURADO?" [USAR DOURADO]. Sem `gold`, o Dourado nunca é escolhido. Com bilhete vermelho ou
-# azul na conta, nem usa nem compra (dono, 17/12: "enquanto houver tickets comuns, o keeper nao
-# consome nem compra dourado"): os dois aparecem na seção, o do outro portal desligado.
-ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
+# DOURADO?" [USAR DOURADO]. Sem `gold`, o Dourado nunca é escolhido. Com bilhete do dia sobrando
+# num portal de `commons` (os de chave ligada), nem usa nem compra (dono, 17/12: "enquanto houver
+# tickets comuns, o keeper nao consome nem compra dourado"); os dois aparecem na seção, o do
+# outro portal desligado. O de chave desligada não conta (dono, 17/12: "as toogles devem ser
+# isoladas").
+ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
@@ -419,9 +421,10 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
   // A compra redesenha a seção (17/12: a `section.pg` velha ficou com "Dourado x1"): lida de novo.
   const secNow = () => w.querySelector('section.pg') || sec;
   const goldTk = () => secNow().querySelector('button.pgTkC.gold');
+  const on = (p) => (commons || []).includes(p);
   if (gold) {
-    const reds = count(secNow().querySelector('button.pgTkC.red'));
-    const blues = count(secNow().querySelector('button.pgTkC.blue'));
+    const reds = on('red') ? count(secNow().querySelector('button.pgTkC.red')) : 0;
+    const blues = on('blue') ? count(secNow().querySelector('button.pgTkC.blue')) : 0;
     if (reds > 0 || blues > 0) return fail('tem_bilhete_comum', [String(reds), String(blues)]);
   }
   if (gold && count(goldTk()) < 1) {
@@ -481,10 +484,11 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
   if (gold && ask.length && /BILHETE DOURADO/i.test(ask[ask.length - 1].innerText)) {
     // 17/12: "USAR O BILHETE DOURADO? Ele vale em qualquer portal. Usar agora no Portal azul
     // (1h)? Você ainda tem 2 bilhete(s) do dia deste portal." [Cancelar] [USAR DOURADO]. Com
-    // bilhete do dia sobrando, o próprio jogo avisa: cancela (a conta acima já devia ter visto).
+    // bilhete do dia sobrando, o próprio jogo avisa: com a chave do portal ligada, cancela (a
+    // conta acima já devia ter visto); desligada, o dourado segue (chaves isoladas).
     const m = ask[ask.length - 1];
     const left = Number((m.innerText.match(/ainda tem (\\d+) bilhete/i) || [])[1] || 0);
-    if (left > 0) {
+    if (left > 0 && on(portal)) {
       const c = [...m.querySelectorAll('button')].find((b) => /^Cancelar$/i.test(text(b)));
       if (c) c.click();
       return fail('tem_bilhete_comum', red ? [String(left), '0'] : ['0', String(left)]);
@@ -830,12 +834,15 @@ class MineUI:
     async def rise(self, swap: bool = True, wait_ms: int = 35_000) -> Result:
         return _result(await self._page.evaluate(RISE_JS, {"swap": swap, "waitMs": wait_ms}))
 
-    async def enter(self, portal: str, gold: bool = False, buy: bool = False) -> Result:
+    async def enter(
+        self, portal: str, gold: bool = False, buy: bool = False, commons: tuple[str, ...] = ()
+    ) -> Result:
         """`portal`: "red" ou "blue". `gold`: com o bilhete dourado; `buy`: sem nenhum, compra 1
-        (até `GOLD_PRICE_MAX` diamantes, com o saldo cobrindo). `detail`: [botão, quantos havia,
+        (até `GOLD_PRICE_MAX` diamantes, com o saldo cobrindo). `commons`: os portais de chave
+        ligada, cujo bilhete do dia sobrando segura o dourado. `detail`: [botão, quantos havia,
         diamantes gastos na compra]."""
         arg = {"benign": BENIGN_MODALS, "portal": portal, "gold": gold, "buy": buy,
-               "maxPrice": GOLD_PRICE_MAX}  # fmt: skip
+               "maxPrice": GOLD_PRICE_MAX, "commons": list(commons)}  # fmt: skip
         return _result(await self._page.evaluate(ENTER_JS, arg))
 
     async def prio(self, order: tuple[str, ...]) -> Result:

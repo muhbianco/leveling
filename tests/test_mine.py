@@ -70,6 +70,8 @@ class Game:
     owner_inside: bool = False
     # A Praça carregando depois do Entrar (CPU apertada): o herói só aparece dentro depois disso.
     enter_delay: float = 0.0
+    # Portais cujo Entrar do bilhete do dia o jogo recusa (o bilhete fica na conta).
+    refused: tuple[str, ...] = ()
     # Caçada em que o herói aparece quando um bilhete acaba (o jogo ou alguém levou).
     hunt_after_ticket: str | None = None
     entered_at: float = 0.0
@@ -136,12 +138,12 @@ class Game:
             if arg["gold"]:
                 # O dourado (17/12): sem nenhum, compra 1 se o saldo e o teto deixarem.
                 self.calls.append("enter-gold-" + arg["portal"])
-                if self.red_tickets > 0 or self.blue_tickets > 0:
-                    return {
-                        "ok": False,
-                        "why": "tem_bilhete_comum",
-                        "detail": [str(self.red_tickets), str(self.blue_tickets), "0"],
-                    }
+                # Só os bilhetes do dia das chaves ligadas seguram o dourado (17/12).
+                reds = self.red_tickets if "red" in arg["commons"] else 0
+                blues = self.blue_tickets if "blue" in arg["commons"] else 0
+                if reds > 0 or blues > 0:
+                    detail = [str(reds), str(blues), "0"]
+                    return {"ok": False, "why": "tem_bilhete_comum", "detail": detail}
                 bought = 0
                 if self.gold_tickets < 1:
                     money = [str(self.diamonds), str(self.gold_price), "0"]
@@ -161,6 +163,8 @@ class Game:
                 return {"ok": True, "why": "Entrar 1h de mina",
                         "detail": ["Entrar 1h de mina", str(left), str(bought)]}  # fmt: skip
             self.calls.append("enter-red" if red else "enter-blue")
+            if arg["portal"] in self.refused:
+                return {"ok": False, "why": "entrar_desligado"}
             if (self.red_tickets if red else self.blue_tickets) < 1:
                 return {"ok": False, "why": "sem_bilhete_" + ("vermelho" if red else "azul")}
             if red:
@@ -1092,21 +1096,47 @@ async def test_gold_in_the_red_portal_goes_hostile(make: Any) -> None:
     assert w.runner.state.last_trip["used"] == {"gold": 1}
 
 
-async def test_gold_waits_while_a_daily_ticket_is_left(make: Any) -> None:
+async def test_switches_are_isolated_red_then_gold_with_blue_tickets_left(make: Any) -> None:
+    # Dono, 17/12: "se eu ligar soh vermelho e 5 dourados por exemplo, ele vai fazer os comuns
+    # do vermelho e depois dourado no vermelho. os tickets azuis só com a toogle do azul ligado".
+    w = make(flags='{"mine": true, "mine_gold": true, "mine_gold_count": 5, '
+             '"mine_gold_portal": "red"}', red_tickets=2, blue_tickets=2, gold_tickets=0,
+             diamonds=50, ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w, ticks=40)
+    entries = [c for c in w.game.calls if c.startswith(("enter-", "buy-"))]
+    assert entries == ["enter-red"] * 3 + ["enter-gold-red", "buy-gold"] * 5
+    assert w.game.blue_tickets == 2 and w.game.diamonds == 0
+    trip = w.runner.state.last_trip
+    assert trip["used"] == {"red": 2, "gold": 5} and trip["gold_day"] == 5
+    assert w.game.hunting == "op-7"
+
+
+async def test_only_blue_and_gold_ignores_the_red_tickets(make: Any) -> None:
+    # O mesmo do outro lado ("isso vale pro vermelho tbm"): a Mina vermelha desligada não segura
+    # o dourado no vermelho, nem gasta os vermelhos.
+    w = make(flags='{"mine_blue": true, "mine_gold": true, "mine_gold_portal": "red"}',
+             red_tickets=2, blue_tickets=1, gold_tickets=1, ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    entries = [c for c in w.game.calls if c.startswith(("enter-", "buy-"))]
+    assert entries == ["enter-blue", "enter-blue", "enter-gold-red"]
+    assert w.game.red_tickets == 2 and w.game.gold_tickets == 0
+    assert w.runner.state.last_trip["used"] == {"blue": 1, "gold": 1}
+
+
+async def test_gold_waits_for_a_daily_ticket_of_a_switched_on_portal(make: Any) -> None:
     # Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra dourado".
-    # A Mina vermelha desligada não libera o dourado: os 2 vermelhos seguem na conta.
-    w = make(flags='{"mine_blue": true, "mine_gold": true}', red_tickets=2, blue_tickets=1,
-             gold_tickets=0, diamonds=50, ticket_s=60.0)  # fmt: skip
+    # A Mina vermelha ligada e o Entrar recusado 3 vezes: os 2 vermelhos seguram o dourado.
+    w = make(flags='{"mine": true, "mine_gold": true}', red_tickets=2, gold_tickets=0,
+             diamonds=50, refused=("red",), ticket_s=60.0)  # fmt: skip
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     assert "buy-gold" not in w.game.calls and w.game.diamonds == 50
     assert w.game.red_tickets == 2 and w.game.gold_tickets == 0
     trip = w.runner.state.last_trip
-    assert trip["used"] == {"blue": 1} and trip["tried"] == {"gold": 4}
-    assert "gold_day" not in trip
-    assert any("dourado guardado: ainda há bilhete do dia (vermelho 2)" in m
-               for m in events(w))  # fmt: skip
-    assert w.game.hunting == "op-7"
+    assert trip["used"] == {} and "gold_day" not in trip
+    assert "Mina: dourado guardado: ainda há bilhete do dia (vermelho 2)" in events(w)
 
 
 async def test_mine_now_keeps_the_daily_gold_limit(make: Any) -> None:

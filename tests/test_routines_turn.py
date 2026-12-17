@@ -346,8 +346,8 @@ async def test_the_gold_mine_switch_and_its_choices(tmp_path: Path) -> None:
         status = routines.status()["flags"]
         assert status["mine_gold"] is True and status["mine_gold_portal"] == "blue"
         assert store.events(1)[0].message == (
-            "Mina com dourado ligada: 2 por dia no portal azul, só sem bilhete do dia na conta "
-            "(sem dourado, compra com diamante)"
+            "Mina com dourado ligada: 2 por dia no portal azul, depois dos bilhetes do dia das "
+            "chaves ligadas (sem dourado, compra com diamante)"
         )
         await store.set_power(False)
         assert not flags.flags.mine_gold and flags.flags.mine_gold_count == 2

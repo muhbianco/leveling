@@ -12,7 +12,7 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
 1. Herói numa caçada comum: guarda de onde saiu (o mesmo arquivo das masmorras) e sai dela.
 2. Mineração → Portal vermelho → a sala da própria faixa (nunca a de baixo, que entra como invasor)
    → um bilhete vermelho. O Dourado (e a compra dele com diamante) só com a chave do dourado,
-   só sem bilhete do dia na conta (17/12).
+   depois dos bilhetes do dia das chaves ligadas (17/12).
 3. Dentro: no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil"); a Prioridade do AUTO do
    jogo com as raras ligadas; o ciclo da rara mais valiosa ligada (`mine_ui.STEP_JS`: rubra, senão
    lunar, senão âmbar; as outras ligadas no intervalo) e, caído, troca de sala ou "Renascer" (o
@@ -23,8 +23,10 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
    grupo"); depois os azuis, com a chave do azul ligada; depois os dourados do dia (quantos e em
    qual portal o painel diz; sem dourado na conta, compra 1 por 10 diamantes, se o saldo der); aí
    volta para a caçada do grupo (ou a guardada), como no fim das masmorras. Dono, 17/12:
-   "enquanto houver tickets comuns, o keeper nao consome nem compra dourado" (nem com o portal
-   do bilhete desligado) e o limite é do dia: o "Minerar agora" não ganha outra cota.
+   "enquanto houver tickets comuns, o keeper nao consome nem compra dourado", contando só os
+   portais de chave ligada ("se a toogle de mina azul estiver desligada, o keeper não pode me
+   impedir de fazer dourado vermelho. as toogles devem ser isoladas"), e o limite é do dia: o
+   "Minerar agora" não ganha outra cota.
 
 Enquanto o herói está na mina a rotina de mercado fica pausada e a de masmorras espera (as três
 usam a mesma tela; o "Sair" da mina é o mesmo botão do "Sair da caçada" e a de masmorras o
@@ -474,7 +476,10 @@ class MineRunner:
             # Sem dourado na conta, o painel compra 1 (dono: "caso a conta nao tenha ticket
             # dourado, fica entendido que precisa comprar. custa 10 diamante. só não vai comprar
             # se não tiver diamante disponivel").
-            entered = await self._mine.enter(portal, gold=gold, buy=gold)
+            # Só os bilhetes do dia das chaves ligadas seguram o dourado (dono, 17/12: "as
+            # toogles devem ser isoladas").
+            commons = tuple(p for p in PORTALS if self._enabled(p))
+            entered = await self._mine.enter(portal, gold=gold, buy=gold, commons=commons)
             await self._mine.close_panel()
         bought = entered.detail[2] if gold and len(entered.detail) > 2 else "0"
         if bought not in ("", "0"):
@@ -517,7 +522,8 @@ class MineRunner:
             return f"{why} ({dia} diamantes; custa {price})"
         if entered.why == "tem_bilhete_comum":
             # Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra
-            # dourado" (o de um portal desligado, ou um do dia que não entrou).
+            # dourado": um bilhete do dia de chave ligada que não entrou (o de chave desligada
+            # não conta: "as toogles devem ser isoladas").
             reds, blues = [*entered.detail, "0", "0"][:2]
             left = ", ".join(f"{name} {n}" for name, n in (("vermelho", reds), ("azul", blues))
                              if n not in ("", "0"))  # fmt: skip
