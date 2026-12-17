@@ -70,6 +70,13 @@ SPEED = 150.0  # unidades do mundo por segundo andando (medido no portal azul, 0
 SLACK_S = 8.0
 GATE_CHECK_S = 30.0
 STEP_S = 1.0
+# Bag do vermelho (dono, 17/12: "sempre que a bag no portal vermelho encher ... o keeper precisa
+# desprezar as pedrinhas comuns, para caber mais pedra rara"; "≤2 livres → deixa 4"): com
+# `DISCARD_BELOW` casas livres ou menos, joga fora as pedrinhas que deixam `DISCARD_KEEP` livres.
+# Só no portal vermelho (bilhete do dia ou dourado); no azul nada se perde.
+DISCARD_BELOW = 2
+DISCARD_KEEP = 4
+DISCARD_EVERY_S = 5.0
 # Depois da hora marcada, ainda vale começar a viagem do dia por esta janela (keeper reiniciado,
 # herói numa luta do Coliseu, uma masmorra no meio).
 WINDOW_S = 2 * 3600.0
@@ -174,6 +181,8 @@ class MineState:
     ticket: str = ""  # o bilhete atual: "red", "blue" ou "gold" (o dourado entra em `portal`)
     loads: int = 0
     downs: int = 0
+    dropped: int = 0  # pedrinhas jogadas fora na Praça nesta viagem (bag cheia)
+    drops: int = 0
     return_to: str = ""
     trip_day: str = ""  # a viagem em andamento é deste dia (sobrevive a reinício do keeper)
     last_trip: dict[str, Any] = field(default_factory=dict)
@@ -559,6 +568,9 @@ class MineRunner:
                 await self._event(f"Mina: não consegui pôr o AUTO no Hostil ({stance.why})")
         self._prio = None
         started = self._clock()
+        checked = 0.0  # a última olhada na bag (vermelho)
+        dropped = 0  # pedrinhas jogadas fora neste bilhete
+        complained: set[str] = set()
         while True:
             if not self._enabled(ticket):
                 # Desligada no meio: o herói fica na mina com o AUTO até o bilhete acabar.
@@ -594,7 +606,23 @@ class MineRunner:
                     continue
                 if self._prio != prio:
                     await self._sync_prio(prio)
+                bag = None
+                if red and self._clock() - checked >= DISCARD_EVERY_S:
+                    checked = self._clock()
+                    bag = await self._mine.discard(DISCARD_BELOW, DISCARD_KEEP)
                 step = await self._mine.step(focus, LOAD_S, SPEED, SLACK_S, fill, crystal, near)
+            if bag is not None and bag.why == "jogou":
+                qty = int(bag.detail[0]) if bag.detail and bag.detail[0].isdigit() else 0
+                s.dropped += qty
+                s.drops += 1
+                if not dropped:
+                    before, after = [*bag.detail, "?", "?", "?"][1:3]
+                    await self._event(f"Mina: bag quase cheia na Praça ({before}): joguei fora "
+                                      f"{qty} pedrinhas ({after})")  # fmt: skip
+                dropped += qty
+            elif bag is not None and not bag.ok and bag.why not in complained:
+                complained.add(bag.why)
+                await self._event(f"Mina: bag quase cheia e não joguei pedrinha fora ({bag.why})")
             if step.ok and step.in_mine:
                 s.phase, s.card = step.phase, step.card
                 s.rares, s.loads, s.bag = dict(step.rares), step.loads, dict(step.bag)
@@ -605,7 +633,7 @@ class MineRunner:
                 await self._set("parado", "mais de 3 h na mina")
                 return GATE_CHECK_S
             await self._sleep(STEP_S)
-        return await self._end(started)
+        return await self._end(started, dropped)
 
     async def _after_off(self) -> float:
         """Chave desligada com a viagem nossa pela metade. Na mina: espera o bilhete acabar sem
@@ -646,7 +674,7 @@ class MineRunner:
         elif len(got.detail) > 2 and got.detail[2] != "0":
             await self._event(f"Mina: Prioridade do AUTO do jogo em {names}")
 
-    async def _end(self, started: float | None) -> float:
+    async def _end(self, started: float | None, dropped: int = 0) -> float:
         """Um bilhete acabou (o jogo tira o herói e mostra o resumo): o que ficou na bag foi para a
         mochila. O próximo bilhete é no próximo passo."""
         s = self.state
@@ -658,8 +686,9 @@ class MineRunner:
         s.bag = {}
         minutes = "" if started is None else f" ({round((self._clock() - started) / 60)} min)"
         tiles = " ## ".join(summary.detail)[:300]
+        thrown = f"; {dropped} pedrinhas jogadas fora (bag cheia)" if dropped else ""
         if started is not None or summary.ok:
-            await self._event(f"Mina: bilhete {s.tickets} acabou{minutes}"
+            await self._event(f"Mina: bilhete {s.tickets} acabou{minutes}{thrown}"
                               + (f": {tiles}" if tiles else ""))  # fmt: skip
         await self._write()
         return 2.0
@@ -680,14 +709,17 @@ class MineRunner:
         trip = {"result": "ok" if s.tickets else cause, "tickets": s.tickets,
                 "used": dict(s.used), "done": [p for p in TICKETS if p in done],
                 "tried": {p: tried[p] for p in TICKETS if p in tried}, "rares": dict(s.rares),
-                "kept": dict(s.kept), "loads": s.loads, "downs": s.downs}  # fmt: skip
+                "kept": dict(s.kept), "loads": s.loads, "downs": s.downs,
+                "dropped": s.dropped}  # fmt: skip
         await self._save_day(day, trip)
         got = ", ".join(f"{n} {k}" for k, n in s.rares.items()) or "nenhuma"
         kept = ", ".join(f"{n} {k}" for k, n in s.kept.items()) or "nenhuma"
         used = " + ".join(f"{n} {TICKET_NAMES[p]}" for p, n in s.used.items() if n)
         await self._event(f"Mina: {cause}; fim da viagem ({s.tickets} bilhetes"
                           + (f": {used}" if used else "") + f", {s.loads} cargas; "
-                          f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas)")  # fmt: skip
+                          f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas"
+                          + (f"; {s.dropped} pedrinhas jogadas fora" if s.dropped else "")
+                          + ")")  # fmt: skip
         if not back:
             # O herói já está numa caçada (o dono levou): a volta não é mais nossa.
             self.active = False
@@ -762,6 +794,7 @@ class MineRunner:
         s.rares, s.bag, s.kept, s.used = {}, {}, {}, {}
         s.empty = [p for p in TICKETS if p in done + tried]
         s.tickets, s.loads, s.downs, s.portal, s.ticket = 0, 0, 0, "", ""
+        s.dropped, s.drops = 0, 0
         self._enter_why = ""
         async with self._ui_lock:
             await self._mine.hook(reset="trip")
@@ -814,8 +847,9 @@ class MineRunner:
                                        if isinstance(used.get(p), int)}  # fmt: skip
                 if isinstance(empty, list):
                     self.state.empty = [p for p in TICKETS if p in empty]
-                ticket = progress.get("ticket")
+                ticket, dropped = progress.get("ticket"), progress.get("dropped")
                 self.state.ticket = ticket if ticket in TICKETS else ""
+                self.state.dropped = dropped if isinstance(dropped, int) else 0
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
@@ -874,7 +908,7 @@ class MineRunner:
                 "accounts": self._days, "now_until": self._now_until,
                 "spot": asdict(self._spot) if self._spot else None,
                 "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs, "used": s.used,
-                         "empty": s.empty, "ticket": s.ticket}}  # fmt: skip
+                         "empty": s.empty, "ticket": s.ticket, "dropped": s.dropped}}  # fmt: skip
         await asyncio.to_thread(write_json_atomic, self._day_path, data)
 
     async def _set(self, state: str, reason: str) -> None:

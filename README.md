@@ -272,6 +272,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     com o saldo de diamante do HUD cobrindo o preço e o preço até 10 (mais caro: não compra). O
     Entrar com ele pede "USAR O BILHETE DOURADO?": a rotina confirma "USAR DOURADO" só quando foi
     ela que escolheu o dourado. Sem diamante, o dourado fica para amanhã e a viagem volta.
+  - **Bag cheia no vermelho** (dono, 17/12: "sempre que a bag no portal vermelho encher ... o
+    keeper precisa desprezar as pedrinhas comuns, para caber mais pedra rara" e "somente no
+    portal vermelho (ticket dourado ou comum)"): a bag conta casas (a placa "Bag 27/28"; muda por
+    conta e por portal: a mesma conta tinha 42 no azul e 28 a 30 no vermelho), com até 300
+    pedrinhas por casa e uma casa por rara. Na Praça, a cada 5 s: com 2 casas livres ou menos,
+    abre a bag, clica numa pilha de Pedrinha da Mina ("Clique para jogar fora"), põe a quantidade
+    das menores pilhas que deixam 4 casas livres (mais 30, as que chegam durante a pergunta) e
+    confirma "Jogar fora" (visto ao vivo: 6/30 → 5/30). Raras, Cristal Bruto, Coração e as casas
+    de ampliar a bag nunca. No azul a bag não joga nada fora ("nada se perde"). O primeiro
+    descarte de cada bilhete vira evento; o total vai no fim do bilhete e da viagem.
   - **Prioridade dos minérios** (dono, 13/12: "fazer as toogles seguir prioridade por ordem. ex.
     1 - cristal bruto 2 - ambar"): os ligados numerados no painel, com setas; ligar põe no fim. As
     raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo do ciclo, as

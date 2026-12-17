@@ -601,6 +601,100 @@ AUTO_ON_JS = """async () => {
   return {ok: true};
 }"""
 
+# Bag cheia no vermelho (17/12, dono: "sempre que a bag no portal vermelho encher ... quase encher
+# ou chegar próximo de encher, o keeper precisa desprezar as pedrinhas comuns, para caber mais pedra
+# rara"; "≤2 livres → deixa 4"). A bag conta pilhas: cada `.mnCell` é uma casa (pedrinha até 300
+# por casa; cada rara a sua) e a placa diz "Bag 1/28" (as casas mudam por conta e por portal: 42 no
+# azul, 28 no vermelho na mesma conta). Só na Praça a célula vira botão (`.mnCell.tap`, "Clique
+# para jogar fora: Pedrinha da Mina"; no azul "nada se perde"); o clique abre "JOGAR FORA" com a
+# quantidade (`input.slNumInput`, padrão: tudo) e `.slBtn-danger` "Jogar fora" (visto ao vivo: 10
+# de 168 saíram; com 182 + 30 de 3 pilhas, a bag foi de 4/30 para 3/30). Joga fora só a Pedrinha da
+# Mina: as menores pilhas que liberam as casas que faltam para ficar com `keep` livres. Raras,
+# Cristal Bruto, Coração e as casas `.next` ("Ampliar a bag da praça") nunca.
+DISCARD_JS = """async ({below, keep, margin}) => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const cls = document.documentElement.classList;
+  if (!cls.contains('slInMine') || cls.contains('slMinePve')) {
+    return {ok: false, why: 'fora_da_praca'};
+  }
+  const plate = document.querySelector('button.mnBagB');
+  const m = text(plate).match(/(\\d+)\\s*\\/\\s*(\\d+)/);
+  if (!m) return {ok: false, why: 'sem_bag'};
+  const used = Number(m[1]);
+  const total = Number(m[2]);
+  const free = total - used;
+  const at = used + '/' + total;
+  if (free > below) return {ok: true, why: 'folga', detail: ['0', at]};
+  let bag = document.querySelector('aside.mnBag');
+  const opened = !vis(bag);
+  if (opened) {
+    plate.click();
+    for (let i = 0; i < 10 && !vis(bag); i += 1) {
+      await sl(200);
+      bag = document.querySelector('aside.mnBag');
+    }
+    if (!vis(bag)) return {ok: false, why: 'sem_bag_aberta', detail: ['0', at]};
+  }
+  const close = () => {
+    const b = document.querySelector('aside.mnBag');
+    const x = b && b.querySelector('header button');
+    if (opened && x) x.click();
+  };
+  const stone = (c) => /pedrinha-da-mina\\.png/.test((c.querySelector('img') || {}).src || '')
+    && /Pedrinha da Mina/.test(c.title || '');
+  const cells = [...bag.querySelectorAll('.mnGrid .mnCell.tap')].filter(stone);
+  const qty = (c) => parseInt(text(c.querySelector('b')).replace(/\\D/g, ''), 10) || 0;
+  const piles = cells.map(qty).filter((n) => n > 0).sort((a, b) => a - b);
+  const need = Math.max(1, keep - free);
+  const piles0 = piles.slice(0, need).reduce((a, n) => a + n, 0);
+  if (!piles0) { close(); return {ok: false, why: 'sem_pedrinha', detail: ['0', at]}; }
+  // As pedrinhas seguem entrando enquanto a pergunta está aberta: um tanto a mais (`margin`) para a
+  // pilha pequena sair inteira (ao vivo, 182 + 30: a casa saiu e 30 vieram de uma pilha cheia).
+  const total0 = cells.map(qty).reduce((a, n) => a + n, 0);
+  const drop = Math.min(total0, piles0 + margin);
+  cells[0].click();
+  let ask = null;
+  for (let i = 0; i < 10 && !ask; i += 1) {
+    await sl(200);
+    ask = [...document.querySelectorAll('.slModal')].filter(vis)
+      .find((x) => /JOGAR FORA/i.test(x.innerText)) || null;
+  }
+  if (!ask) { close(); return {ok: false, why: 'sem_pergunta', detail: ['0', at]}; }
+  const cancel = () => {
+    const c = [...ask.querySelectorAll('button')].find((b) => /^Cancelar$/i.test(text(b)));
+    if (c) c.click();
+  };
+  const input = ask.querySelector('input.slNumInput');
+  const item = text(ask.querySelector('.mnDiscard .it b'));
+  if (!input || item !== 'Pedrinha da Mina' || Number(input.max) < drop) {
+    cancel();
+    close();
+    const max = input ? input.max : '?';
+    return {ok: false, why: 'pergunta_estranha', detail: ['0', at, item + ' max ' + max]};
+  }
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  set.call(input, String(drop));
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  await sl(200);
+  if (input.value !== String(drop)) {
+    cancel();
+    close();
+    return {ok: false, why: 'quantidade_nao_pegou', detail: ['0', at, input.value]};
+  }
+  const go = [...ask.querySelectorAll('button.slBtn-danger')]
+    .find((b) => /^Jogar fora$/i.test(text(b)));
+  if (!go) { cancel(); close(); return {ok: false, why: 'sem_jogar_fora', detail: ['0', at]}; }
+  go.click();
+  await sl(1200);
+  const after = text(plate).match(/(\\d+)\\s*\\/\\s*(\\d+)/);
+  close();
+  const now = after ? after[1] + '/' + after[2] : '?';
+  return {ok: true, why: 'jogou', detail: [String(drop), at, now]};
+}"""
+
 # Caído na Praça (PvP). Visto em 08/12 (caiu 2 vezes seguidas para o mesmo caçador, Nv 463, ~1 min
 # depois de renascer na mesma sala): `.slPvpDownBox.mnDown` "VOCÊ CAIU | DERRUBADO POR | ... | CAIU
 # DA SUA BAG | ..." com `.mnDownRise` (Renascer), `.mnDownSwap` ("Trocar de sala em 29s", desligado
@@ -741,6 +835,13 @@ class MineUI:
 
     async def close_panel(self) -> Result:
         return _result(await self._page.evaluate(CLOSE_PANEL_JS))
+
+    async def discard(self, below: int, keep: int, margin: int = 30) -> Result:
+        """No vermelho, com `below` casas livres ou menos, joga fora as pedrinhas que liberam casas
+        para ficar com `keep` livres (mais `margin`, as que chegam durante a pergunta). `detail`:
+        [quantas, bag antes, bag depois]."""
+        arg = {"below": below, "keep": keep, "margin": margin}
+        return _result(await self._page.evaluate(DISCARD_JS, arg))
 
     async def auto_on(self) -> Result:
         return _result(await self._page.evaluate(AUTO_ON_JS))

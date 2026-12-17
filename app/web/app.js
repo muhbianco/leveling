@@ -753,7 +753,7 @@ function renderMine(n) {
   const where = PORTAL_NAMES[n.portal] || "";
   const portal = where ? ` (${n.ticket === "gold" ? `dourado no ${where}` : where})` : "";
   $("mine-trip").textContent = n.active
-    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas`
+    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas${n.dropped ? ` · ${fmtInt(n.dropped)} pedrinhas jogadas fora` : ""}`
     : "—";
   const t = n.last_trip || {};
   const used = Object.entries(t.used || {})

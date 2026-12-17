@@ -761,3 +761,136 @@ def test_a_rare_below_the_crystal_is_taken_only_when_close(tmp_path: Path) -> No
     assert out["c1"] == [[4200, 3070]]
     assert out["close"]["phase"] == "ambar x2 (2 cargas até a rubra em 299s)"
     assert out["clicks"] == [[3800, 3170]]
+
+
+# A bag da Praça (17/12, ao vivo): a placa "Bag 27/28", a `aside.mnBag` com uma `.mnCell.tap` por
+# pilha ("Clique para jogar fora: Pedrinha da Mina") e as casas `.next` ("Ampliar a bag da
+# praça"); o clique numa pilha abre "JOGAR FORA" com `input.slNumInput` (padrão: tudo) e
+# `.slBtn-danger` "Jogar fora".
+_BAG = (
+    _EL
+    + """
+globalThis.setTimeout = (f) => { f(); return 0; };
+class HTMLInputElement extends El {
+  dispatchEvent(e) { log.push('evento:' + e.type); }
+}
+Object.defineProperty(HTMLInputElement.prototype, 'value', {
+  get() { return this._v; },
+  set(v) { this._v = String(v); log.push('valor:' + v); },
+});
+globalThis.HTMLInputElement = HTMLInputElement;
+globalThis.Event = class { constructor(t) { this.type = t; } };
+const st = {pve: false, used: 27, total: 28, open: false, modal: false, thrown: 0,
+  piles: [['pedrinha-da-mina', 'Pedrinha da Mina', 300], ['pedra-rubra', 'Pedra Rubra', 3],
+    ['pedrinha-da-mina', 'Pedrinha da Mina', 300], ['pedrinha-da-mina', 'Pedrinha da Mina', 300],
+    ['pedrinha-da-mina', 'Pedrinha da Mina', 120]], asked: null};
+globalThis.document = {documentElement: {classList: {contains: (c) =>
+  c === 'slInMine' || (c === 'slMinePve' && st.pve)}}};
+const plate = tagged('button', 'mnP mnBagB', '',
+  {onclick: () => { log.push('abrir'); st.open = true; }});
+Object.defineProperty(plate, 'text', {get: () => 'Bag ' + st.used + '/' + st.total + ' I'});
+const x = tagged('button', '', '✕', {onclick: () => { log.push('fechar'); st.open = false; }});
+const header = tagged('header', '', '', {kids: [x]});
+const cells = () => st.piles.map(([id, name, n], i) => {
+  const img = tagged('img', '', '');
+  img.src = 'https://x/assets/items/mmorpg-v1/mineracao/' + id + '.png';
+  return tagged('div', 'mnCell tap', '', {attrs: {}, kids: [img, tagged('b', '', String(n))],
+    onclick: () => { log.push('celula:' + id); st.asked = st.piles[i]; st.modal = true; }});
+});
+const grid = tagged('div', 'mnGrid', '');
+Object.defineProperty(grid, 'kids', {get: () => {
+  const cs = cells();
+  cs.forEach((c, i) => { c.title = 'Clique para jogar fora: ' + st.piles[i][1]; });
+  return [...cs, tagged('div', 'mnCell next', '')];
+}});
+const bag = tagged('aside', 'mnBag', '', {kids: [header, grid]});
+bag.getBoundingClientRect = () => ({width: st.open ? 100 : 0});
+const input = new HTMLInputElement('slNumInput', '');
+input.tag = 'input';
+const cancel = tagged('button', 'slBtn slBtn-secondary', 'Cancelar',
+  {onclick: () => { log.push('cancelar'); st.modal = false; }});
+const go = tagged('button', 'slBtn slBtn-danger', 'Jogar fora', {onclick: () => {
+  log.push('jogar-fora:' + input.value);
+  st.modal = false;
+  st.thrown = Number(input.value);
+  st.used -= 2;
+}});
+const nameB = tagged('b', '', '');
+Object.defineProperty(nameB, 'text', {get: () => (st.asked ? st.asked[1] : '')});
+const it = tagged('div', 'it', '', {kids: [nameB]});
+const disc = tagged('div', 'mnDiscard', '', {kids: [it, input]});
+const ask = tagged('div', 'slModal slModalScroll', 'JOGAR FORA', {kids: [disc, cancel, go]});
+ask.querySelector = (sel) => {
+  if (sel === 'input.slNumInput') return input;
+  if (sel === '.mnDiscard .it b') return nameB;
+  throw new Error('seletor inesperado: ' + sel);
+};
+El.prototype.querySelector = function (sel) {
+  if (sel === 'img') return this.kids.find((k) => k.tag === 'img') || null;
+  if (sel === 'b') return this.kids.find((k) => k.tag === 'b') || null;
+  if (sel === 'header button') return x;
+  return this.querySelectorAll(sel)[0] || null;
+};
+document.querySelector = (sel) => {
+  if (sel === 'button.mnBagB') return plate;
+  if (sel === 'aside.mnBag') return bag;
+  throw new Error('seletor inesperado: ' + sel);
+};
+document.querySelectorAll = (sel) => {
+  if (sel === '.slModal') {
+    if (!st.modal) return [];
+    const total = st.piles.filter((p) => p[0] === st.asked[0]).reduce((a, p) => a + p[2], 0);
+    input.max = String(total);
+    input._v = String(total);
+    return [ask];
+  }
+  throw new Error('seletor inesperado: ' + sel);
+};
+bag.querySelectorAll = (sel) => {
+  if (sel === '.mnGrid .mnCell.tap') return grid.kids.filter((c) => c.cls.has('tap'));
+  throw new Error('seletor inesperado: ' + sel);
+};
+"""
+)
+
+
+def _discard(tmp_path: Path, setup: str) -> dict[str, Any]:
+    arg = json.dumps({"below": 2, "keep": 4, "margin": 30})
+    return _run(tmp_path, _BAG + setup + f"\n({mine_ui.DISCARD_JS})({arg})"
+                ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
+
+
+def test_red_bag_throws_the_smallest_pedrinha_piles(tmp_path: Path) -> None:
+    # 27/28: faltam 3 casas para ficar com 4 livres: as 3 menores pilhas de pedrinha (120 + 300 +
+    # 300) e mais 30, as que chegam durante a pergunta. A rubra nem é olhada.
+    out = _discard(tmp_path, "")
+    assert out["log"] == ["abrir", "celula:pedrinha-da-mina", "valor:750", "evento:input",
+                          "evento:change", "jogar-fora:750", "fechar"]  # fmt: skip
+    assert out["r"] == {"ok": True, "why": "jogou", "detail": ["750", "27/28", "25/28"]}
+
+
+def test_red_bag_with_room_is_left_alone(tmp_path: Path) -> None:
+    out = _discard(tmp_path, "st.used = 25;")
+    assert out["r"] == {"ok": True, "why": "folga", "detail": ["0", "25/28"]}
+    assert out["log"] == []
+    # Com a bag já aberta (pelo dono), joga fora e deixa aberta.
+    out = _discard(tmp_path, "st.used = 26; st.open = true;")
+    assert out["r"]["why"] == "jogou" and out["r"]["detail"][0] == "450"
+    assert "abrir" not in out["log"] and "fechar" not in out["log"]
+
+
+def test_blue_bag_is_never_touched_by_the_script(tmp_path: Path) -> None:
+    out = _discard(tmp_path, "st.pve = true;")
+    assert out["r"] == {"ok": False, "why": "fora_da_praca"} and out["log"] == []
+
+
+def test_only_pedrinha_is_ever_thrown(tmp_path: Path) -> None:
+    # Sem pedrinha (bag de raras): nada a fazer.
+    out = _discard(tmp_path, "st.piles = st.piles.filter((p) => p[0] !== 'pedrinha-da-mina');")
+    assert out["r"]["why"] == "sem_pedrinha"
+    assert not any(x.startswith(("celula", "jogar-fora")) for x in out["log"])
+    # A pergunta de outra pedra (o clique pegou outra casa): cancela.
+    out = _discard(tmp_path, "nameB.text; Object.defineProperty(nameB, 'text', "
+                   "{get: () => 'Pedra Rubra'});")  # fmt: skip
+    assert out["r"]["why"] == "pergunta_estranha"
+    assert "cancelar" in out["log"] and not any(x.startswith("jogar-fora") for x in out["log"])

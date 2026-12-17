@@ -55,6 +55,9 @@ class Game:
     red_tickets: int = 1
     blue_tickets: int = 0
     gold_tickets: int = 0
+    # A bag da Praça (17/12): o que cada olhada responde (na ordem; vazia: "folga").
+    bag_answers: list[dict[str, Any]] = field(default_factory=list)
+    discard_calls: list[tuple[bool, dict[str, Any]]] = field(default_factory=list)
     diamonds: int = 0
     gold_price: int = 10
     ticket_s: float = 3600.0
@@ -162,6 +165,11 @@ class Game:
             self.entered_at = self.clock.now + self.enter_delay
             self.entry_steps, self.entries = self.steps, self.entries + 1
             return {"ok": True, "why": "Entrar 400+ · 1h", "detail": ["Entrar 400+ · 1h", "1"]}
+        if script == mui.DISCARD_JS:
+            self.discard_calls.append((self.pvp, arg))
+            if self.bag_answers:
+                return self.bag_answers.pop(0)
+            return {"ok": True, "why": "folga", "detail": ["0", "3/28"]}
         if script == mui.PRIO_JS:
             changed = self.prio != arg["order"]
             self.calls.append("prio:" + ",".join(arg["order"]))
@@ -1096,3 +1104,57 @@ async def test_flags_keep_the_gold_settings(tmp_path: Path) -> None:
     await flags.set(mine_gold_count=3, mine_gold_portal="red")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["mine_gold_count"] == 3 and saved["mine_gold_portal"] == "red"
+
+
+# --- bag cheia no vermelho (17/12) -------------------------------------------------------------
+# Dono: "sempre que a bag no portal vermelho encher ... o keeper precisa desprezar as pedrinhas
+# comuns, para caber mais pedra rara" e "desprezo somente no portal vermelho (ticket dourado ou
+# comum, mas somente no vermelho)".
+
+
+async def test_red_bag_throws_pedrinhas_away_when_almost_full(make: Any) -> None:
+    w = make(flags='{"mine": true}', ticket_s=60.0)
+    w.game.bag_answers = [
+        {"ok": True, "why": "jogou", "detail": ["630", "27/28", "25/28"]},
+        {"ok": True, "why": "folga", "detail": ["0", "25/28"]},
+        {"ok": True, "why": "jogou", "detail": ["310", "26/28", "24/28"]},
+    ]
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.discard_calls
+    assert calls and all(pvp for pvp, _ in calls)
+    assert calls[0][1] == {"below": 2, "keep": 4, "margin": 30}
+    assert w.runner.state.last_trip["dropped"] == 940
+    msgs = events(w)
+    # Um aviso no primeiro descarte do bilhete; o total no fim do bilhete e da viagem.
+    assert sum("joguei fora" in m for m in msgs) == 1
+    assert "Mina: bag quase cheia na Praça (27/28): joguei fora 630 pedrinhas (25/28)" in msgs
+    assert any("bilhete 1 acabou" in m and "940 pedrinhas jogadas fora" in m for m in msgs)
+    assert any("fim da viagem" in m and "940 pedrinhas jogadas fora" in m for m in msgs)
+
+
+async def test_blue_bag_is_never_touched(make: Any) -> None:
+    w = make(flags='{"mine_blue": true, "mine_gold": true}', blue_tickets=1, gold_tickets=1,
+             ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls.count("enter-gold-blue") == 1 and w.game.discard_calls == []
+
+
+async def test_gold_ticket_in_the_red_portal_also_throws_pedrinhas(make: Any) -> None:
+    w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', gold_tickets=1,
+             ticket_s=30.0)  # fmt: skip
+    w.game.bag_answers = [{"ok": True, "why": "jogou", "detail": ["300", "26/28", "25/28"]}]
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.discard_calls and w.runner.state.last_trip["dropped"] == 300
+
+
+async def test_a_failed_throw_is_reported_once(make: Any) -> None:
+    w = make(flags='{"mine": true}', ticket_s=30.0)
+    w.game.bag_answers = [{"ok": False, "why": "sem_pergunta", "detail": ["0", "27/28"]}] * 4
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    msgs = events(w)
+    assert sum("não joguei pedrinha fora (sem_pergunta)" in m for m in msgs) == 1
+    assert w.runner.state.last_trip["dropped"] == 0
