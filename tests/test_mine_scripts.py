@@ -74,8 +74,8 @@ const tagged = (tag, cls, text, opts) => {
 _PANEL = (
     _EL
     + """
-const st = {gate: 'pve', room: 2, ticket: 'blue', red: 3, blue: 2, panelOpen: false,
-  entered: false, modal: null};
+const st = {gate: 'pve', room: 2, ticket: 'blue', red: 3, blue: 2, gold: 2, dia: 12, price: 10,
+  panelOpen: false, entered: false, modal: null};
 const portalBlue = tagged('button', 'pgC b', 'Portal azul', {attrs: {'aria-checked': 'true'},
   onclick: () => { log.push('portal:azul'); st.gate = 'pve'; }});
 const portalRed = tagged('button', 'pgC r', 'Portal vermelho', {attrs: {'aria-checked': 'false'},
@@ -86,17 +86,25 @@ const rooms = [0, 1, 2].map((i) => {
     {kids: you, attrs: {'aria-pressed': 'false'},
       onclick: () => { log.push('sala:' + i); st.room = i; }});
 });
-const count = (kind) => (kind === 'red' ? st.red : kind === 'blue' ? st.blue : 2);
+const count = (kind) => (kind === 'red' ? st.red : kind === 'blue' ? st.blue : st.gold);
 const tk = (kind) => tagged('button', 'pgTkC ' + kind, kind, {attrs: {'aria-pressed': 'false'},
   kids: [tagged('span', 'x', '\\u00d7' + count(kind))],
   onclick: () => { log.push('bilhete:' + kind); st.ticket = kind; }});
 const tickets = {blue: tk('blue'), gold: tk('gold'), red: tk('red')};
-const buy = tagged('button', 'pgTkBuy', 'Comprar dourado 10', {onclick: () => log.push('COMPROU')});
+// 17/12, ao vivo: o botão pede "Comprar o bilhete de hoje por 10 diamantes?" [Cancelar]
+// [COMPRAR]; comprado, a seção é redesenhada (a velha fica com a contagem de antes).
+const buy = tagged('button', 'pgTkBuy', 'Comprar dourado 10', {onclick: () => {
+  log.push('comprar?');
+  st.modal = 'compra';
+}});
 const go = tagged('button', 'goGate', 'Entrar', {onclick: () => {
   log.push('entrar:' + st.gate + ':' + st.room + ':' + st.ticket);
-  if (st.ticket === 'gold' || st.room < 2) st.modal = 'confirmar';
+  if (st.room < 2 && st.gate === 'pvp') st.modal = 'invadir';
+  else if (st.ticket === 'gold') st.modal = 'dourado';
   else st.entered = true;
 }});
+const dia = tagged('span', 'slMoney slMoneyDia', '');
+Object.defineProperty(dia, 'text', {get: () => String(st.dia)});
 const sync = () => {
   portalBlue.attrs['aria-checked'] = String(st.gate === 'pve');
   portalRed.attrs['aria-checked'] = String(st.gate === 'pvp');
@@ -107,15 +115,26 @@ const sync = () => {
       || count(k) < 1;
     b.kids[0].text = '\\u00d7' + count(k);
   }
-  go.text = st.gate === 'pvp' ? (st.room < 2 ? 'Entrar | invadir · 10 min' : 'Entrar | 400+ · 1h')
-    : 'Entrar | 2h de mina';
+  go.text = st.ticket === 'gold' ? 'Entrar | 1h de mina'
+    : st.gate === 'pvp' ? (st.room < 2 ? 'Entrar | invadir · 10 min' : 'Entrar | 400+ · 1h')
+      : 'Entrar | 2h de mina';
 };
-const section = tagged('section', 'pg pg3', '', {kids: []});
-Object.defineProperty(section, 'dataset', {get: () => ({gate: st.gate})});
-Object.defineProperty(section, 'kids', {get: () => {
-  sync();
-  return [...(st.gate === 'pvp' ? rooms : []), ...Object.values(tickets), buy, go];
-}});
+const makeSection = () => {
+  const sec = tagged('section', 'pg pg3', '', {kids: []});
+  let frozen = null;
+  sec.freeze = () => {
+    frozen = Object.values(tickets).map((b) => tagged('button', [...b.cls].join(' '), b.text,
+      {attrs: {...b.attrs}, kids: [tagged('span', 'x', b.kids[0].text)]}));
+  };
+  Object.defineProperty(sec, 'dataset', {get: () => ({gate: st.gate})});
+  Object.defineProperty(sec, 'kids', {get: () => {
+    if (frozen) return frozen;
+    sync();
+    return [...(st.gate === 'pvp' ? rooms : []), ...Object.values(tickets), buy, go];
+  }});
+  return sec;
+};
+let section = makeSection();
 const tab = tagged('button', '', 'ENTRAR', {onclick: () => log.push('aba:entrar')});
 const tabs = tagged('div', 'mnTabs', '', {kids: [tab]});
 const panel = tagged('div', 'slWin slPanel-mining', '', {kids: []});
@@ -126,16 +145,43 @@ const item = tagged('button', 'slHudDrawerItem', 'Mineração\\nA mina, as picar
   {onclick: () => { log.push('menu'); st.panelOpen = true; }});
 const back = tagged('button', '', 'Voltar',
   {onclick: () => { log.push('voltar'); st.modal = null; }});
-const modal = tagged('div', 'slModal', 'Usar o Bilhete Dourado?', {kids: [back]});
+const invade = tagged('div', 'slModal', 'Invadir a sala de baixo?', {kids: [back]});
+// 17/12, ao vivo: "USAR O BILHETE DOURADO? ... Usar agora no Portal azul (1h)?" [Cancelar]
+// [USAR DOURADO].
+const cancel = tagged('button', 'slBtn slBtn-secondary', 'Cancelar',
+  {onclick: () => { log.push('cancelar'); st.modal = null; }});
+const use = tagged('button', 'slBtn slBtn-primary', 'USAR DOURADO',
+  {onclick: () => { log.push('usar-dourado'); st.modal = null; st.gold -= 1; st.entered = true; }});
+const goldAsk = tagged('div', 'slModal slModalScroll',
+  'USAR O BILHETE DOURADO? Ele vale em qualquer portal. Usar agora no Portal azul (1h)?',
+  {kids: [cancel, use]});
+const confirmBuy = tagged('button', 'slBtn slBtn-primary', 'COMPRAR', {onclick: () => {
+  log.push('COMPROU');
+  st.modal = null;
+  if (st.dia >= st.price) {
+    st.dia -= st.price;
+    st.gold += 1;
+    sync();
+    section.freeze();
+    section = makeSection();
+  }
+}});
+const buyAsk = tagged('div', 'slModal slModalScroll', '', {kids: [cancel, confirmBuy]});
+Object.defineProperty(buyAsk, 'text', {get: () => 'COMPRAR 1 Comprar o bilhete de hoje por '
+  + st.price + ' diamantes? Ele é vinculado.'});
 globalThis.document = {
   querySelector: (sel) => {
     if (sel === '.slWin.slPanel-mining') return st.panelOpen ? panel : null;
+    if (sel === '.slMoneyDia') return dia;
     throw new Error('seletor inesperado: ' + sel);
   },
   querySelectorAll: (sel) => {
     if (sel === 'button.slHudDockBtn') return [dock];
     if (sel === 'button.slHudDrawerItem') return [item];
-    if (sel === '.slModal') return st.modal ? [modal] : [];
+    if (sel === '.slModal') {
+      const modals = {dourado: goldAsk, compra: buyAsk, invadir: invade};
+      return st.modal ? [modals[st.modal]] : [];
+    }
     throw new Error('seletor inesperado: ' + sel);
   },
 };
@@ -144,8 +190,9 @@ globalThis.setTimeout = (f) => { f(); return 0; };
 )
 
 
-def _enter(tmp_path: Path, setup: str, portal: str = "red") -> dict[str, Any]:
-    arg = json.dumps({"benign": "CHAVE LIBERADA", "portal": portal})
+def _enter(tmp_path: Path, setup: str, portal: str = "red", gold: bool = False) -> dict[str, Any]:
+    arg = json.dumps({"benign": "CHAVE LIBERADA", "portal": portal, "gold": gold, "buy": gold,
+                      "maxPrice": mine_ui.GOLD_PRICE_MAX})  # fmt: skip
     return _run(tmp_path, _PANEL + setup + f"\n({mine_ui.ENTER_JS})({arg})"
                 ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
 
@@ -155,7 +202,7 @@ def test_red_portal_is_entered_in_the_own_room_with_the_red_ticket(tmp_path: Pat
     assert out["log"] == ["dock", "menu", "aba:entrar", "portal:vermelho", "bilhete:red",
                           "entrar:pvp:2:red"]  # fmt: skip
     assert out["r"] == {"ok": True, "why": "Entrar | 400+ · 1h",
-                        "detail": ["Entrar | 400+ · 1h", "3"]}  # fmt: skip
+                        "detail": ["Entrar | 400+ · 1h", "3", "0"]}  # fmt: skip
     assert out["st"]["entered"] is True and "COMPROU" not in out["log"]
 
 
@@ -175,11 +222,42 @@ def test_blue_portal_is_entered_with_the_blue_ticket(tmp_path: Path) -> None:
     out = _enter(tmp_path, "st.panelOpen = true; st.gate = 'pvp'; st.ticket = 'red';", "blue")
     assert out["log"] == ["aba:entrar", "portal:azul", "bilhete:blue", "entrar:pve:2:blue"]
     assert out["r"] == {"ok": True, "why": "Entrar | 2h de mina",
-                        "detail": ["Entrar | 2h de mina", "2"]}  # fmt: skip
+                        "detail": ["Entrar | 2h de mina", "2", "0"]}  # fmt: skip
     # Sem bilhete azul: não entra (e não compra o Dourado).
     out = _enter(tmp_path, "st.blue = 0;", "blue")
     assert out["r"]["ok"] is False and out["r"]["why"] == "sem_bilhete_azul"
     assert not any(x.startswith("entrar") for x in out["log"]) and "COMPROU" not in out["log"]
+
+
+def test_gold_ticket_is_used_only_when_asked(tmp_path: Path) -> None:
+    # 17/12: com `gold`, o Dourado da bolsa e o "USAR DOURADO" da confirmação.
+    out = _enter(tmp_path, "st.panelOpen = true;", "blue", gold=True)
+    assert out["log"] == ["aba:entrar", "bilhete:gold", "entrar:pve:2:gold", "usar-dourado"]
+    assert out["r"] == {"ok": True, "why": "Entrar | 1h de mina",
+                        "detail": ["Entrar | 1h de mina", "2", "0"]}  # fmt: skip
+    assert out["st"]["gold"] == 1 and out["st"]["dia"] == 12 and "COMPROU" not in out["log"]
+    # No vermelho, na sala da faixa.
+    out = _enter(tmp_path, "", "red", gold=True)
+    assert out["log"][-3:] == ["bilhete:gold", "entrar:pvp:2:gold", "usar-dourado"]
+
+
+def test_gold_is_bought_with_diamonds_only_when_missing(tmp_path: Path) -> None:
+    out = _enter(tmp_path, "st.panelOpen = true; st.gold = 0;", "blue", gold=True)
+    assert out["log"] == ["aba:entrar", "comprar?", "COMPROU", "bilhete:gold",
+                          "entrar:pve:2:gold", "usar-dourado"]  # fmt: skip
+    assert out["r"]["ok"] is True and out["r"]["detail"] == ["Entrar | 1h de mina", "1", "10"]
+    assert out["st"]["dia"] == 2 and out["st"]["gold"] == 0
+    # Sem diamante bastante: nem clica em comprar.
+    out = _enter(tmp_path, "st.gold = 0; st.dia = 9;", "blue", gold=True)
+    assert out["r"] == {"ok": False, "why": "sem_diamante", "detail": ["9", "10", "0"]}
+    assert "comprar?" not in out["log"] and not any(x.startswith("entrar") for x in out["log"])
+    # Mais caro que os 10 combinados com o dono: não compra (nem pelo botão, nem pela pergunta).
+    out = _enter(tmp_path, "st.gold = 0; st.dia = 500; st.price = 50;"
+                 " buy.text = 'Comprar dourado 50';", "blue", gold=True)  # fmt: skip
+    assert out["r"]["why"] == "preco_mudou" and "comprar?" not in out["log"]
+    out = _enter(tmp_path, "st.gold = 0; st.dia = 500; st.price = 50;", "blue", gold=True)
+    assert out["r"]["why"] == "preco_mudou" and out["log"][-1] == "cancelar"
+    assert "COMPROU" not in out["log"] and out["st"]["dia"] == 500
 
 
 def test_an_unexpected_confirmation_is_cancelled(tmp_path: Path) -> None:

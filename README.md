@@ -194,8 +194,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
     (`mine_blue`; 13/12): uma viagem por dia à mina, de madrugada, com todos os bilhetes vermelhos
     e depois todos os azuis; a **Prioridade dos minérios** (`mine_prio`: os ligados em ordem, de
-    rubra, lunar, âmbar e cristal; padrão nessa ordem, pelo menos um) diz o que minerar (ver "Mina"
-    abaixo).
+    rubra, lunar, âmbar e cristal; padrão nessa ordem, pelo menos um) diz o que minerar; **Mina
+    com dourado** (`mine_gold`, com `mine_gold_count` de 1 a 10 por dia e `mine_gold_portal` azul
+    ou vermelho; 17/12) usa bilhetes dourados depois dos do dia (ver "Mina" abaixo).
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -254,12 +255,23 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     - O arquivo de antes de 10/12 não diz de qual conta era o dia, então não segura nenhuma.
   - **Entrada:** sai da caçada (guarda qual, como as masmorras), abre Mineração → Portal vermelho,
     a sala da própria faixa (nunca a de baixo, que entra como invasor) e um bilhete vermelho; no
-    azul, Portal azul e um bilhete azul (sem sala). Nunca compra bilhete nem usa o Dourado.
+    azul, Portal azul e um bilhete azul (sem sala). O Dourado só com a chave dele (abaixo); nunca
+    compra bilhete vermelho ou azul.
   - **Todos os bilhetes** (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
     grupo"): cada um até o fim (dono: "3 rubras eh pouco. vamos jogar até o fim"); acabou um,
     fecha o resumo e entra com o próximo: os vermelhos (chave Mina vermelha) e depois os azuis
     (chave Mina azul). Portal sem bilhete (ou que não entrou 3 vezes) fica para amanhã; sem mais
     nenhum, volta. O dia fica feito mesmo sem bilhete nenhum.
+  - **Bilhete dourado** (dono, 17/12: "a toogle vai entrar em qualquer mineracao com ticket
+    dourado ligado. caso a conta nao tenha ticket dourado, fica entendido que precisa comprar.
+    custa 10 diamante. só não vai comprar se não tiver diamante disponivel" e "o keeper deve
+    primeiro consumir as viagens free. e depois usar dourado. mas o usuario decide se vai usar e
+    quantos vai usar"): com a chave Mina com dourado, depois dos bilhetes do dia a viagem entra
+    com o dourado (1h, vale em qualquer portal) no portal escolhido, quantas vezes o painel
+    disser. Sem dourado na conta, compra 1 no botão do painel do jogo ("Comprar dourado 💎10"), só
+    com o saldo de diamante do HUD cobrindo o preço e o preço até 10 (mais caro: não compra). O
+    Entrar com ele pede "USAR O BILHETE DOURADO?": a rotina confirma "USAR DOURADO" só quando foi
+    ela que escolheu o dourado. Sem diamante, o dourado fica para amanhã e a viagem volta.
   - **Prioridade dos minérios** (dono, 13/12: "fazer as toogles seguir prioridade por ordem. ex.
     1 - cristal bruto 2 - ambar"): os ligados numerados no painel, com setas; ligar põe no fim. As
     raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo do ciclo, as

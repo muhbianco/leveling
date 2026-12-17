@@ -47,6 +47,28 @@ class Flags:
     # focar: cristal bruto, ambar, rubro, lunar" e "fazer as toogles seguir prioridade por ordem.
     # ex. 1 - cristal bruto 2 - ambar"): os minérios ligados, o 1º primeiro. Ver `mine.plan`.
     mine_prio: tuple[str, ...] = ORES
+    # Bilhete dourado (17/12, dono: "a toogle vai entrar em qualquer mineracao com ticket dourado
+    # ligado. caso a conta nao tenha ticket dourado, fica entendido que precisa comprar. custa 10
+    # diamante" e "o keeper deve primeiro consumir as viagens free. e depois usar dourado. mas o
+    # usuario decide se vai usar e quantos vai usar"): depois dos bilhetes do dia, `mine_gold_count`
+    # dourados por dia no portal `mine_gold_portal` ("blue" ou "red").
+    mine_gold: bool = False
+    mine_gold_count: int = 1
+    mine_gold_portal: str = "blue"
+
+
+GOLD_MAX = 10  # dourados por dia, no máximo (o seletor do painel)
+
+
+def _gold_count(value: object) -> int:
+    """1 a `GOLD_MAX`; outro valor (arquivo antigo, número fora) volta para 1."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= GOLD_MAX:
+        return 1
+    return value
+
+
+def _gold_portal(value: object) -> str:
+    return value if value in ("blue", "red") else "blue"
 
 
 def _prio(value: object) -> tuple[str, ...]:
@@ -106,6 +128,9 @@ class FlagStore:
                 mine_hour=_hour(raw.get("mine_hour")),
                 mine_blue=raw.get("mine_blue") is True,
                 mine_prio=prio,
+                mine_gold=raw.get("mine_gold") is True,
+                mine_gold_count=_gold_count(raw.get("mine_gold_count")),
+                mine_gold_portal=_gold_portal(raw.get("mine_gold_portal")),
             )
 
     async def set(
@@ -119,6 +144,9 @@ class FlagStore:
         mine_hour: int | None = None,
         mine_blue: bool | None = None,
         mine_prio: Sequence[str] | None = None,
+        mine_gold: bool | None = None,
+        mine_gold_count: int | None = None,
+        mine_gold_portal: str | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -133,6 +161,13 @@ class FlagStore:
                 mine_hour=current.mine_hour if mine_hour is None else _hour(mine_hour),
                 mine_blue=current.mine_blue if mine_blue is None else mine_blue,
                 mine_prio=current.mine_prio if mine_prio is None else _prio(mine_prio),
+                mine_gold=current.mine_gold if mine_gold is None else mine_gold,
+                mine_gold_count=current.mine_gold_count
+                if mine_gold_count is None
+                else _gold_count(mine_gold_count),
+                mine_gold_portal=current.mine_gold_portal
+                if mine_gold_portal is None
+                else _gold_portal(mine_gold_portal),
             )
             if updated != current:
                 now = utcnow_iso()

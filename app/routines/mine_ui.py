@@ -30,6 +30,9 @@ from dataclasses import dataclass, field
 from app.market.ui import BENIGN_MODALS, Page
 from app.routines.dungeon_ui import Result, _result
 
+# Dono, 17/12: o dourado "custa 10 diamante". Preço maior no botão do jogo: não compra.
+GOLD_PRICE_MAX = 10
+
 # Acha o jogo (o SceneManager do Phaser chama `processQueue` a cada quadro: um desvio de 1 quadro
 # guarda o `game` e sai) e assina o `miningPush` do cliente do jogo. Fica em `window.__lvlMine`:
 # os veios e as bolsas no chão (deltas do `room`, `full` = retrato inteiro), a última queda
@@ -353,13 +356,20 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
 # da Praça são `button.pgB` (a da faixa do herói tem `.pgYou` "VOCÊ · Nv 449"; as de baixo têm
 # `.low` "invadir · 10 min"); os bilhetes são `button.pgTkC.blue/.gold/.red` com a quantidade em
 # `.x`; `button.goGate` "Entrar | 400+ · 1h" entra. `portal`: 'red' ou 'blue' (13/12, portal azul
-# na mesma viagem). NUNCA: `.pgTkBuy` (compra o Dourado com diamante), o Dourado, uma sala `.low`.
-ENTER_JS = """async ({benign, portal}) => {
+# na mesma viagem). NUNCA uma sala `.low`. O Dourado ("Dourado x2 · 1h · qualquer portal") e a
+# compra dele (`.pgTkBuy` "Comprar dourado 💎10", title "Comprar 1", que pede "Comprar o bilhete de
+# hoje por 10 diamantes?" [COMPRAR]) só com `gold`/`buy` (17/12, dono: "caso a conta nao tenha
+# ticket dourado, fica entendido que precisa comprar"); o Entrar com ele pede "USAR O BILHETE
+# DOURADO?" [USAR DOURADO]. Sem `gold`, o Dourado nunca é escolhido.
+ENTER_JS = """async ({benign, portal, gold, buy, maxPrice}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
   const red = portal === 'red';
   const name = red ? 'vermelho' : 'azul';
+  let bought = 0;
+  const fail = (why, detail) => ({ok: false, why, detail: [...(detail || ['', '']),
+    String(bought)].slice(-3)});
   const panel = () => document.querySelector('.slWin.slPanel-mining');
   let w = panel();
   if (!w) {
@@ -403,34 +413,86 @@ ENTER_JS = """async ({benign, portal}) => {
     }
     if (own.getAttribute('aria-pressed') !== 'true') { own.click(); await sl(500); }
   }
-  const tk = sec.querySelector(red ? 'button.pgTkC.red' : 'button.pgTkC.blue');
   const count = (b) => parseInt(text(b && b.querySelector('.x')).replace(/\\D/g, ''), 10) || 0;
-  if (!tk || tk.disabled || count(tk) < 1) return {ok: false, why: 'sem_bilhete_' + name};
-  if (tk.getAttribute('aria-pressed') !== 'true') { tk.click(); await sl(500); }
-  const gold = sec.querySelector('button.pgTkC.gold');
-  const goldOn = gold && gold.getAttribute('aria-pressed') === 'true';
-  if (tk.getAttribute('aria-pressed') !== 'true' || goldOn) {
-    return {ok: false, why: 'bilhete_errado'};
+  // A compra redesenha a seção (17/12: a `section.pg` velha ficou com "Dourado x1"): lida de novo.
+  const secNow = () => w.querySelector('section.pg') || sec;
+  const goldTk = () => secNow().querySelector('button.pgTkC.gold');
+  if (gold && count(goldTk()) < 1) {
+    // Sem dourado: compra 1 com diamante (17/12), só com o saldo do HUD (`.slMoneyDia`) cobrindo
+    // o preço do botão e o preço no teto combinado com o dono.
+    if (!buy) return fail('sem_bilhete_dourado');
+    const b = sec.querySelector('.pgTkBuy') || w.querySelector('.pgTkBuy');
+    if (!b || b.disabled) return fail('sem_compra');
+    const price = parseInt(text(b).replace(/\\D/g, ''), 10) || 0;
+    const dia = parseInt(text(document.querySelector('.slMoneyDia')).replace(/\\D/g, ''), 10);
+    if (!price || Number.isNaN(dia)) return fail('sem_preco', [String(dia), String(price)]);
+    if (price > maxPrice) return fail('preco_mudou', [String(dia), String(price)]);
+    if (dia < price) return fail('sem_diamante', [String(dia), String(price)]);
+    b.click();
+    // 17/12, ao vivo: "COMPRAR 1 · Comprar o bilhete de hoje por 10 diamantes? Ele é vinculado."
+    // [Cancelar] [COMPRAR]; comprado, o saldo do HUD cai e o Dourado sobe na hora.
+    for (let i = 0; i < 25 && count(goldTk()) < 1; i += 1) {
+      await sl(300);
+      if (bought) continue;
+      const ask = [...document.querySelectorAll('.slModal')]
+        .filter((m) => vis(m) && /compr/i.test(m.innerText) && /diamante/i.test(m.innerText));
+      if (!ask.length) continue;
+      const m = ask[ask.length - 1];
+      const btn = (re) => [...m.querySelectorAll('button')].find((x) => re.test(text(x)));
+      const pm = text(m).match(/por (\\d+) diamante/i);
+      if (!pm || Number(pm[1]) > maxPrice) {
+        const c = btn(/^(Cancelar|Voltar)$/i);
+        if (c) c.click();
+        return fail('preco_mudou', [String(dia), pm ? pm[1] : '?']);
+      }
+      const ok = btn(/^COMPRAR$/i);
+      if (!ok) return fail('compra_sem_botao', [text(m).slice(0, 120), String(price)]);
+      ok.click();
+      bought = Number(pm[1]);
+    }
+    if (count(goldTk()) < 1) return fail('compra_falhou', [String(dia), String(price)]);
+    sec = secNow();
   }
-  const go = sec.querySelector('button.goGate');
-  if (!go || go.disabled) return {ok: false, why: 'entrar_desligado', detail: [text(go)]};
-  if (/invad/i.test(text(go))) return {ok: false, why: 'sala_de_invasor', detail: [text(go)]};
+  const tk = gold ? goldTk() : sec.querySelector(red ? 'button.pgTkC.red' : 'button.pgTkC.blue');
+  if (!tk || tk.disabled || count(tk) < 1) {
+    return fail(gold ? 'sem_bilhete_dourado' : 'sem_bilhete_' + name);
+  }
+  if (tk.getAttribute('aria-pressed') !== 'true') { tk.click(); await sl(500); }
+  const other = [...secNow().querySelectorAll('button.pgTkC')]
+    .some((b) => b !== tk && b.getAttribute('aria-pressed') === 'true');
+  if (tk.getAttribute('aria-pressed') !== 'true' || other) return fail('bilhete_errado');
+  const go = secNow().querySelector('button.goGate');
+  if (!go || go.disabled) return fail('entrar_desligado', [text(go), '']);
+  if (/invad/i.test(text(go))) return fail('sala_de_invasor', [text(go), '']);
   const label = text(go);
   const left = count(tk);
   go.click();
   await sl(2500);
   const benignRe = new RegExp(benign);
-  const ask = [...document.querySelectorAll('.slModal')]
+  let ask = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText));
+  if (gold && ask.length && /BILHETE DOURADO/i.test(ask[ask.length - 1].innerText)) {
+    // 17/12: "USAR O BILHETE DOURADO? Ele vale em qualquer portal. Usar agora no Portal azul
+    // (1h)? Você ainda tem 2 bilhete(s) do dia deste portal." [Cancelar] [USAR DOURADO].
+    const use = [...ask[ask.length - 1].querySelectorAll('button')]
+      .find((b) => /^USAR DOURADO$/i.test(text(b)));
+    if (use) {
+      use.click();
+      await sl(1500);
+      ask = [...document.querySelectorAll('.slModal')]
+        .filter((m) => vis(m) && !benignRe.test(m.innerText));
+    }
+  }
   if (ask.length) {
-    // Uma confirmação aqui é do Dourado ou de invadir: nunca é a do bilhete do dia.
+    // Uma confirmação aqui (fora a do dourado pedido) é de invadir ou do dourado sem pedir:
+    // nunca é a do bilhete do dia.
     const m = ask[ask.length - 1];
     const back = [...m.querySelectorAll('button')]
       .find((b) => /^(Voltar|Cancelar|N[ãa]o)$/i.test(text(b)));
     if (back) back.click();
-    return {ok: false, why: 'confirmacao_inesperada', detail: [text(m).slice(0, 120)]};
+    return fail('confirmacao_inesperada', [text(m).slice(0, 120), '']);
   }
-  return {ok: true, why: label, detail: [label, String(left)]};
+  return {ok: true, why: label, detail: [label, String(left), String(bought)]};
 }"""
 
 # Prioridade do AUTO (novidade do jogo vista em 13/12, na placa: `button.mnPrio` "Prioridade do
@@ -659,9 +721,12 @@ class MineUI:
     async def rise(self, swap: bool = True, wait_ms: int = 35_000) -> Result:
         return _result(await self._page.evaluate(RISE_JS, {"swap": swap, "waitMs": wait_ms}))
 
-    async def enter(self, portal: str) -> Result:
-        """`portal`: "red" ou "blue"."""
-        arg = {"benign": BENIGN_MODALS, "portal": portal}
+    async def enter(self, portal: str, gold: bool = False, buy: bool = False) -> Result:
+        """`portal`: "red" ou "blue". `gold`: com o bilhete dourado; `buy`: sem nenhum, compra 1
+        (até `GOLD_PRICE_MAX` diamantes, com o saldo cobrindo). `detail`: [botão, quantos havia,
+        diamantes gastos na compra]."""
+        arg = {"benign": BENIGN_MODALS, "portal": portal, "gold": gold, "buy": buy,
+               "maxPrice": GOLD_PRICE_MAX}  # fmt: skip
         return _result(await self._page.evaluate(ENTER_JS, arg))
 
     async def prio(self, order: tuple[str, ...]) -> Result:

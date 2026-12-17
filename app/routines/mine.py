@@ -11,7 +11,8 @@ lunar".
 Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
 1. Herói numa caçada comum: guarda de onde saiu (o mesmo arquivo das masmorras) e sai dela.
 2. Mineração → Portal vermelho → a sala da própria faixa (nunca a de baixo, que entra como invasor)
-   → um bilhete vermelho. Bilhete comprado com diamante ou o Dourado: nunca (é gasto do dono).
+   → um bilhete vermelho. O Dourado (e a compra dele com diamante) só com a chave do dourado,
+   depois dos bilhetes do dia (17/12).
 3. Dentro: no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil"); a Prioridade do AUTO do
    jogo com as raras ligadas; o ciclo da rara mais valiosa ligada (`mine_ui.STEP_JS`: rubra, senão
    lunar, senão âmbar; as outras ligadas no intervalo) e, caído, troca de sala ou "Renascer" (o
@@ -19,8 +20,9 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
    vamos jogar até o fim").
 4. O bilhete acabou (o jogo tira o herói e mostra o resumo): fecha e entra com o próximo bilhete
    vermelho, até acabarem (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
-   grupo"); depois os azuis, com a chave do azul ligada; aí volta para a caçada do grupo (ou a
-   guardada), como no fim das masmorras.
+   grupo"); depois os azuis, com a chave do azul ligada; depois os dourados do dia (quantos e em
+   qual portal o painel diz; sem dourado na conta, compra 1 por 10 diamantes, se o saldo der); aí
+   volta para a caçada do grupo (ou a guardada), como no fim das masmorras.
 
 Enquanto o herói está na mina a rotina de mercado fica pausada e a de masmorras espera (as três
 usam a mesma tela; o "Sair" da mina é o mesmo botão do "Sair da caçada" e a de masmorras o
@@ -55,6 +57,11 @@ BRT = timedelta(hours=-3)  # America/Sao_Paulo, sem horário de verão desde 201
 # Os portais na ordem da viagem: o vermelho de madrugada (menos gente na Praça), depois o azul.
 PORTALS = ("red", "blue")
 PORTAL_NAMES = {"red": "vermelho", "blue": "azul"}
+# Os bilhetes na ordem da viagem: os do dia (vermelho, azul) e, depois, o dourado (17/12, dono: "o
+# keeper deve primeiro consumir as viagens free. e depois usar dourado"), que vale em qualquer
+# portal (o do painel) e, sem nenhum na conta, é comprado com diamante.
+TICKETS = (*PORTALS, "gold")
+TICKET_NAMES = {**PORTAL_NAMES, "gold": "dourado"}
 # As raras com o id do item (a Prioridade do AUTO do jogo é pelos itens).
 RARES = {"rubra": "pedra-rubra", "lunar": "lagrima-lunar", "ambar": "ambar-profundo"}
 ORE_NAMES = {"rubra": "rubra", "lunar": "lunar", "ambar": "âmbar", "cristal": "cristal bruto"}
@@ -109,10 +116,10 @@ def done_portals(trip: Mapping[str, Any]) -> tuple[str, ...]:
     sem `used`, o vermelho se teve bilhete (o azul não existia)."""
     done = trip.get("done")
     if isinstance(done, list):
-        return tuple(p for p in PORTALS if p in done)
+        return tuple(p for p in TICKETS if p in done)
     used = trip.get("used")
     if isinstance(used, dict):
-        return tuple(p for p in PORTALS if used.get(p))
+        return tuple(p for p in TICKETS if used.get(p))
     return ("red",) if trip.get("tickets") else ()
 
 
@@ -123,7 +130,7 @@ def tried_portals(trip: Mapping[str, Any]) -> dict[str, int]:
     tried = trip.get("tried")
     if not isinstance(tried, dict):
         return {}
-    return {p: h for p, h in tried.items() if p in PORTALS and isinstance(h, int)}
+    return {p: h for p, h in tried.items() if p in TICKETS and isinstance(h, int)}
 
 
 def brt_now(ts: float) -> datetime:
@@ -164,6 +171,7 @@ class MineState:
     used: dict[str, int] = field(default_factory=dict)  # bilhetes de cada portal nesta viagem
     empty: list[str] = field(default_factory=list)  # portais sem bilhete (ou sem entrar) hoje
     portal: str = ""  # o do bilhete atual (ou o último)
+    ticket: str = ""  # o bilhete atual: "red", "blue" ou "gold" (o dourado entra em `portal`)
     loads: int = 0
     downs: int = 0
     return_to: str = ""
@@ -214,6 +222,7 @@ class MineRunner:
         self._fails = 0
         # O Entrar aceito, à espera do herói aparecer na mina: o bilhete conta quando ele chega.
         self._entering: Result | None = None
+        self._entering_ticket = ""
         self._enter_why = ""
         self._prio: tuple[str, ...] | None = None  # a prioridade posta no jogo neste bilhete
         self._spot: HuntSpot | None = None
@@ -268,12 +277,12 @@ class MineRunner:
         hour = self._flags.flags.mine_hour
         done = done_portals(s.last_trip)
         tried = tried_portals(s.last_trip)
-        return done, tuple(p for p in PORTALS if tried.get(p) == hour and p not in done)
+        return done, tuple(p for p in TICKETS if tried.get(p) == hour and p not in done)
 
     def _pending(self) -> tuple[str, ...]:
         """Os portais ligados que hoje ainda têm viagem (vazio: o dia está feito nesta hora)."""
         done, tried = self._held()
-        return tuple(p for p in PORTALS if self._enabled(p) and p not in done + tried)
+        return tuple(p for p in TICKETS if self._enabled(p) and p not in done + tried)
 
     def _due(self) -> bool:
         """Hora da viagem: o dia ainda sem viagem ou, com ela feita, um portal ligado depois dela
@@ -291,7 +300,7 @@ class MineRunner:
         if pending and now < start + timedelta(seconds=WINDOW_S):
             return f"próxima viagem às {hour:02d}:00"
         _, tried = self._held()
-        empty = [PORTAL_NAMES[p] for p in tried if self._enabled(p)]
+        empty = [TICKET_NAMES[p] for p in tried if self._enabled(p)]
         if not pending and empty:
             # Sem isso o painel só dizia "amanhã" e parecia travado (14/12, vaga 2).
             return (f"sem bilhete no portal {' e '.join(empty)} às {hour:02d}:00; próxima viagem "
@@ -304,7 +313,9 @@ class MineRunner:
             return flags.mine
         if portal == "blue":
             return flags.mine_blue
-        return flags.mine or flags.mine_blue
+        if portal == "gold":
+            return flags.mine_gold
+        return flags.mine or flags.mine_blue or flags.mine_gold
 
     async def run(self) -> None:
         while True:
@@ -355,7 +366,7 @@ class MineRunner:
             return "rotinas desligadas no servidor (MARKET_MODE=off)"
         if self._slot.phase is not Phase.JOGANDO:
             return f"keeper não está jogando ({self._slot.phase.value})"
-        if not (self._flags.flags.mine or self._flags.flags.mine_blue):
+        if not self._enabled(""):
             return FLAG_OFF
         return self._hunter_gate()
 
@@ -427,42 +438,62 @@ class MineRunner:
 
     async def _next_ticket(self) -> float:
         """Entra com o próximo bilhete: os vermelhos primeiro, depois os azuis (só os portais com a
-        chave ligada). Dono, 08/12: "utilize todos os tickets vermelhos, depois volte a caçada de
-        grupo". Sem bilhete em nenhum: a viagem do dia acabou e o herói volta."""
+        chave ligada) e, por último, os dourados do dia (dono, 17/12: "primeiro consumir as viagens
+        free. e depois usar dourado"). Dono, 08/12: "utilize todos os tickets vermelhos, depois
+        volte a caçada de grupo". Sem bilhete em nenhum: a viagem do dia acabou e o herói volta."""
         s = self.state
-        portal = next((p for p in PORTALS if self._enabled(p) and p not in s.empty), None)
-        if portal is None:
+        flags = self._flags.flags
+        ticket = next((t for t in TICKETS if self._enabled(t) and t not in s.empty
+                       and (t != "gold" or s.used.get("gold", 0) < flags.mine_gold_count)),
+                      None)  # fmt: skip
+        if ticket is None:
             cause = "bilhetes acabaram" if s.tickets else (self._enter_why or "sem bilhete")
             return await self._finish_day(cause)
+        gold = ticket == "gold"
+        portal = flags.mine_gold_portal if gold else ticket
         name = PORTAL_NAMES[portal]
+        what = f"portal {name}" + (" com o dourado" if gold else "")
         self.active = True
-        await self._set("rodando", f"entrando no portal {name} (bilhete "
-                        f"{s.used.get(portal, 0) + 1})")  # fmt: skip
+        await self._set("rodando", f"entrando no {what} (bilhete {s.used.get(ticket, 0) + 1})")
         async with self._ui_lock:
             hooked, why = await self._mine.hook(reset="ticket")
             if not hooked:
                 logger.info("mine: hook failed before entering (%s)", why)
-            entered = await self._mine.enter(portal)
+            # Sem dourado na conta, o painel compra 1 (dono: "caso a conta nao tenha ticket
+            # dourado, fica entendido que precisa comprar. custa 10 diamante. só não vai comprar
+            # se não tiver diamante disponivel").
+            entered = await self._mine.enter(portal, gold=gold, buy=gold)
             await self._mine.close_panel()
+        bought = entered.detail[2] if gold and len(entered.detail) > 2 else "0"
+        if bought not in ("", "0"):
+            await self._event(f"Mina: comprei 1 bilhete dourado por {bought} diamantes")
         if not entered.ok:
-            if entered.why == f"sem_bilhete_{name}":
-                return await self._skip(portal, f"sem bilhete {name}")
+            if gold and entered.why in ("sem_diamante", "preco_mudou"):
+                dia, price = [*entered.detail, "?", "?"][:2]
+                why = ("sem diamante para o dourado" if entered.why == "sem_diamante"
+                       else "o dourado subiu de preço")  # fmt: skip
+                return await self._skip(ticket, f"{why} ({dia} diamantes; custa {price})")
+            if gold and entered.why == "sem_compra":
+                # O jogo não deixa comprar (botão desligado ou sumido): nada a tentar hoje.
+                return await self._skip(ticket, "sem dourado e o jogo não deixou comprar")
+            if entered.why == f"sem_bilhete_{name}" and not gold:
+                return await self._skip(ticket, f"sem bilhete {name}")
             self._fails += 1
-            await self._event(f"Mina: não entrei no portal {name} ({entered.why})")
+            await self._event(f"Mina: não entrei no {what} ({entered.why})")
             if self._fails >= MAX_ENTER_FAILS:
-                return await self._skip(portal, f"não entrei no portal {name} ({entered.why})")
+                return await self._skip(ticket, f"não entrei no {what} ({entered.why})")
             return 10.0
         # As falhas só zeram com o herói dentro (`_follow`): zerando a cada Entrar aceito, um
         # Entrar sem efeito seria clicado de novo sem fim, a cada bilhete que sobrasse.
         self._entering = entered
+        self._entering_ticket = ticket
         if not await self._wait_inside():
             self._fails += 1
             await self._event(
-                f"Mina: cliquei em Entrar no portal {name} e o herói não entrou em "
-                f"{ENTER_CONFIRM_S:.0f} s"
+                f"Mina: cliquei em Entrar no {what} e o herói não entrou em {ENTER_CONFIRM_S:.0f} s"
             )
             if self._fails >= MAX_ENTER_FAILS:
-                return await self._skip(portal, f"não entrei no portal {name} (Entrar sem efeito)")
+                return await self._skip(ticket, f"não entrei no {what} (Entrar sem efeito)")
             return GATE_CHECK_S
         return await self._follow()
 
@@ -504,16 +535,22 @@ class MineRunner:
         if self._entering is not None:
             # O herói chegou com o bilhete que entrou (na hora ou depois da espera do Entrar).
             entered, self._entering = self._entering, None
+            s.ticket = self._entering_ticket or s.portal
             self._fails = 0
             s.tickets += 1
-            s.used[s.portal] = s.used.get(s.portal, 0) + 1
+            s.used[s.ticket] = s.used.get(s.ticket, 0) + 1
             left = entered.detail[1] if len(entered.detail) > 1 else "?"
-            await self._event(f"Mina: entrei no portal {name}, bilhete {s.used[s.portal]} "
+            kind = "dourado" if s.ticket == "gold" else "bilhete"
+            await self._event(f"Mina: entrei no portal {name}, {kind} {s.used[s.ticket]} "
                               f"({entered.why}; havia {left})")  # fmt: skip
             await self._write()
+        elif s.ticket not in TICKETS:
+            # Keeper reiniciado no meio de um bilhete de antes do dourado: o do portal.
+            s.ticket = s.portal
+        ticket = s.ticket
         red = s.portal == "red"
         await self._set("rodando", "minerando na Praça" if red else "minerando no portal azul")
-        if red and self._enabled("red"):
+        if red and self._enabled(ticket):
             # Dono, 08/12: "vamos jogar sempre no hostil" (o AUTO larga a pedra e ataca quem
             # aparecer). O azul não tem modo.
             async with self._ui_lock:
@@ -523,7 +560,7 @@ class MineRunner:
         self._prio = None
         started = self._clock()
         while True:
-            if not self._enabled(s.portal):
+            if not self._enabled(ticket):
                 # Desligada no meio: o herói fica na mina com o AUTO até o bilhete acabar.
                 async with self._ui_lock:
                     await self._mine.auto_on()
@@ -636,18 +673,18 @@ class MineRunner:
         # de hoje ainda está no `last_trip` até o `_save_day`.
         day = s.trip_day or self._today()
         before = s.last_trip if s.last_day == day else {}
-        done = set(done_portals(before)) | {p for p in PORTALS if s.used.get(p)}
+        done = set(done_portals(before)) | {p for p in TICKETS if s.used.get(p)}
         tried = {p: h for p, h in tried_portals(before).items() if p not in done}
         hour = self._trip_hour if self._trip_hour is not None else self._flags.flags.mine_hour
         tried.update({p: hour for p in s.empty if p not in done})
         trip = {"result": "ok" if s.tickets else cause, "tickets": s.tickets,
-                "used": dict(s.used), "done": [p for p in PORTALS if p in done],
-                "tried": {p: tried[p] for p in PORTALS if p in tried}, "rares": dict(s.rares),
+                "used": dict(s.used), "done": [p for p in TICKETS if p in done],
+                "tried": {p: tried[p] for p in TICKETS if p in tried}, "rares": dict(s.rares),
                 "kept": dict(s.kept), "loads": s.loads, "downs": s.downs}  # fmt: skip
         await self._save_day(day, trip)
         got = ", ".join(f"{n} {k}" for k, n in s.rares.items()) or "nenhuma"
         kept = ", ".join(f"{n} {k}" for k, n in s.kept.items()) or "nenhuma"
-        used = " + ".join(f"{n} {PORTAL_NAMES[p]}" for p, n in s.used.items() if n)
+        used = " + ".join(f"{n} {TICKET_NAMES[p]}" for p, n in s.used.items() if n)
         await self._event(f"Mina: {cause}; fim da viagem ({s.tickets} bilhetes"
                           + (f": {used}" if used else "") + f", {s.loads} cargas; "
                           f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas)")  # fmt: skip
@@ -723,8 +760,8 @@ class MineRunner:
         s.trip_day = today
         self._trip_account = s.account
         s.rares, s.bag, s.kept, s.used = {}, {}, {}, {}
-        s.empty = [p for p in PORTALS if p in done + tried]
-        s.tickets, s.loads, s.downs, s.portal = 0, 0, 0, ""
+        s.empty = [p for p in TICKETS if p in done + tried]
+        s.tickets, s.loads, s.downs, s.portal, s.ticket = 0, 0, 0, "", ""
         self._enter_why = ""
         async with self._ui_lock:
             await self._mine.hook(reset="trip")
@@ -773,10 +810,12 @@ class MineRunner:
                     self.state.kept = {str(k): int(v) for k, v in kept.items()
                                        if isinstance(v, int)}  # fmt: skip
                 if isinstance(used, dict):
-                    self.state.used = {p: int(used[p]) for p in PORTALS
+                    self.state.used = {p: int(used[p]) for p in TICKETS
                                        if isinstance(used.get(p), int)}  # fmt: skip
                 if isinstance(empty, list):
-                    self.state.empty = [p for p in PORTALS if p in empty]
+                    self.state.empty = [p for p in TICKETS if p in empty]
+                ticket = progress.get("ticket")
+                self.state.ticket = ticket if ticket in TICKETS else ""
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
@@ -797,7 +836,7 @@ class MineRunner:
             return
         if s.trip_day and self._trip_account not in ("", key):
             trip = {"result": "conta trocada no meio da viagem", "tickets": s.tickets,
-                    "done": list(PORTALS), "rares": dict(s.rares), "kept": dict(s.kept),
+                    "done": list(TICKETS), "rares": dict(s.rares), "kept": dict(s.kept),
                     "loads": s.loads, "downs": s.downs}  # fmt: skip
             self._days[self._trip_account] = {"last_day": s.trip_day, "last_trip": trip}
             s.trip_day, self._trip_account = "", ""
@@ -835,7 +874,7 @@ class MineRunner:
                 "accounts": self._days, "now_until": self._now_until,
                 "spot": asdict(self._spot) if self._spot else None,
                 "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs, "used": s.used,
-                         "empty": s.empty}}  # fmt: skip
+                         "empty": s.empty, "ticket": s.ticket}}  # fmt: skip
         await asyncio.to_thread(write_json_atomic, self._day_path, data)
 
     async def _set(self, state: str, reason: str) -> None:
@@ -854,7 +893,7 @@ class MineRunner:
         out = asdict(s)
         out["active"] = self.active
         out["hour"] = self._flags.flags.mine_hour
-        out["portals"] = [p for p in PORTALS if self._enabled(p)]
+        out["portals"] = [p for p in TICKETS if self._enabled(p)]
         return out
 
 

@@ -933,6 +933,9 @@ class FakeMarket:
         mine_hour: int | None = None,
         mine_blue: bool | None = None,
         mine_prio: list[str] | None = None,
+        mine_gold: bool | None = None,
+        mine_gold_count: int | None = None,
+        mine_gold_portal: str | None = None,
     ) -> None:
         if mine is not None:
             self.flags["mine"] = mine
@@ -942,6 +945,10 @@ class FakeMarket:
             self.flags["mine_blue"] = mine_blue
         if mine_prio is not None:
             self.flags["mine_prio"] = mine_prio  # type: ignore[assignment]
+        for key, value in (("mine_gold", mine_gold), ("mine_gold_count", mine_gold_count),
+                           ("mine_gold_portal", mine_gold_portal)):  # fmt: skip
+            if value is not None:
+                self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
@@ -1086,6 +1093,28 @@ def test_blue_mine_switch_and_the_ore_priority(
     for ores in ([], ["ouro"]):
         bad = client.post("/api/routines", json={"mine_prio": ores}, headers=write(csrf))
         assert bad.status_code == 422 and market.flags["mine_prio"] == ["lunar", "ambar"]
+
+
+def test_gold_mine_switch_count_and_portal(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # 17/12: a chave do dourado, quantos por dia (1 a 10) e em qual portal.
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    body = {"mine_gold": True, "mine_gold_count": 2, "mine_gold_portal": "red"}
+    res = client.post("/api/routines", json=body, headers=write(csrf))
+    assert res.status_code == 200
+    flags = res.json()["flags"]
+    assert flags["mine_gold"] is True and flags["mine_gold_count"] == 2
+    assert flags["mine_gold_portal"] == "red"
+    for bad_body in ({"mine_gold_count": 0}, {"mine_gold_count": 11},
+                     {"mine_gold_portal": "gold"}):  # fmt: skip
+        bad = client.post("/api/routines", json=bad_body, headers=write(csrf))
+        assert bad.status_code == 422 and market.flags["mine_gold_count"] == 2
 
 
 def test_routines_do_not_switch_on_with_the_keeper_off(

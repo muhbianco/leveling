@@ -329,3 +329,33 @@ async def test_mine_now_goes_to_the_mine_routine(tmp_path: Path) -> None:
             await bare.mine_now()
     finally:
         ledger.close()
+
+
+async def test_the_gold_mine_switch_and_its_choices(tmp_path: Path) -> None:
+    # Dono, 17/12: a chave do dourado; quantos e em qual portal valem com o keeper desligado.
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    await store.set_power(True)
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
+                            ledger=ledger, mine=cast(Any, FakeMine()))  # fmt: skip
+        await routines.set_flags(None, None, mine_gold=True, mine_gold_count=2)
+        assert flags.flags.mine_gold and flags.flags.mine_gold_count == 2
+        status = routines.status()["flags"]
+        assert status["mine_gold"] is True and status["mine_gold_portal"] == "blue"
+        assert store.events(1)[0].message == (
+            "Mina com dourado ligada: 2 por dia no portal azul, depois dos bilhetes do dia "
+            "(sem dourado, compra com diamante)"
+        )
+        await store.set_power(False)
+        assert not flags.flags.mine_gold and flags.flags.mine_gold_count == 2
+        off = "Rotinas desligadas junto com o keeper: mina com dourado"
+        assert store.events(1)[0].message == off
+        with pytest.raises(KeeperOff):
+            await routines.set_flags(None, None, mine_gold=True)
+        await routines.set_flags(None, None, mine_gold_count=3, mine_gold_portal="red")
+        assert (flags.flags.mine_gold_count, flags.flags.mine_gold_portal) == (3, "red")
+    finally:
+        ledger.close()

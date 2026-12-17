@@ -17,7 +17,7 @@ from app.market.ledger import Ledger
 from app.market.runner import MarketRunner
 from app.routines.dungeons import DungeonRunner
 from app.routines.flags import Flags, FlagStore
-from app.routines.mine import MineRunner
+from app.routines.mine import PORTAL_NAMES, MineRunner
 from app.routines.turn import DungeonTurn
 from app.state import StateStore
 
@@ -34,6 +34,9 @@ class _MineArgs(NamedTuple):
     hour: int | None = None
     blue: bool | None = None
     prio: Sequence[str] | None = None
+    gold: bool | None = None
+    gold_count: int | None = None
+    gold_portal: str | None = None
 
 
 class RoutineUnavailable(Exception):
@@ -84,14 +87,16 @@ class Routines:
         before = self.flags.flags
         names = [name for name, on in (("mercado", before.market), ("masmorras", before.dungeons),
                                        ("mina vermelha", before.mine),
-                                       ("mina azul", before.mine_blue), ("cérebro", before.brain),
+                                       ("mina azul", before.mine_blue),
+                                       ("mina com dourado", before.mine_gold),
+                                       ("cérebro", before.brain),
                                        ("aplicar sozinho", before.brain_auto)) if on]  # fmt: skip
         try:
             # Sempre pelo lock das chaves, mesmo com tudo desligado na leitura acima: uma rotina
             # sendo gravada como ligada agora termina antes, e esta desliga depois. Sem mudança, o
             # FlagStore não grava.
             await self.flags.set(market=False, dungeons=False, brain=False, brain_auto=False,
-                                 mine=False, mine_blue=False)  # fmt: skip
+                                 mine=False, mine_blue=False, mine_gold=False)  # fmt: skip
         except OSError as exc:
             # Sem gravar, as chaves seguem ligadas na memória; nada roda com o jogo fechado.
             logger.warning("slot %s: routines not switched off: %s", self.slot_id,
@@ -157,6 +162,9 @@ class Routines:
             "mine_hour": flags.mine_hour,
             "mine_blue": flags.mine_blue,
             "mine_prio": list(flags.mine_prio),
+            "mine_gold": flags.mine_gold,
+            "mine_gold_count": flags.mine_gold_count,
+            "mine_gold_portal": flags.mine_gold_portal,
         }
         payload["dungeons"] = self.dungeons.status()
         payload["mine"] = None if self.mine is None else self.mine.status()
@@ -182,24 +190,26 @@ class Routines:
         mine_hour: int | None = None,
         mine_blue: bool | None = None,
         mine_prio: Sequence[str] | None = None,
+        mine_gold: bool | None = None,
+        mine_gold_count: int | None = None,
+        mine_gold_portal: str | None = None,
     ) -> None:
         """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele, ou a mina sem a
         rotina), `KeeperOff` (ligar rotina com o keeper desligado) ou `DungeonBusy` (masmorra com
         a vez de outra vaga) sem mudar nada. Desligar rotina, escolher a moeda do lucro, a hora da
-        mina e os minérios valem sempre."""
+        mina, os minérios e quantos dourados (e onde) valem sempre."""
         if self.market is None and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
             raise RoutineUnavailable
-        if self.mine is None and any(
-            v is not None for v in (mine, mine_hour, mine_blue, mine_prio)
-        ):
+        mine_args = _MineArgs(mine, mine_hour, mine_blue, mine_prio, mine_gold, mine_gold_count,
+                              mine_gold_portal)  # fmt: skip
+        if self.mine is None and any(v is not None for v in mine_args):
             raise RoutineUnavailable
         switching_on = any(v is True for v in (market, dungeons, brain, brain_auto, mine,
-                                               mine_blue))  # fmt: skip
+                                               mine_blue, mine_gold))  # fmt: skip
         self._refuse_if_off(switching_on)
         before = self.flags.flags
-        mine_args = _MineArgs(mine, mine_hour, mine_blue, mine_prio)
         if dungeons and not before.dungeons:
             async with self._turn.claim(self.slot_id):
                 after = await self._set(market, dungeons, gold_profit, brain, brain_auto,
@@ -229,11 +239,12 @@ class Routines:
         # Desligando depois daqui, `keeper_off` entra no lock das chaves atrás desta gravação.
         m = mine or _MineArgs()
         self._refuse_if_off(any(v is True for v in (market, dungeons, brain, brain_auto, m.red,
-                                                    m.blue)))  # fmt: skip
+                                                    m.blue, m.gold)))  # fmt: skip
         return await self.flags.set(market=market, dungeons=dungeons, gold_profit=gold_profit,
                                     brain=brain, brain_auto=brain_auto, mine=m.red,
-                                    mine_hour=m.hour, mine_blue=m.blue,
-                                    mine_prio=m.prio)  # fmt: skip
+                                    mine_hour=m.hour, mine_blue=m.blue, mine_prio=m.prio,
+                                    mine_gold=m.gold, mine_gold_count=m.gold_count,
+                                    mine_gold_portal=m.gold_portal)  # fmt: skip
 
     async def _announce(self, before: Flags, after: Flags) -> None:
         if after.market != before.market:
@@ -259,6 +270,16 @@ class Routines:
                 f"Mina ligada (portal {portals}): viagem às {after.mine_hour:02d}:00"
                 if mining
                 else "Mina desligada",
+            )
+        gold = (after.mine_gold, after.mine_gold_count, after.mine_gold_portal)
+        if gold != (before.mine_gold, before.mine_gold_count, before.mine_gold_portal):
+            where = PORTAL_NAMES.get(after.mine_gold_portal, after.mine_gold_portal)
+            await self._store.add_event(
+                "mina",
+                f"Mina com dourado ligada: {after.mine_gold_count} por dia no portal {where}, "
+                "depois dos bilhetes do dia (sem dourado, compra com diamante)"
+                if after.mine_gold
+                else "Mina com dourado desligada",
             )
         if after.mine_prio != before.mine_prio:
             prio = " · ".join(f"{i} {ORE_NAMES[o]}" for i, o in enumerate(after.mine_prio, 1))

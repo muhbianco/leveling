@@ -54,6 +54,9 @@ class Game:
     party_hunt: str | None = "op-7"
     red_tickets: int = 1
     blue_tickets: int = 0
+    gold_tickets: int = 0
+    diamonds: int = 0
+    gold_price: int = 10
     ticket_s: float = 3600.0
     downs: list[float] = field(default_factory=list)
     afk: bool = False
@@ -126,6 +129,28 @@ class Game:
                     "plate": "", "card": "", "down": mine and self.is_down}  # fmt: skip
         if script == mui.ENTER_JS:
             red = arg["portal"] == "red"
+            assert arg["maxPrice"] == 10 and arg["buy"] is arg["gold"]
+            if arg["gold"]:
+                # O dourado (17/12): sem nenhum, compra 1 se o saldo e o teto deixarem.
+                self.calls.append("enter-gold-" + arg["portal"])
+                bought = 0
+                if self.gold_tickets < 1:
+                    money = [str(self.diamonds), str(self.gold_price), "0"]
+                    if self.gold_price > arg["maxPrice"]:
+                        return {"ok": False, "why": "preco_mudou", "detail": money}
+                    if self.diamonds < self.gold_price:
+                        return {"ok": False, "why": "sem_diamante", "detail": money}
+                    self.diamonds -= self.gold_price
+                    self.gold_tickets += 1
+                    bought = self.gold_price
+                    self.calls.append("buy-gold")
+                left = self.gold_tickets
+                self.gold_tickets -= 1
+                self.in_mine, self.pvp = True, red
+                self.entered_at = self.clock.now + self.enter_delay
+                self.entry_steps, self.entries = self.steps, self.entries + 1
+                return {"ok": True, "why": "Entrar 1h de mina",
+                        "detail": ["Entrar 1h de mina", str(left), str(bought)]}  # fmt: skip
             self.calls.append("enter-red" if red else "enter-blue")
             if (self.red_tickets if red else self.blue_tickets) < 1:
                 return {"ok": False, "why": "sem_bilhete_" + ("vermelho" if red else "azul")}
@@ -813,7 +838,10 @@ def test_done_portals_reads_every_day_format() -> None:
     assert done_portals({"used": {}, "portals": ["red", "blue"]}) == ()
     assert done_portals({"tickets": 3}) == ("red",)
     assert done_portals({"tickets": 0}) == ()
-    assert tried_portals({"tried": {"red": 16, "blue": "x", "gold": 4}}) == {"red": 16}
+    assert tried_portals({"tried": {"red": 16, "blue": "x", "xx": 4}}) == {"red": 16}
+    # O dourado (17/12) conta como um bilhete a mais do dia.
+    assert done_portals({"done": ["red", "gold"]}) == ("red", "gold")
+    assert tried_portals({"tried": {"gold": 4}}) == {"gold": 4}
     assert tried_portals({"portals": ["red"]}) == {}
 
 
@@ -989,3 +1017,82 @@ async def test_mine_now_wakes_the_runner_before_the_next_tick(make: Any) -> None
     assert not rest.done()
     w.runner._wake.set()
     await asyncio.wait_for(rest, 1.0)
+
+
+# --- bilhete dourado (17/12) ------------------------------------------------------------------
+# Dono: "a toogle vai entrar em qualquer mineracao com ticket dourado ligado. caso a conta nao tenha
+# ticket dourado, fica entendido que precisa comprar. custa 10 diamante. só não vai comprar se não
+# tiver diamante disponivel" e "o keeper deve primeiro consumir as viagens free. e depois usar
+# dourado. mas o usuario decide se vai usar e quantos vai usar".
+
+
+async def test_gold_tickets_come_after_the_daily_ones_and_buy_when_missing(make: Any) -> None:
+    w = make(flags='{"mine_blue": true, "mine_gold": true, "mine_gold_count": 2}',
+             red_tickets=0, blue_tickets=1, gold_tickets=1, diamonds=12,
+             ticket_s=600.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    entries = [c for c in w.game.calls if c.startswith(("enter-", "buy-"))]
+    # O azul do dia primeiro; os dourados (no azul, o padrão) depois: o da bolsa e 1 comprado.
+    assert entries == ["enter-blue", "enter-blue", "enter-gold-blue", "enter-gold-blue",
+                       "buy-gold"]  # fmt: skip
+    assert w.game.diamonds == 2 and w.game.gold_tickets == 0
+    trip = w.runner.state.last_trip
+    assert trip["used"] == {"blue": 1, "gold": 2} and trip["done"] == ["blue", "gold"]
+    msgs = events(w)
+    assert "Mina: comprei 1 bilhete dourado por 10 diamantes" in msgs
+    assert any("entrei no portal azul, dourado 2" in m for m in msgs)
+    assert any("fim da viagem (3 bilhetes: 1 azul + 2 dourado" in m for m in msgs)
+    assert w.game.hunting == "op-7"
+
+
+async def test_gold_without_diamonds_is_skipped(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_gold": true}', red_tickets=1, diamonds=9, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert "buy-gold" not in w.game.calls and w.game.diamonds == 9
+    trip = w.runner.state.last_trip
+    assert trip["used"] == {"red": 1} and trip["tried"] == {"gold": 4}
+    assert w.game.hunting == "op-7"
+
+
+async def test_gold_price_above_ten_is_not_bought(make: Any) -> None:
+    w = make(flags='{"mine_gold": true}', diamonds=500, gold_price=50, ticket_s=60.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert "buy-gold" not in w.game.calls and w.game.diamonds == 500
+    trip = w.runner.state.last_trip
+    assert trip["result"] == "o dourado subiu de preço (500 diamantes; custa 50)"
+
+
+async def test_gold_in_the_red_portal_goes_hostile(make: Any) -> None:
+    w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', gold_tickets=1,
+             ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    assert "enter-gold-red" in calls and "enter-red" not in calls and "enter-blue" not in calls
+    assert calls.count("hostil") == 1 and "buy-gold" not in calls
+    assert w.runner.state.last_trip["used"] == {"gold": 1}
+
+
+async def test_gold_off_never_touches_the_gold_ticket(make: Any) -> None:
+    w = make(flags='{"mine_blue": true}', blue_tickets=1, gold_tickets=3, diamonds=50,
+             ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert not any(c.startswith(("enter-gold", "buy-")) for c in w.game.calls)
+    assert w.game.gold_tickets == 3 and w.game.diamonds == 50
+
+
+async def test_flags_keep_the_gold_settings(tmp_path: Path) -> None:
+    path = tmp_path / "routines.json"
+    path.write_text('{"mine_gold": true, "mine_gold_count": 99, "mine_gold_portal": "x"}',
+                    encoding="utf-8")  # fmt: skip
+    flags = FlagStore(path)
+    flags.load()
+    assert flags.flags.mine_gold and flags.flags.mine_gold_count == 1
+    assert flags.flags.mine_gold_portal == "blue"
+    await flags.set(mine_gold_count=3, mine_gold_portal="red")
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["mine_gold_count"] == 3 and saved["mine_gold_portal"] == "red"

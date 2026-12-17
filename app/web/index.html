@@ -124,6 +124,19 @@
                   title="Na viagem do dia, depois dos vermelhos, todos os bilhetes azuis da mina">
             <span class="knob"></span><span class="label">Mina azul</span>
           </button>
+          <!-- Bilhete dourado (17/12): depois dos bilhetes do dia; sem dourado, compra com 10 💎. -->
+          <button type="button" id="routine-mine-gold" class="toggle" aria-pressed="false"
+                  title="Depois dos bilhetes do dia, os dourados escolhidos; sem dourado na conta, compra 1 por 10 diamantes (se o saldo der)">
+            <span class="knob"></span><span class="label">Mina com dourado</span>
+          </button>
+          <label class="hour" for="mine-gold-count">
+            <select id="mine-gold-count" aria-label="Quantos bilhetes dourados por dia"></select>
+            por dia no
+            <select id="mine-gold-portal" aria-label="Portal do bilhete dourado">
+              <option value="blue">portal azul</option>
+              <option value="red">portal vermelho</option>
+            </select>
+          </label>
           <label class="hour" for="mine-hour">às
             <select id="mine-hour" aria-label="Hora da viagem da mina (Brasília)"></select>
           </label>
@@ -172,7 +185,9 @@
         </dl>
         <p class="hint">Uma viagem por dia em cada conta do jogo, na hora escolhida (Brasília): sai
           da caçada e joga todos os bilhetes vermelhos (Mina vermelha) e depois todos os azuis (Mina
-          azul), um depois do outro, até o fim de cada um (nunca compra bilhete nem usa o Dourado).
+          azul), um depois do outro, até o fim de cada um. Com Mina com dourado, depois deles usa os
+          dourados escolhidos (quantos por dia e em qual portal); sem dourado na conta, compra 1 por
+          10 diamantes, só se o saldo der (nunca compra bilhete vermelho ou azul).
           No vermelho, na sala da sua faixa, no modo Hostil; se o herói cair, troca de sala (ou
           renasce). Na Prioridade dos minérios, de cima para baixo: as raras acima do Cristal bruto o
           herói vai buscar onde estiverem (a 1ª é o foco; enquanto ela volta, faz as outras que dão

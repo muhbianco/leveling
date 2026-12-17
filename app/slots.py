@@ -427,6 +427,9 @@ class MarketRuntime(Protocol):
         mine_hour: int | None = None,
         mine_blue: bool | None = None,
         mine_prio: Sequence[str] | None = None,
+        mine_gold: bool | None = None,
+        mine_gold_count: int | None = None,
+        mine_gold_portal: str | None = None,
     ) -> None: ...
     async def mine_now(self) -> None: ...
     async def stop(self) -> None: ...

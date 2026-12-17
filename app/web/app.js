@@ -560,6 +560,7 @@ const ROUTINE_SWITCHES = [
   "routine-dungeons",
   "routine-mine",
   "routine-mine-blue",
+  "routine-mine-gold",
   "routine-brain",
   "routine-brain-auto",
 ];
@@ -625,7 +626,7 @@ function renderDungeons(d) {
 }
 // Mina (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
 const RARE_NAMES = { "pedra-rubra": "rubra", "lagrima-lunar": "lunar", "ambar-profundo": "âmbar" };
-const PORTAL_NAMES = { red: "vermelho", blue: "azul" };
+const PORTAL_NAMES = { red: "vermelho", blue: "azul", gold: "dourado" };
 // Prioridade dos minérios (13/12, dono: "fazer as toogles seguir prioridade por ordem"): os
 // ligados numerados, na ordem, com as setas; os desligados embaixo. Ligar põe no fim da lista.
 const ORES = ["rubra", "lunar", "ambar", "cristal"];
@@ -689,6 +690,17 @@ function changeMinePrio(ore, act) {
   }
   setRoutine("mine_prio", next);
 }
+// Bilhete dourado (17/12): quantos por dia (1 a 10) e em qual portal. Escolha, não rotina: vale
+// com o keeper desligado também.
+function setMineGold(routines) {
+  const count = $("mine-gold-count");
+  if (!count.options.length) {
+    for (let n = 1; n <= 10; n += 1) count.append(new Option(String(n), String(n)));
+  }
+  if (document.activeElement !== count) count.value = String(routines.mine_gold_count ?? 1);
+  const portal = $("mine-gold-portal");
+  if (document.activeElement !== portal) portal.value = routines.mine_gold_portal || "blue";
+}
 // "Minerar agora" (dono, 14/12): a última opção da hora. Não é hora: pede a viagem já e o
 // seletor volta para a hora marcada.
 const MINE_NOW = "now";
@@ -738,7 +750,8 @@ function renderMine(n) {
   $("mine-now").textContent = n.active ? `${n.phase || "—"}${n.card ? ` · ${n.card}` : ""}` : "—";
   // Pegas (todas as cargas) e na bag (as que não caíram: é o que fica na saída).
   const kept = (bag) => rareText(Object.fromEntries(Object.entries(bag || {}).filter(([k]) => k in RARE_NAMES)));
-  const portal = PORTAL_NAMES[n.portal] ? ` (${PORTAL_NAMES[n.portal]})` : "";
+  const where = PORTAL_NAMES[n.portal] || "";
+  const portal = where ? ` (${n.ticket === "gold" ? `dourado no ${where}` : where})` : "";
   $("mine-trip").textContent = n.active
     ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas`
     : "—";
@@ -994,6 +1007,8 @@ async function refreshMarket() {
     setToggle("routine-dungeons", current.routines.dungeons);
     setToggle("routine-mine", !!current.routines.mine);
     setToggle("routine-mine-blue", !!current.routines.mine_blue);
+    setToggle("routine-mine-gold", !!current.routines.mine_gold);
+    setMineGold(current.routines);
     setMineHour(current.routines.mine_hour);
     renderMinePrio();
     setProfitSide(!!current.routines.gold_profit);
@@ -1246,6 +1261,16 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-mine-blue").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.mine_blue);
     setRoutine("mine_blue", on);
+  });
+  $("routine-mine-gold").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.mine_gold);
+    setRoutine("mine_gold", on);
+  });
+  $("mine-gold-count").addEventListener("change", (event) => {
+    setRoutine("mine_gold_count", Number(event.target.value));
+  });
+  $("mine-gold-portal").addEventListener("change", (event) => {
+    setRoutine("mine_gold_portal", event.target.value);
   });
   $("mine-prio").addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-act]");
