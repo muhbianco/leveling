@@ -52,6 +52,9 @@ class Game:
     clock: Clock
     hunting: str | None = "op-7"
     party_hunt: str | None = "op-7"
+    # Aba do atlas da caçada atual: `hunts` ou `rift` (a Fenda, 17/12).
+    spot_tab: str = "hunts"
+    return_args: list[dict[str, Any]] = field(default_factory=list)
     red_tickets: int = 1
     blue_tickets: int = 0
     gold_tickets: int = 0
@@ -108,7 +111,8 @@ class Game:
                     "inMine": mine}  # fmt: skip
         if script == dui.HUNT_SPOT_JS:
             self.calls.append("spot")
-            return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}"}
+            return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}",
+                    "tab": self.spot_tab}  # fmt: skip
         if script == dui.CLOSE_PANEL_JS:
             return {"ok": True}
         if script == dui.LEAVE_JS:
@@ -123,6 +127,7 @@ class Game:
             return {"ok": True}
         if script == dui.RETURN_HUNT_JS:
             self.calls.append(f"return:{arg['op']}")
+            self.return_args.append(dict(arg))
             self.hunting = arg["op"]
             return {"ok": True}
         if script == mui.HOOK_JS:
@@ -416,6 +421,8 @@ async def test_keeper_restart_in_the_middle_follows_its_own_trip(make: Any) -> N
                                 "ticket-over", "summary"]  # fmt: skip
     # Sem grupo: volta para a caçada guardada antes do reinício.
     assert w.game.calls[-2:] == ["group-hunt", "return:op-7"]
+    # Arquivo de antes de 17/12, sem a aba: a das Caçadas.
+    assert w.game.return_args == [{"op": "op-7", "dif": "d3", "tab": "hunts"}]
     trip = w.runner.state.last_trip
     assert trip["tickets"] == 1 and trip["downs"] == 3 and trip["kept"] == {"pedra-rubra": 2}
 
@@ -447,6 +454,22 @@ async def test_turning_the_flag_off_mid_trip_leaves_the_auto_on(make: Any) -> No
     assert w.game.hunting == "op-7" and not w.runner.active
     assert w.runner.state.last_day == "2026-12-08" and w.runner.state.trip_day == ""
     assert w.runner.state.last_trip["tickets"] == 1
+
+
+async def test_the_leader_goes_back_to_the_fenda_after_the_mine(make: Any) -> None:
+    # 17/12 13:39: a vaga 2 (o líder do grupo, caçando na Fenda) voltou da mina e ficou na cidade
+    # com "sem_botao_do_grupo": o líder nunca tem o botão e a Fenda não era lida no atlas.
+    w = make(hunting="op-fenda", party_hunt=None, spot_tab="rift", ticket_s=120.0)
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
+    assert saved["spot"] == {"op": "op-fenda", "dif": "d3", "name": "Arauto · op-fenda",
+                             "tab": "rift"}  # fmt: skip
+    await run_trip(w)
+    assert w.game.calls[-2:] == ["group-hunt", "return:op-fenda"]
+    assert w.game.return_args == [{"op": "op-fenda", "dif": "d3", "tab": "rift"}]
+    assert w.game.hunting == "op-fenda" and not w.runner.active
+    assert any("voltei para a Fenda Arauto · op-fenda" in m for m in events(w))
 
 
 async def test_slow_entry_is_still_our_ticket(make: Any) -> None:

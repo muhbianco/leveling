@@ -44,12 +44,14 @@ STATE_JS = """({benign}) => {
   };
 }"""
 
-# Painel das caçadas (o mesmo das masmorras) aberto na aba "Caçadas", a 1ª: o ícone dela é o portal
-# comum (a de masmorras é o chefe; a da fenda, o portal vermelho). No atlas, cada caçada é um
-# `button.slAtlasNode` com `data-op` (id) e `data-state` (live = onde o personagem está,
-# available, locked); só aparecem as da dificuldade escolhida no trilho (`button.slAtlasRank`,
-# `data-dif`). A faixa `.slAtlasLive` diz a dificuldade da caçada atual. Lido do bundle público
-# (rift-*.js e app-core-*.js) em 29/11.
+# Painel das caçadas (o mesmo das masmorras) com o atlas de uma aba: `hunts` ("Caçadas", a 1ª) ou
+# `rift` (a Fenda). As duas montam o mesmo atlas (`X` do rift-*.js; a Fenda com as dificuldades
+# dela). No atlas, cada caçada é um `button.slAtlasNode` com `data-op` (id) e `data-state` (live =
+# onde o personagem está, available, locked); só aparecem as da dificuldade escolhida no trilho
+# (`button.slAtlasRank`, `data-dif`). A faixa `.slAtlasLive` diz a dificuldade da caçada atual e o
+# lado tem o `.slAtlasEnter` (`data-op`) da escolhida. O painel só põe no DOM a aba aberta
+# (`button.slTab[data-tab]`, a aberta com `.slTabOn`). Lido do bundle público (rift-*.js,
+# panel-*.js e app-core-*.js) em 29/11 e 17/12.
 _OPEN_HUNTS = """
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
@@ -69,20 +71,28 @@ _OPEN_HUNTS = """
     if (!w) return {ok: false, why: 'sem_painel'};
     await sl(600);
   }
-  let label = null;
-  for (let i = 0; i < 20 && !label; i += 1) {
-    label = [...w.querySelectorAll('.slHuntTabLabel')]
-      .find((l) => ((l.querySelector('img') || {}).src || '').endsWith('/portal.png'));
-    if (!label) await sl(300);
-  }
-  if (!label) return {ok: false, why: 'sem_aba_cacadas'};
-  (label.closest('button,[role=tab],.slTab') || label).click();
-  let rail = null;
-  for (let i = 0; i < 20 && !rail; i += 1) {
-    await sl(300);
-    rail = w.querySelector('.slAtlasRail');
-  }
-  if (!rail) return {ok: false, why: 'sem_trilho'};
+  const tabOf = (id) => [...w.querySelectorAll('.slTab,button,[role=tab]')]
+    .find((b) => b.dataset && b.dataset.tab === id);
+  const onTab = () => {
+    const on = w.querySelector('.slTab.slTabOn');
+    return on && on.dataset && on.dataset.tab ? on.dataset.tab : null;
+  };
+  // Abre a aba e espera o trilho do atlas dela. A Fenda ainda fechada para o herói (ou o cliente
+  // sem a aba) não tem atlas: false.
+  const openAtlas = async (id) => {
+    let tab = null;
+    for (let i = 0; i < 10 && !tab; i += 1) {
+      tab = tabOf(id);
+      if (!tab) await sl(300);
+    }
+    if (!tab) return false;
+    if (onTab() !== id) tab.click();
+    for (let i = 0; i < 20; i += 1) {
+      if (onTab() === id && w.querySelector('.slAtlasRail')) return true;
+      await sl(300);
+    }
+    return false;
+  };
   const pickDif = async (dif) => {
     const b = [...w.querySelectorAll('button.slAtlasRank')].find((x) => x.dataset.dif === dif);
     if (!b) return false;
@@ -96,20 +106,30 @@ HUNT_SPOT_JS = (
     "async () => {"
     + _OPEN_HUNTS
     + """
-  const live = [...w.querySelectorAll('.slAtlasLive')].find(vis);
-  if (!live || !live.dataset.dif) return {ok: false, why: 'sem_cacada_atual'};
-  const dif = live.dataset.dif;
-  if (!(await pickDif(dif))) return {ok: false, why: 'sem_dificuldade'};
-  const here = node((b) => b.dataset.state === 'live');
-  if (!here || !here.dataset.op) return {ok: false, why: 'sem_no_atual'};
-  return {ok: true, op: here.dataset.op, dif, name: here.getAttribute('aria-label') || ''};
+  // A caçada comum primeiro; senão, a Fenda (17/12: o grupo caça lá, e o keeper só olhava a
+  // aba Caçadas, então saía sem destino e, sem o botão do grupo, ficava na cidade).
+  let why = 'sem_cacada_atual';
+  for (const tab of ['hunts', 'rift']) {
+    if (!(await openAtlas(tab))) continue;
+    // A faixa vazia (sem caçada nesta aba) fica sem `data-dif`.
+    const live = [...w.querySelectorAll('.slAtlasLive')].find((e) => vis(e) && e.dataset.dif);
+    if (!live) continue;
+    const dif = live.dataset.dif;
+    if (!(await pickDif(dif))) { why = 'sem_dificuldade'; continue; }
+    const here = node((b) => b.dataset.state === 'live');
+    if (!here || !here.dataset.op) { why = 'sem_no_atual'; continue; }
+    return {ok: true, op: here.dataset.op, dif, tab,
+            name: here.getAttribute('aria-label') || ''};
+  }
+  return {ok: false, why};
 }"""
 )
 
 RETURN_HUNT_JS = (
-    "async ({op, dif}) => {"
+    "async ({op, dif, tab}) => {"
     + _OPEN_HUNTS
     + """
+  if (!(await openAtlas(tab || 'hunts'))) return {ok: false, why: 'sem_atlas'};
   if (!(await pickDif(dif))) return {ok: false, why: 'sem_dificuldade'};
   const target = node((b) => b.dataset.op === op);
   if (!target) return {ok: false, why: 'sem_no'};
@@ -131,6 +151,9 @@ RETURN_HUNT_JS = (
 
 TAB_DUNGEONS = "dungeons"
 TAB_DIMENSIONAL = "dimensional"
+TAB_HUNTS = "hunts"
+TAB_RIFT = "rift"
+ATLAS_TABS = (TAB_HUNTS, TAB_RIFT)
 
 # Abas e nós das masmorras, trecho comum: precisa de `sl` e do painel em `w`.
 # - A aba vai pelo `data-tab`; a "MASMORRAS" antiga também pelo texto (antes de 03/12 era só ele).
@@ -275,12 +298,20 @@ ENTER_JS = (
 }"""
 )
 
-# Botão do painel do grupo no HUD ("Ir para a caçada do grupo"), visto na tela em 29/11.
+# Botão do painel do grupo no HUD ("Ir para a caçada do grupo"), visto na tela em 29/11. No bundle
+# (17/12) é o `.slPdmGo` do medidor de dano do grupo, e só aparece para quem NÃO é o líder, com o
+# líder online caçando noutra instância: o líder nunca tem o botão. O medidor redesenha quando o
+# grupo muda (o herói acabou de chegar na cidade): espera até 5 s antes de desistir.
 GROUP_HUNT_JS = """async () => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const b = [...document.querySelectorAll('button')].filter(vis)
+  const find = () => [...document.querySelectorAll('button')].filter(vis)
     .find((x) => /^Ir para a caçada do grupo$/i.test((x.innerText || '').trim()));
+  let b = find();
+  for (let i = 0; i < 10 && !b; i += 1) {
+    await sl(500);
+    b = find();
+  }
   if (!b) return {ok: false, why: 'sem_botao_do_grupo'};
   b.click();
   await sl(1500);
@@ -365,16 +396,25 @@ class HudState:
 
 @dataclass(frozen=True, slots=True)
 class HuntSpot:
-    """A caçada de onde o personagem saiu para as masmorras. `op` vazio: fora do atlas das caçadas
-    (Fenda e afins); a volta é só pelo botão do grupo."""
+    """A caçada de onde o personagem saiu (masmorras, mina) e a aba do atlas dela: `hunts` ou
+    `rift` (a Fenda; os arquivos de antes de 17/12 não têm a aba e eram da `hunts`). `op` vazio:
+    fora dos dois atlas; a volta é só pelo botão do grupo."""
 
     op: str
     dif: str
     name: str
+    tab: str = TAB_HUNTS
 
     @property
     def where(self) -> str:
-        return f"caçada {self.name}" if self.op else "caçada do grupo"
+        if not self.op:
+            return "caçada do grupo"
+        return f"{'Fenda' if self.tab == TAB_RIFT else 'caçada'} {self.name}"
+
+
+def spot_tab(raw: object) -> str:
+    """A aba de um destino lido (do jogo ou de arquivo): fora das duas, a de sempre."""
+    return raw if isinstance(raw, str) and raw in ATLAS_TABS else TAB_HUNTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,13 +466,14 @@ class DungeonUI:
         op, dif = raw.get("op"), raw.get("dif")
         if not isinstance(op, str) or not op or not isinstance(dif, str) or not dif:
             return Result(False, "resposta_invalida"), None
-        return result, HuntSpot(op, dif, str(raw.get("name") or op))
+        return result, HuntSpot(op, dif, str(raw.get("name") or op), spot_tab(raw.get("tab")))
 
     async def group_hunt(self) -> Result:
         return _result(await self._page.evaluate(GROUP_HUNT_JS))
 
     async def return_to_hunt(self, spot: HuntSpot) -> Result:
-        return _result(await self._page.evaluate(RETURN_HUNT_JS, {"op": spot.op, "dif": spot.dif}))
+        arg = {"op": spot.op, "dif": spot.dif, "tab": spot.tab}
+        return _result(await self._page.evaluate(RETURN_HUNT_JS, arg))
 
     async def open_dungeons(self) -> tuple[Result, list[Node]]:
         raw = await self._page.evaluate(OPEN_DUNGEONS_JS)

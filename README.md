@@ -428,12 +428,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Personagem numa caçada qualquer** (comum, Fenda, qualquer uma; dono, 30/11: "o robô precisa
     ser onipotente"):
     - com chave na bolsa: guarda de onde saiu (`/data/slots/<n>/hunt-return.json`, sobrevive a
-      reinício), sai e gasta as chaves. A caçada comum fica guardada pelo atlas; a que não está
-      no atlas (a Fenda) fica só como "caçada do grupo";
+      reinício), sai e gasta as chaves. A caçada fica guardada pelo atlas da aba dela: Caçadas ou
+      Fenda (até 17/12 só a aba Caçadas era lida, e a Fenda ficava como "caçada do grupo"); a que
+      não está em nenhum dos dois fica só como "caçada do grupo";
     - sem chave: segue caçando e a rotina desliga.
   - **Volta, quando as chaves acabam:** primeiro o botão "Ir para a caçada do grupo" do HUD (o
-    herói volta para o grupo, onde ele estiver). Sem grupo caçando: a caçada guardada no atlas. 3
-    tentativas sem entrar: para e pede a volta pela tela remota.
+    herói volta para o grupo, onde ele estiver; espera até 5 s pelo botão). O jogo só mostra esse
+    botão para quem não é o líder, com o líder online caçando noutra instância: o líder, ou quem
+    volta com o líder fora da caçada (na mina, na cidade), vai para a caçada guardada (dono, 17/12:
+    "voltar à última caçada"). 3 tentativas sem entrar: para e pede a volta pela tela remota. A
+    mina volta do mesmo jeito.
   - **Começou na cidade e gastou chave:** o mesmo botão do grupo. Sem grupo, fica na cidade.
   - **Chave desligada no painel no meio da viagem** (dono, 30/11: "vou parar a masmorra, acompanha
     se ele volta pra caçada"): na masmorra de chefe a luta em andamento termina (a chave dela já foi

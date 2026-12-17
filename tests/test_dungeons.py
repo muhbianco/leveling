@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,7 +63,10 @@ class Game:
     # Caçada comum em que o personagem está (o `data-op` do atlas), fora das masmorras.
     hunting: str | None = None
     spot_ok: bool = True
+    # Aba do atlas da caçada atual: `hunts` ou `rift` (a Fenda, 17/12).
+    spot_tab: str = "hunts"
     return_ok: bool = True
+    return_args: list[dict[str, Any]] = field(default_factory=list)
     # Grupo com caçada própria: o botão "Ir para a caçada do grupo" aparece no HUD.
     party_hunt: str | None = None
     # Modais abertos na tela; `closable` = só os informativos que o robô sabe fechar (Coliseu).
@@ -119,7 +123,8 @@ class Game:
             self.calls.append("spot")
             if self.hunting is None or not self.spot_ok:
                 return {"ok": False, "why": "sem_cacada_atual"}
-            return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}"}
+            return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}",
+                    "tab": self.spot_tab}  # fmt: skip
         if script == dui.GROUP_HUNT_JS:
             self.calls.append("group-hunt")
             if self.party_hunt is None:
@@ -128,6 +133,7 @@ class Game:
             return {"ok": True}
         if script == dui.RETURN_HUNT_JS:
             self.calls.append(f"return:{arg['op']}:{arg['dif']}")
+            self.return_args.append(dict(arg))
             if not self.return_ok:
                 return {"ok": False, "why": "estado_locked"}
             self.hunting = arg["op"]
@@ -683,6 +689,23 @@ async def test_the_way_back_survives_a_restart(make: Any) -> None:
     w.runner = reborn
     await run_until_idle(w)
     assert w.game.hunting == "op-arauto" and not spot.exists()
+
+
+async def test_the_leader_goes_back_to_the_fenda_without_the_party_button(make: Any) -> None:
+    # 17/12: o herói da vaga 2 é o líder do grupo, que caça na Fenda. O líder nunca tem o botão
+    # "Ir para a caçada do grupo" e a Fenda não era lida: ficava na cidade. Agora o destino
+    # guarda a aba da Fenda e a volta entra por ela.
+    w = make({"Ogro Tirano": 2}, hunting="op-fenda", spot_tab="rift")
+    for _ in range(3):  # sai da caçada e entra na 1ª masmorra
+        await w.runner.tick()
+    saved = json.loads((w.dir / "hunt-return.json").read_text(encoding="utf-8"))
+    assert saved["op"] == "op-fenda" and saved["tab"] == "rift"
+    assert w.runner.status()["return_to"] == "Fenda Arauto · op-fenda"
+    await run_until_idle(w)
+    assert w.game.calls.count("group-hunt") == 1
+    assert w.game.return_args == [{"op": "op-fenda", "dif": "d3", "tab": "rift"}]
+    assert w.game.hunting == "op-fenda" and w.runner.state.state == "caçando"
+    assert any("voltei para a Fenda Arauto · op-fenda" in m for m in events(w))
 
 
 async def test_failed_return_gives_up_after_three_tries(make: Any) -> None:

@@ -53,7 +53,14 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.market.modals import ModalRules
 from app.policy import Phase
-from app.routines.dungeon_ui import TAB_DIMENSIONAL, DungeonUI, HudState, HuntSpot, Node
+from app.routines.dungeon_ui import (
+    TAB_DIMENSIONAL,
+    DungeonUI,
+    HudState,
+    HuntSpot,
+    Node,
+    spot_tab,
+)
 from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso, write_json_atomic
 
@@ -181,7 +188,8 @@ def _read_spot(path: Path) -> HuntSpot | None:
     op, dif, name = raw.get("op"), raw.get("dif"), raw.get("name")
     if not isinstance(op, str) or not isinstance(dif, str) or bool(op) != bool(dif):
         return None
-    return HuntSpot(op, dif, name if isinstance(name, str) and name else op)
+    return HuntSpot(op, dif, name if isinstance(name, str) and name else op,
+                    spot_tab(raw.get("tab")))  # fmt: skip
 
 
 class DungeonRunner:
@@ -441,8 +449,9 @@ class DungeonRunner:
             found, spot = await self._ui.hunt_spot()
             await self._ui.close_panel()
             if spot is None:
-                # Fora do atlas das caçadas (30/11: a Fenda com o grupo). O dono: "o robô precisa
-                # ser onipotente" e, no fim, volta pelo botão do grupo. Sai do mesmo jeito.
+                # Fora dos atlas (Caçadas e Fenda; até 17/12 a Fenda também caía aqui). O dono:
+                # "o robô precisa ser onipotente" e, no fim, volta pelo botão do grupo. Sai do
+                # mesmo jeito.
                 logger.info("dungeons: current hunt not in the atlas (%s)", found.why)
                 spot = HuntSpot("", "", "")
             self.active = True

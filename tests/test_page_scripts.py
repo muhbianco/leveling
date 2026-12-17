@@ -823,6 +823,147 @@ def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> N
     assert out["log"] == ["aba:dungeons"] and out["r"] == {"ok": False, "why": "sem_no"}
 
 
+# O atlas das abas Caçadas (`hunts`) e Fenda (`rift`), como no bundle de 17/12: só a aba aberta
+# está no DOM; trilho de dificuldades, nós da dificuldade escolhida, a faixa da caçada atual (sem
+# `data-dif` quando o herói não caça nesta aba, e visível mesmo assim) e o Entrar da escolhida.
+_ATLAS_DOM = """
+const log = [];
+globalThis.setTimeout = (f) => setImmediate(f);
+const state = {tab: 'dungeons', rift: true, dif: {hunts: 'normal', rift: 'r1'}, sel: null};
+const atlas = {
+  hunts: {difs: ['normal', 'pesadelo'], ops: [
+    {op: 'op-arauto', dif: 'pesadelo', state: 'available', label: 'Arauto · Nv 300'},
+    {op: 'op-lobo', dif: 'normal', state: 'available', label: 'Lobo · Nv 100'}]},
+  rift: {difs: ['r1', 'r2'], ops: [
+    {op: 'op-fenda', dif: 'r2', state: 'available', label: 'Fenda Rubra · Nv 360'}]},
+};
+const box = () => ({width: 100});
+const cur = () => (state.tab === 'hunts' || (state.tab === 'rift' && state.rift))
+  ? atlas[state.tab] : null;
+const tabs = ['hunts', 'dungeons', 'rift', 'dimensional'].map((id) => ({
+  dataset: {tab: id}, innerText: id.toUpperCase(),
+  click: () => { log.push('aba:' + id); state.tab = id; state.sel = null; },
+}));
+const strip = () => {
+  const live = cur().ops.find((o) => o.state === 'live');
+  return {dataset: live ? {dif: live.dif} : {}, getBoundingClientRect: box};
+};
+const ranks = () => cur().difs.map((d) => ({
+  dataset: {dif: d},
+  getAttribute: (n) => (n === 'aria-selected' ? String(state.dif[state.tab] === d) : null),
+  click: () => { log.push('dif:' + d); state.dif[state.tab] = d; },
+}));
+const nodes = () => cur().ops.filter((o) => o.dif === state.dif[state.tab]).map((o) => ({
+  dataset: {op: o.op, state: o.state},
+  getAttribute: (n) => (n === 'aria-label' ? o.label : null),
+  click: () => { log.push('no:' + o.op); state.sel = o.op; },
+}));
+const enters = () => {
+  const o = cur() && cur().ops.find((x) => x.op === state.sel);
+  if (!o || o.state !== 'available') return [];
+  return [{dataset: {op: o.op}, disabled: false, getBoundingClientRect: box,
+           click: () => { log.push('entrar:' + o.op); o.state = 'live'; }}];
+};
+const panel = {
+  querySelectorAll: (sel) => {
+    if (sel === '.slTab,button,[role=tab]') return tabs;
+    if (sel === '.slAtlasLive') return cur() ? [strip()] : [];
+    if (sel === 'button.slAtlasRank') return cur() ? ranks() : [];
+    if (sel === 'button.slAtlasNode') return cur() ? nodes() : [];
+    if (sel === '.slAtlasEnter') return enters();
+    throw new Error('seletor inesperado no painel: ' + sel);
+  },
+  querySelector: (sel) => {
+    if (sel === '.slTab.slTabOn') return tabs.find((t) => t.dataset.tab === state.tab);
+    if (sel === '.slAtlasRail') return cur() ? {} : null;
+    throw new Error('seletor inesperado no painel: ' + sel);
+  },
+};
+// Botões soltos do HUD: `after` = quantas olhadas até o botão aparecer.
+const buttons = [];
+let looks = 0;
+globalThis.document = {
+  querySelector: (sel) => {
+    if (sel === '.slWin.slPanel-hunts') return panel;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelectorAll: (sel) => {
+    if (sel !== 'button') throw new Error('seletor inesperado: ' + sel);
+    looks += 1;
+    return buttons.filter((b) => looks > (b.after || 0));
+  },
+};
+"""
+
+
+def _atlas(tmp_path: Path, setup: str, call: str) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "atlas.js"
+    tail = f"\n{call}.then((r) => console.log(JSON.stringify({{r, log, looks}})));\n"
+    source.write_text(_ATLAS_DOM + setup + tail, encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_hunt_spot_finds_the_party_hunt_in_the_fenda_tab(tmp_path: Path) -> None:
+    # 17/12: o grupo caça na Fenda. O keeper só olhava a aba Caçadas ("sem_cacada_atual"), saía
+    # sem destino e o líder (sem o botão do grupo) ficava na cidade depois da mina.
+    out = _atlas(tmp_path, "atlas.rift.ops[0].state = 'live';", f"({dungeon_ui.HUNT_SPOT_JS})()")
+    assert out["log"] == ["aba:hunts", "aba:rift", "dif:r2"]
+    assert out["r"] == {"ok": True, "op": "op-fenda", "dif": "r2", "tab": "rift",
+                        "name": "Fenda Rubra · Nv 360"}  # fmt: skip
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_hunt_spot_of_a_common_hunt_stays_in_the_hunts_tab(tmp_path: Path) -> None:
+    out = _atlas(tmp_path, "atlas.hunts.ops[0].state = 'live';", f"({dungeon_ui.HUNT_SPOT_JS})()")
+    assert out["log"] == ["aba:hunts", "dif:pesadelo"]
+    assert out["r"] == {"ok": True, "op": "op-arauto", "dif": "pesadelo", "tab": "hunts",
+                        "name": "Arauto · Nv 300"}  # fmt: skip
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_hunt_spot_outside_both_atlas_and_with_the_fenda_still_closed(tmp_path: Path) -> None:
+    out = _atlas(tmp_path, "state.rift = false;", f"({dungeon_ui.HUNT_SPOT_JS})()")
+    assert out["log"] == ["aba:hunts", "aba:rift"]
+    assert out["r"] == {"ok": False, "why": "sem_cacada_atual"}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_return_to_hunt_opens_the_saved_tab(tmp_path: Path) -> None:
+    arg = json.dumps({"op": "op-fenda", "dif": "r2", "tab": "rift"})
+    out = _atlas(tmp_path, "state.tab = 'hunts';", f"({dungeon_ui.RETURN_HUNT_JS})({arg})")
+    assert out["log"] == ["aba:rift", "dif:r2", "no:op-fenda", "entrar:op-fenda"]
+    assert out["r"] == {"ok": True, "why": "entrou"}
+    # Destino de antes de 17/12 (sem a aba): a aba Caçadas.
+    arg = json.dumps({"op": "op-lobo", "dif": "normal"})
+    out = _atlas(tmp_path, "", f"({dungeon_ui.RETURN_HUNT_JS})({arg})")
+    assert out["log"] == ["aba:hunts", "no:op-lobo", "entrar:op-lobo"]
+    assert out["r"] == {"ok": True, "why": "entrou"}
+    # Fenda fechada para o herói: não clica em nada além da aba.
+    arg = json.dumps({"op": "op-fenda", "dif": "r2", "tab": "rift"})
+    out = _atlas(tmp_path, "state.rift = false;", f"({dungeon_ui.RETURN_HUNT_JS})({arg})")
+    assert out["log"] == ["aba:rift"] and out["r"] == {"ok": False, "why": "sem_atlas"}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_group_button_is_awaited_while_the_party_meter_redraws(tmp_path: Path) -> None:
+    late = (
+        "buttons.push({innerText: 'Ir para a caçada do grupo', after: 4,"
+        " getBoundingClientRect: box, click: () => log.push('grupo')});"
+    )
+    out = _atlas(tmp_path, late, f"({dungeon_ui.GROUP_HUNT_JS})()")
+    assert out["r"] == {"ok": True} and out["log"] == ["grupo"] and out["looks"] == 5
+    # Sem o botão (o herói é o líder, ou o líder não está caçando): desiste depois de ~5 s.
+    out = _atlas(tmp_path, "", f"({dungeon_ui.GROUP_HUNT_JS})()")
+    assert out["r"] == {"ok": False, "why": "sem_botao_do_grupo"} and out["looks"] == 11
+
+
 # Formulário "Anunciar no mercado" (04/12, lido no jogo com 7 Pedras na mochila): moeda em
 # `button.mkSegBt` (o clique redesenha os botões, e o botão clicado continua sem `on`), preço em
 # `input.mkPrecoInput`, quantidade no outro `input.slInput`, RESUMO com a taxa de 10% arredondada

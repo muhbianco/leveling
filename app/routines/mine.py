@@ -50,7 +50,7 @@ from playwright.async_api import Error as PlaywrightError
 from app.config import Settings
 from app.market.feed import MarketFeed
 from app.policy import Phase
-from app.routines.dungeon_ui import DungeonUI, HuntSpot, Result
+from app.routines.dungeon_ui import DungeonUI, HuntSpot, Result, spot_tab
 from app.routines.flags import FlagStore
 from app.routines.mine_ui import MineUI
 from app.state import StateStore, utcnow_iso, write_json_atomic
@@ -895,7 +895,8 @@ class MineRunner:
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
-                                      str(spot.get("name") or spot["op"]))  # fmt: skip
+                                      str(spot.get("name") or spot["op"]),
+                                      spot_tab(spot.get("tab")))  # fmt: skip
                 self.state.return_to = self._spot.where
 
     async def _sync_account(self) -> None:
