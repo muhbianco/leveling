@@ -748,8 +748,10 @@ function sumGames(...all) {
   return out;
 }
 function gamesText(g) {
-  if (!g || (!g.crack && !g.rachar)) return "";
-  return ` · ${fmtInt(g.crack)} bolinhas (${fmtInt(g.perfect)} perfeitas) · ${fmtInt(g.broke)} sequências (+${fmtInt(g.ore)} pedras)`;
+  if (!g) return "";
+  const pots = g.pots ? ` · ${fmtInt(g.pots)} poções de vida` : "";
+  if (!g.crack && !g.rachar) return pots;
+  return ` · ${fmtInt(g.crack)} bolinhas (${fmtInt(g.perfect)} perfeitas) · ${fmtInt(g.broke)} sequências (+${fmtInt(g.ore)} pedras)${pots}`;
 }
 function renderMine(n) {
   const [label, tone] = MARKET_STATES[n.state] || [n.state, "off"];

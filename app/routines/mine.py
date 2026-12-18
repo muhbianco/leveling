@@ -105,13 +105,15 @@ OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhet
 
 
 def games_text(games: dict[str, int]) -> str:
-    """Os mini-jogos de um bilhete, para os eventos ("" sem nenhum toque)."""
-    crack, rachar = games.get("crack", 0), games.get("rachar", 0)
+    """Os mini-jogos e as poções de um bilhete, para os eventos ("" sem nada)."""
+    crack, rachar, pots = games.get("crack", 0), games.get("rachar", 0), games.get("pots", 0)
+    potions = f"{pots} poções de vida" if pots else ""
     if not crack and not rachar:
-        return ""
-    return (f"mini-jogos: {crack} bolinhas ({games.get('perfect', 0)} perfeitas, "
-            f"{games.get('bursts', 0)} combos cheios), {games.get('broke', 0)} sequências "
-            f"quebradas (+{games.get('ore', 0)} pedras)")  # fmt: skip
+        return potions
+    played = (f"mini-jogos: {crack} bolinhas ({games.get('perfect', 0)} perfeitas, "
+              f"{games.get('bursts', 0)} combos cheios), {games.get('broke', 0)} sequências "
+              f"quebradas (+{games.get('ore', 0)} pedras)")  # fmt: skip
+    return f"{played}; {potions}" if potions else played
 
 
 def plan(prio: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...], bool]:
@@ -650,8 +652,11 @@ class MineRunner:
                     s.downs += 1
                     # Quem derrubou costuma estar na mesma sala (08/12: 2 quedas seguidas para o
                     # mesmo caçador): troca de sala quando o jogo deixa; senão, renasce. No azul
-                    # não há sala para trocar.
-                    up = await self._mine.rise(swap=red)
+                    # não há sala para trocar, e com pedra rara na bag o jogo não troca ("não com
+                    # pedra rara ou Coração na bag"): renasce na hora (18/12: esperando a troca, o
+                    # herói ficou 30 s caído até o jogo o levantar sozinho, com o bilhete correndo).
+                    rare = any(s.bag.get(item, 0) > 0 for item in RARES.values())
+                    up = await self._mine.rise(swap=red and not rare)
                     what = "troquei de sala" if up.why == "trocou_de_sala" else "renasci"
                     if not up.ok:
                         what = f"não consegui levantar ({up.why})"

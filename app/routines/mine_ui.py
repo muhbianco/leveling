@@ -32,6 +32,10 @@ from app.routines.dungeon_ui import Result, _result
 
 # Dono, 17/12: o dourado "custa 10 diamante". Preço maior no botão do jogo: não compra.
 GOLD_PRICE_MAX = 10
+# Poção de vida na Praça (dono, 18/12: "no portal vermelho, tu precisa usar pot de vida quando
+# estivermos com vida baixa. baixou 70% da vida, pode potar"): com a vida do herói nesta fração ou
+# menos, a poção de vida da barra rápida (a "Poção Grande" do Z, 299 na conta), uma a cada 1,5 s.
+POT_BELOW = 0.70
 
 # Acha o jogo (o SceneManager do Phaser chama `processQueue` a cada quadro: um desvio de 1 quadro
 # guarda o `game` e sai) e assina o `miningPush` do cliente do jogo. Fica em `window.__lvlMine`:
@@ -53,7 +57,7 @@ GOLD_PRICE_MAX = 10
 # quebra nele (`destroy` de undefined) antes de se limpar, e toda sequência nova morre no `onRachar`
 # (que chama o `endRachar` antes de guardar a nova): a página fica sem o 2º mini-jogo até recarregar
 # (horas de keeper). Fora de sequência, o laço tira os buracos (`fixed`).
-HOOK_JS = """async ({reset}) => {
+HOOK_JS = """async ({reset, potBelow}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const M = (window.__lvlMine = window.__lvlMine || {veins: new Map(), bags: new Map(), rares: {},
     loads: 0, downs: 0, summary: null, down: null, pushes: 0});
@@ -62,7 +66,8 @@ HOOK_JS = """async ({reset}) => {
   if (reset === 'trip' || reset === 'ticket' || !M.games) {
     M.games = {crack: 0, rachar: 0, perfect: 0, bursts: 0, broke: 0, ore: 0};
   }
-  if (reset === 'trip' || reset === 'ticket') M.bag = [];
+  if (reset === 'trip' || reset === 'ticket') { M.bag = []; M.tunnels = null; }
+  if (potBelow !== undefined) M.potBelow = potBelow;
   if (!M.game) {
     const url = performance.getEntriesByType('resource').map((e) => e.name)
       .find((n) => /\\/vendor-phaser-[^/]*\\.js/.test(n));
@@ -149,6 +154,25 @@ HOOK_JS = """async ({reset}) => {
       full.forEach((e, id) => { if (!M.veins.has(id)) M.veins.set(id, {vein: e.vein, at: e.at}); });
     }
   }
+  // Os túneis do mapa (portais em par), lidos uma vez do desenho do próprio jogo: a camada escura
+  // da mina recebe {tunnels, traps, lava} a cada quadro (18/12: 6 portais, 10 buracos e 3 poças de
+  // lava no vermelho). O passo conta com eles no custo da caminhada.
+  const dark = world.mine && world.mine.dark;
+  if (document.documentElement.classList.contains('slInMine') && !M.tunnels && dark
+      && typeof dark.update === 'function') {
+    const mine = Object.prototype.hasOwnProperty.call(dark, 'update');
+    const orig = dark.update;
+    let got = null;
+    dark.update = function (...a) { if (!got) got = a[3]; return orig.apply(this, a); };
+    try {
+      for (let i = 0; i < 20 && !got; i += 1) await sl(100);
+    } finally {
+      if (mine) dark.update = orig; else delete dark.update;
+    }
+    if (got && Array.isArray(got.tunnels)) {
+      M.tunnels = got.tunnels.map((t) => ({x: t.x, y: t.y, index: t.index, pair: t.pair}));
+    }
+  }
   if (M.strikeV !== V) {
     if (M.strikeIv) clearInterval(M.strikeIv);
     M.strikeV = V;
@@ -159,7 +183,24 @@ HOOK_JS = """async ({reset}) => {
         // Só com a rotina jogando (o passo roda a cada ~1 s): o dono minerando na mão nesta página
         // joga os mini-jogos dele.
         if (!M.stepAt || Date.now() - M.stepAt > 5000) return;
-        const mine = M.game.scene.getScene('world').mine;
+        // Vida baixa na Praça: a poção de vida da barra rápida (`.slHudQuickBtn` com aria-label
+        // "Poção ...", fora a de mana e a de sombra), no máximo uma a cada 1,5 s.
+        const w = M.game.scene.getScene('world');
+        const hero = w && (w.entities.entries.get(w.entities.own) || {}).actor;
+        if (M.potBelow && !document.documentElement.classList.contains('slMinePve') && hero
+            && !hero.dead && hero.maxHp > 0 && hero.hp / hero.maxHp <= M.potBelow
+            && Date.now() - (M.lastPot || 0) > 1500) {
+          M.lastPot = Date.now();
+          const pot = [...document.querySelectorAll('.slHudQuickBtn')].find((b) => {
+            const name = b.getAttribute('aria-label') || '';
+            return /^Poção\\b/i.test(name) && !/Mana|Sombra/i.test(name)
+              && !b.classList.contains('slHudQuickBlocked')
+              && b.getAttribute('aria-disabled') !== 'true';
+          });
+          if (pot) { pot.click(); M.games.pots = (M.games.pots || 0) + 1; }
+          else M.games.nopot = (M.games.nopot || 0) + 1;
+        }
+        const mine = w && w.mine;
         if (!mine || typeof mine.strikeCrack !== 'function') return;
         const now = performance.now();
         const r = mine.rachar;
@@ -228,14 +269,14 @@ STATE_JS = """({benign}) => {
 # veio"): o AUTO fica sempre desligado e o herói só anda por clique nosso. Uma carga começada num
 # veio colorido nunca é largada (a rara cai no fim da carga), nem o veio colorido começado (o jogo
 # segue sozinho na carga seguinte); a de cristal larga na hora, quando um colorido fica pronto. O
-# alvo (`focus`) é a rara mais alta da prioridade do painel (08/12: "o foco vai ser o veio
-# vermelho"): pronto, vai nele e faz as cargas livres uma depois da outra; voltando (~300 s), faz no
-# intervalo os coloridos de `fill` que cabem antes dele renascer (a ida, as cargas e a volta; olha 2
-# veios à frente, para fazer um par; só veio inteiro, as cargas que faltam nele), mais os de `near`
-# a uma tela do herói, e, sem nenhum que caiba, minera o cristal (ou o veio rico) mais perto dele
-# (`crystal` falso: parado). Entre planos com as mesmas cargas, vai primeiro no mais alto da
-# prioridade (13/12). Sem alvo (cristal no topo da prioridade): as raras de `near` a uma tela e o
-# cristal mais perto.
+# alvo é o colorido pronto da lista (`focus`, a rara mais alta da prioridade do painel, e `fill`, as
+# outras acima do cristal, onde estiverem; `near`, as abaixo dele, só a uma tela do herói) com o
+# menor custo: a caminhada (reta ou por um túnel) mais 20 s por posição na prioridade (dono, 18/12:
+# "estava do lado de uma pedra lunar, ela ta com prioridade 2, e o boneco não pega ... ficamos
+# passeando por minutos"). Andando para um, só troca por outro 10 s melhor. Sem nenhum pronto,
+# minera o cristal (ou o veio rico) mais perto do que volta primeiro (`crystal` falso: parado). Sem
+# nada da lista na sala: o cristal mais perto. `slack` não é mais usado (era a folga do plano de
+# 08/12).
 # `speed` em unidades do mundo por segundo (~150 andando, medido em 08/12).
 #
 # O clique no veio é o do próprio jogo (`world.mine.click(x, y)`, o mesmo que o toque no canvas
@@ -320,10 +361,23 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
   const click = (v) => {
     S.lastTap = Date.now();
     S.tgt = v.id;
+    // Saiu do veio começado (no fim dele, ou com a última carga na vaga de um rival): ele não
+    // chama mais o herói de volta.
+    if (S.vein !== v.id) S.vein = null;
     return world.mine.click(v.x, v.y - 30) !== false;
   };
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const secs = (a, b) => dist(a, b) * 1.2 / speed;
+  // A caminhada: reta, ou por um túnel do mapa (os portais em par, ~2 s na passagem; 18/12 o
+  // herói foi de um lado da Praça ao outro por um deles).
+  const ways = M.tunnels || [];
+  const secs = (a, b) => {
+    let d = dist(a, b);
+    for (const t of ways) {
+      const o = ways.find((x) => x.index === t.pair);
+      if (o) d = Math.min(d, dist(a, t) + 300 + dist(o, b));
+    }
+    return d * 1.2 / speed;
+  };
   const loadOf = (v) => (v.big ? colored * 1.6 : colored);
   const when = (v) => Math.max(v.free > 0 ? v.left : (v.left > 0 ? v.left : loadOf(v) + 15),
     secs(own, v));
@@ -385,50 +439,28 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
     }
     return go(cs[0].v, why);
   };
-  const focused = focus ? veins.filter((v) => v.kind === focus) : [];
-  const safe = focused.filter((v) => !nearBoss(v));
-  const R = (safe.length ? safe : focused).sort((x, y) => when(x) - when(y))[0];
-  if (!R) {
-    // Sem alvo (cristal no topo) ou sem veio do alvo na sala: as outras raras, na prioridade.
-    const pick = veins.filter((v) => (hunt.includes(v.kind)
-        || (close.includes(v.kind) && dist(v, own) < 700)) && usable(v))
-      .sort((a, b) => (rank(a.kind) - rank(b.kind)) || (dist(a, own) - dist(b, own)))[0];
-    if (pick) return go(pick, pick.kind + ' pronta');
-    return filler(own, focus ? 'sem veio ' + focus + ' na sala' : 'cristal');
-  }
-  if (R.ready) {
-    if (crowded(R)) return out(focus + ' pronta, rival em cima: espero');
-    return go(R, focus + ' pronta');
-  }
-  const busy = R.left <= 0;
-  const until = busy ? loadOf(R) + 15 : R.left;
-  const label = focus + (busy ? ' ocupada' : ' em ' + Math.round(R.left) + 's');
-  if (!busy && R.left <= secs(own, R) + 4) return filler(R, label + ': indo');
-  const fills = veins.filter((v) => (hunt.includes(v.kind)
-      || (close.includes(v.kind) && dist(v, own) < 700)) && usable(v));
-  // Só veio inteiro (as cargas que faltam nele), nunca a metade: a rara cai no fim do veio.
-  const loadsOf = (v) => (v.rest > 0 && v.free >= v.rest ? [v.rest] : []);
-  const opts = [];
-  for (const a of fills) {
-    for (const na of loadsOf(a)) {
-      const ta = secs(own, a) + na * loadOf(a);
-      if (ta + secs(a, R) <= until + slack) opts.push({v: a, n: na, total: na, t: ta + secs(a, R)});
-      for (const b of fills) {
-        if (b === a) continue;
-        for (const nb of loadsOf(b)) {
-          const t = ta + secs(a, b) + nb * loadOf(b) + secs(b, R);
-          if (t <= until + slack) opts.push({v: a, n: na, total: na + nb, t});
-        }
-      }
-    }
-  }
-  opts.sort((x, y) => (y.total - x.total) || (rank(x.v.kind) - rank(y.v.kind)) || (y.n - x.n)
-    || (x.t - y.t));
-  if (opts.length) {
-    const o = opts[0];
-    return go(o.v, o.v.kind + ' x' + o.n + ' (' + o.total + ' cargas até a ' + label + ')');
-  }
-  return filler(R, 'esperando ' + label);
+  // O alvo (dono, 18/12: "estava do lado de uma pedra lunar, ela ta com prioridade 2, e o boneco
+  // não pega ... ficamos passeando por minutos do lado de uma pedra lunar"): o colorido pronto da
+  // lista com o menor custo, a caminhada até ele mais `RANK_S` segundos por posição na prioridade.
+  // A rubra a poucos passos vem antes do lunar do lado; o lunar do lado, antes da rubra do outro
+  // lado do mapa. Veio dividido com um rival (uma vaga livre) também serve: a pedra é por carga.
+  const RANK_S = 20;
+  const want = (v) => !plain(v.kind) && (v.kind === focus || hunt.includes(v.kind)
+    || (close.includes(v.kind) && dist(v, own) < 700));
+  const cost = (v) => secs(own, v) + rank(v.kind) * RANK_S;
+  const ok = veins.filter((v) => want(v) && usable(v)).sort((a, b) => cost(a) - cost(b));
+  // Indo para um, só troca por outro 10 s melhor (andando, os custos mudam a cada passo).
+  const cur = ok.find((v) => v.id === S.tgt);
+  const best = cur && cost(cur) <= cost(ok[0]) + 10 ? cur : ok[0];
+  if (best) return go(best, best.kind + ' pronta');
+  // Nenhum pronto: o cristal perto do que volta primeiro (o da prioridade mais alta, no empate).
+  const next = veins.filter((v) => want(v) && !v.gone && !nearBoss(v))
+    .sort((a, b) => (when(a) + rank(a.kind) * RANK_S) - (when(b) + rank(b.kind) * RANK_S))[0];
+  if (!next) return filler(own, focus ? 'sem veio ' + focus + ' na sala' : 'cristal');
+  const busy = next.left <= 0;
+  const label = next.kind + (busy ? ' ocupada' : ' em ' + Math.round(next.left) + 's');
+  if (!busy && next.left <= secs(own, next) + 4) return filler(next, label + ': indo');
+  return filler(next, 'esperando ' + label);
 }"""
 
 # Painel da Mineração (dock AVENTURA → "Mineração", `.slWin.slPanel-mining`, aba ENTRAR), visto
@@ -809,7 +841,7 @@ class MineUI:
         self._page = page
 
     async def hook(self, reset: str = "") -> tuple[bool, str]:
-        raw = await self._page.evaluate(HOOK_JS, {"reset": reset})
+        raw = await self._page.evaluate(HOOK_JS, {"reset": reset, "potBelow": POT_BELOW})
         if not isinstance(raw, dict):
             return False, "resposta_invalida"
         return bool(raw.get("ok")), str(raw.get("why") or "")

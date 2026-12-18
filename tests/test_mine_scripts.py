@@ -389,8 +389,9 @@ def test_ready_rubra_is_clicked_even_off_screen(tmp_path: Path) -> None:
     assert out["log"] == []  # o AUTO já estava desligado
 
 
-def test_one_lunar_and_one_ambar_fit_in_the_rubra_gap(tmp_path: Path) -> None:
-    # A sala azul de 08/12: rubra no centro, o lunar a ~900 dela e os âmbar a oeste.
+def test_while_the_rubra_returns_the_nearest_rare_goes_first(tmp_path: Path) -> None:
+    # A sala azul de 08/12: rubra no centro voltando, o lunar a ~900 e os âmbar a ~2.200. Cada
+    # posição na prioridade vale 20 s de caminhada: o lunar (7 s + 20) antes do âmbar (18 s + 40).
     out = _map(
         tmp_path,
         """
@@ -408,14 +409,13 @@ def test_one_lunar_and_one_ambar_fit_in_the_rubra_gap(tmp_path: Path) -> None:
   console.log(JSON.stringify({first, mining, clicks, log}));
 """,
     )
-    # Lunar x2 e depois um âmbar x2 cabem nos ~300 s: começa pelo lunar (o par mais curto).
-    assert out["first"]["phase"] == "lunar x2 (4 cargas até a rubra em 299s)"
+    assert out["first"]["phase"] == "lunar pronta"
     assert out["clicks"] == [[3155, 3064]]
     assert out["mining"]["phase"] == "minerando lunar"
     assert out["log"] == []  # o AUTO fica desligado
 
 
-def test_only_the_asked_colors_fill_the_gap(tmp_path: Path) -> None:
+def test_only_the_asked_colors_are_mined(tmp_path: Path) -> None:
     out = _map(
         tmp_path,
         """
@@ -429,7 +429,7 @@ def test_only_the_asked_colors_fill_the_gap(tmp_path: Path) -> None:
   console.log(JSON.stringify({r, clicks}));
 """,
     )
-    assert out["r"]["phase"].startswith("ambar x2")
+    assert out["r"]["phase"] == "ambar pronta"
     assert out["clicks"] == [[2122, 3989]]
 
 
@@ -470,7 +470,7 @@ def test_a_big_vein_with_someone_in_its_seat_is_full_and_a_rival_on_a_vein_is_sk
 """,
     )
     assert out["clicks"] == []
-    assert "rival em cima" in out["r"]["phase"]
+    assert out["r"]["phase"] == "esperando rubra ocupada: sem cristal livre"
 
 
 def test_waiting_for_the_rubra_mines_a_crystal_next_to_it(tmp_path: Path) -> None:
@@ -552,23 +552,31 @@ def test_with_a_rare_in_the_bag_the_switch_fails_and_it_rises(tmp_path: Path) ->
     assert out["log"] == ["renascer"]
 
 
-def test_a_big_vein_load_counts_as_a_long_one_in_the_plan(tmp_path: Path) -> None:
+def test_a_rubra_a_few_steps_away_beats_the_lunar_next_to_the_hero(tmp_path: Path) -> None:
+    # Dono, 18/12: "estava do lado de uma pedra lunar, ela ta com prioridade 2, e o boneco não
+    # pega". O lunar do lado (0 s + 20) vem antes da rubra do outro lado do mapa (~30 s); a rubra
+    # a poucos passos (~5 s), antes do lunar.
     out = _map(
         tmp_path,
         """
-  // Rubra volta em 120 s e o lunar grande fica a ~18 s: com a carga de ~62 s caberia (~98 s), com
-  // a do grande (~100 s, 08/12) não cabe: espera perto da rubra.
-  own = {x: 4026, y: 2931, moving: false};
+  own = {x: 3000, y: 3000, moving: false};
   window.__lvlMine.veins = new Map([
-    vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 120000}),
-    vein(8, 'lunar-grande', 1800, 2931),
+    vein(0, 'rubra', 6750, 3000),
+    vein(1, 'lunar', 3000, 3030),
   ]);
-  const r = await step(ARG);
-  console.log(JSON.stringify({r, clicks}));
+  const far = await step(ARG);
+  window.__lvlMine.step.lastTap = 0;
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 3600, 3000),
+    vein(1, 'lunar', 3000, 3030),
+  ]);
+  const near = await step(ARG);
+  console.log(JSON.stringify({far, near, clicks}));
 """,
     )
-    assert out["r"]["phase"] == "esperando rubra em 120s: sem cristal livre"
-    assert out["clicks"] == []
+    assert out["far"]["phase"] == "lunar pronta"
+    assert out["near"]["phase"] == "rubra pronta"
+    assert out["clicks"] == [[3000, 3000], [3600, 2970]]
 
 
 def test_veins_next_to_an_awake_boss_are_left_alone(tmp_path: Path) -> None:
@@ -591,10 +599,10 @@ def test_veins_next_to_an_awake_boss_are_left_alone(tmp_path: Path) -> None:
   console.log(JSON.stringify({r, r2, clicks}));
 """,
     )
-    # O alvo vira a rubra grande, que volta em 5 s (sem cristal perto dela, espera).
-    assert out["r"]["phase"] == "rubra em 5s: indo: sem cristal livre"
+    # A rubra do lado do chefe fica de fora: o âmbar pronto.
+    assert out["r"]["phase"] == "ambar pronta"
     assert out["r2"]["phase"] == "rubra pronta"
-    assert out["clicks"] == [[4026, 2901]]
+    assert out["clicks"] == [[3500, 3470], [4026, 2901]]
 
 
 def test_the_stance_goes_to_hostile(tmp_path: Path) -> None:
@@ -668,8 +676,8 @@ def test_an_ambar_target_cycles_over_the_nearest_ambar(tmp_path: Path) -> None:
 
 
 def test_the_panel_priority_picks_which_rare_goes_first(tmp_path: Path) -> None:
-    # A sala azul de 08/12 com o âmbar acima da lunar no painel (13/12): o mesmo par de 4 cargas,
-    # começando pelo âmbar.
+    # A sala azul de 08/12 com o âmbar acima da lunar no painel (13/12): o âmbar a ~18 s (+20)
+    # vem antes da lunar a ~7 s (+40).
     out = _map(
         tmp_path,
         """
@@ -683,7 +691,7 @@ def test_the_panel_priority_picks_which_rare_goes_first(tmp_path: Path) -> None:
   console.log(JSON.stringify({r, clicks}));
 """,
     )
-    assert out["r"]["phase"] == "ambar x2 (4 cargas até a rubra em 299s)"
+    assert out["r"]["phase"] == "ambar pronta"
     assert out["clicks"] == [[2122, 3989]]
 
 
@@ -709,7 +717,7 @@ def test_a_rare_below_the_crystal_is_taken_only_when_close(tmp_path: Path) -> No
     )
     assert out["far"]["phase"] == "esperando rubra em 299s"
     assert out["c1"] == [[4200, 3070]]
-    assert out["close"]["phase"] == "ambar x2 (2 cargas até a rubra em 299s)"
+    assert out["close"]["phase"] == "ambar pronta"
     assert out["clicks"] == [[3800, 3170]]
 
 
@@ -889,10 +897,8 @@ def test_the_load_time_is_measured_on_the_card(tmp_path: Path) -> None:
   console.log(JSON.stringify({r, loadS: window.__lvlMine.step.loadS}));
 """,
     )
-    # Com a carga de 62 s, o lunar x2 não caberia nos 120 s (~11 s de ida e volta + 124); com a
-    # medida (45 s), cabe.
     assert out["loadS"] == 45
-    assert out["r"]["phase"] == "lunar x2 (2 cargas até a rubra em 120s)"
+    assert out["r"]["phase"] == "lunar pronta"
 
 
 # Os mini-jogos (18/12), pelo laço que o HOOK_JS deixa na página: a bolinha (`mine.crack`) e a
@@ -923,7 +929,9 @@ const mine = {
   },
 };
 const net = {onPush: (name, cb) => { pushed = cb; return () => {}; }};
-const world = {mine, mineFocus: {d: {net}}};
+let hero = {hp: 100, maxHp: 100, dead: false};
+const entries = new Map([[9, {get actor() { return hero; }}]]);
+const world = {mine, mineFocus: {d: {net}}, entities: {own: 9, entries}};
 const veins = new Map([[7, {vein: v7, at: 0}], [8, {vein: {id: 8}, at: 0}],
   [9, {vein: {id: 9}, at: 0}]]);
 window.__lvlMine = {game: {scene: {getScene: () => world}}, veins, rares: {}, loads: 0, downs: 0,
@@ -1013,6 +1021,7 @@ def test_a_started_vein_is_finished_before_anything_else(tmp_path: Path) -> None
   ]);
   cardText = 'âmbar 0:40 restantes 9 / 76';
   const mining = await step(ARG);
+  const at = window.__lvlMine.step.vein;
   // A 1ª carga acabou (o veio com 1 de 2) e a rubra está pronta: o herói fica no âmbar.
   cardText = '';
   window.__lvlMine.veins = new Map([
@@ -1031,8 +1040,8 @@ def test_a_started_vein_is_finished_before_anything_else(tmp_path: Path) -> None
   ]);
   window.__lvlMine.step.lastTap = 0;
   const done = await step(ARG);
-  const at = window.__lvlMine.step.vein;
-  console.log(JSON.stringify({mining, stays, again, done, clicks, vein: at}));
+  const after = window.__lvlMine.step.vein;
+  console.log(JSON.stringify({mining, stays, again, done, clicks, vein: at, after}));
 """,
     )
     assert out["mining"]["phase"] == "minerando ambar" and out["vein"] == 7
@@ -1040,6 +1049,7 @@ def test_a_started_vein_is_finished_before_anything_else(tmp_path: Path) -> None
     assert out["again"]["phase"] == "terminando o veio de ambar"
     assert out["done"]["phase"] == "rubra pronta"
     assert out["clicks"] == [[2122, 3989], [4026, 2901]]
+    assert out["after"] is None  # foi para a rubra: o âmbar não chama mais
 
 
 def test_a_rival_seat_still_counts_and_the_own_does_not(tmp_path: Path) -> None:
@@ -1063,25 +1073,65 @@ def test_a_rival_seat_still_counts_and_the_own_does_not(tmp_path: Path) -> None:
     assert out["rival"]["phase"].startswith("esperando rubra ocupada")
 
 
-def test_only_whole_veins_fill_the_gap(tmp_path: Path) -> None:
-    # Com 80 s até a rubra, o lunar inteiro (2 cargas, ~90 s mais a ida) não cabe e a metade dele
-    # não serve; o âmbar que já está com 1 carga cabe (a que falta).
+def test_a_vein_shared_with_a_rival_still_has_our_load(tmp_path: Path) -> None:
+    # 18/12, no vermelho: dois mineram o mesmo veio (uma vaga cada); a pedra é por carga.
     out = _map(
         tmp_path,
         """
   own = {x: 4026, y: 2931, moving: false};
-  window.__lvlMine.step = {tgt: null, lastTap: 0, lastColored: 0, log: [], loadS: 45};
   window.__lvlMine.veins = new Map([
     vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 80000}),
-    vein(1, 'lunar', 3800, 2931),
-    vein(7, 'ambar', 3700, 2931, {done: 1}),
+    vein(1, 'lunar', 3800, 2931, {left: {entity: 36, total: 50, coming: false}}),
   ]);
   const r = await step(ARG);
   console.log(JSON.stringify({r, clicks}));
 """,
     )
-    assert out["r"]["phase"] == "ambar x1 (1 cargas até a rubra em 80s)"
-    assert out["clicks"] == [[3700, 2901]]
+    assert out["r"]["phase"] == "lunar pronta"
+    assert out["clicks"] == [[3800, 2901]]
+
+
+def test_on_the_way_the_target_changes_only_for_a_much_better_one(tmp_path: Path) -> None:
+    # Andando, os custos mudam a cada passo: troca de alvo só por um 10 s melhor.
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 3000, y: 3000, moving: true};
+  window.__lvlMine.veins = new Map([
+    vein(1, 'lunar', 4500, 3000),
+    vein(2, 'lunar', 2600, 3000),
+  ]);
+  window.__lvlMine.step = {tgt: 1, lastTap: 0, lastColored: 0, log: []};
+  const keep = await step(ARG);
+  window.__lvlMine.step.lastTap = 0;
+  window.__lvlMine.veins.set(3, vein(3, 'lunar', 3000, 3020)[1]);
+  const swap = await step(ARG);
+  console.log(JSON.stringify({keep, swap, clicks}));
+""",
+    )
+    assert out["keep"]["phase"] == "lunar pronta"
+    assert out["clicks"] == [[4500, 2970], [3000, 2990]]
+
+
+def test_the_walk_counts_the_tunnels_of_the_map(tmp_path: Path) -> None:
+    # 18/12, no vermelho: o herói atravessou a Praça por um túnel (portais em par).
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 3700, y: 3200, moving: false};
+  window.__lvlMine.tunnels = [{x: 3740, y: 3196, index: 1, pair: 0},
+    {x: 1496, y: 1142, index: 0, pair: 1}];
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 1600, 1200),
+    vein(1, 'lunar', 3700, 4600),
+  ]);
+  const r = await step(ARG);
+  console.log(JSON.stringify({r, clicks}));
+""",
+    )
+    # A rubra a ~3.000 em linha reta fica a ~400 pelo túnel: antes do lunar a 1.400.
+    assert out["r"]["phase"] == "rubra pronta"
+    assert out["clicks"] == [[1600, 1170]]
 
 
 def test_the_page_loop_plays_only_while_the_routine_steps(tmp_path: Path) -> None:
@@ -1125,3 +1175,37 @@ def test_a_newer_keeper_replaces_the_page_loop_and_listener(tmp_path: Path) -> N
     out = _run(tmp_path, source)
     assert out["first"] == {"off": 1, "cleared": [77], "pushed": "function"}
     assert out["again"] == {"off": 1, "cleared": [77]}
+
+
+def test_the_page_loop_drinks_a_life_potion_in_the_red_portal(tmp_path: Path) -> None:
+    # Dono, 18/12: "no portal vermelho, tu precisa usar pot de vida quando estivermos com vida
+    # baixa. baixou 70% da vida, pode potar". A de mana e a de sombra nunca; no azul, nada.
+    source = (
+        _HOOKED.replace("__HOOK__", mine_ui.HOOK_JS)
+        + """
+(async () => {
+  const used = [];
+  const btn = (name, extra) => ({getAttribute: (k) => (k === 'aria-label' ? name : null),
+    classList: {contains: (c) => (extra || []).includes(c)}, click: () => used.push(name)});
+  const bar = [btn('Poção de Mana Pequena'), btn('Poção de Sombra', ['slHudQuickBlocked']),
+    btn('Poção Grande')];
+  globalThis.document.querySelectorAll = (sel) => (sel === '.slHudQuickBtn' ? bar : []);
+  await hook({reset: 'trip', potBelow: 0.7});
+  hero = {hp: 71, maxHp: 100, dead: false};
+  tick();
+  const high = used.length;
+  hero = {hp: 70, maxHp: 100, dead: false};
+  tick(); tick();
+  const once = used.slice();
+  window.__lvlMine.lastPot = 0;
+  const cls = globalThis.document.documentElement.classList;
+  const blue = new Set(['slInMine', 'slMinePve']);
+  globalThis.document.documentElement.classList = {contains: (c) => blue.has(c)};
+  tick();
+  globalThis.document.documentElement.classList = cls;
+  console.log(JSON.stringify({high, once, blue: used.length, pots: window.__lvlMine.games.pots}));
+})();
+"""
+    )
+    out = _run(tmp_path, source)
+    assert out == {"high": 0, "once": ["Poção Grande"], "blue": 1, "pots": 1}

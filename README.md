@@ -291,14 +291,25 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     confirma "Jogar fora" (visto ao vivo: 6/30 → 5/30). Raras, Cristal Bruto, Coração e as casas
     de ampliar a bag nunca. No azul a bag não joga nada fora ("nada se perde"). O primeiro
     descarte de cada bilhete vira evento; o total vai no fim do bilhete e da viagem.
+  - **Poção de vida no vermelho** (dono, 18/12: "no portal vermelho, tu precisa usar pot de vida
+    quando estivermos com vida baixa. baixou 70% da vida, pode potar" e "as vezes aparece boss pra
+    lutar"): com a vida do herói (o `hp`/`maxHp` do próprio ator no cliente) a 70% ou menos
+    (`POT_BELOW`), o laço da página clica a poção de vida da barra rápida (`.slHudQuickBtn` com
+    aria-label "Poção ...", a "Poção Grande" do Z; a de mana e a de sombra nunca), uma a cada
+    1,5 s, só na Praça e só com a rotina jogando. As poções vão nas contas do bilhete.
   - **Prioridade dos minérios** (dono, 13/12: "fazer as toogles seguir prioridade por ordem. ex.
     1 - cristal bruto 2 - ambar"): os ligados numerados no painel, com setas; ligar põe no fim. As
-    raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo do ciclo, as
-    outras vão no intervalo (entre planos com as mesmas cargas, a mais alta primeiro). O Cristal
-    bruto enche as esperas; as raras abaixo dele só entram quando estão a uma tela do herói.
-    Cristal bruto em 1º: o cristal mais perto. Cristal bruto desligado: busca todas as raras
-    ligadas e espera parado até a pedra voltar. O `mine_ores` do patch 17 (só quais, sem ordem)
-    vira a ordem padrão.
+    raras acima do Cristal bruto o herói vai buscar onde estiverem; as abaixo dele, só a uma tela.
+    Entre as prontas, vai na de menor custo: a caminhada (reta ou por um túnel do mapa) mais 20 s
+    por posição na prioridade (dono, 18/12: "estava do lado de uma pedra lunar, ela ta com
+    prioridade 2, e o boneco não pega ... ficamos passeando por minutos do lado de uma pedra
+    lunar"). Assim a rubra a poucos passos vem antes do lunar do lado, e o lunar do lado antes da
+    rubra do outro lado da Praça; andando para uma, só troca por outra 10 s melhor. Sem rara
+    pronta, o Cristal bruto enche a espera, perto da que volta primeiro. Cristal bruto em 1º: o
+    cristal mais perto. Cristal bruto desligado: espera parado até a pedra voltar. O `mine_ores`
+    do patch 17 (só quais, sem ordem) vira a ordem padrão. O plano de 08/12 (ciclo da rubra com os
+    veios que cabiam no intervalo) saiu: no vermelho de 18/12 havia várias rubras na sala e o
+    lunar do lado nunca cabia.
   - **Sem o AUTO do jogo** (dono, 18/12: "o auto acaba abandonando o veio na metade ... a pedra
     rara só no dropa no fim do veio ... quero que voltemos pro bot que traca percurso e prioriza
     as pedras raras de fato"): a cada passo o AUTO é desligado (ligado na mão ou de antes) e a
@@ -330,16 +341,18 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     Hostil. O azul não tem modo. Os veios vêm do próprio cliente do
     jogo (o `miningPush` que ele já recebe), só lidos; o clique num veio é o do próprio jogo
     (`world.mine.click`, o que o toque no canvas chama), e o servidor leva o herói até ele, na
-    tela ou não (com o navegador a 100% a câmera mostra pouco do mapa). Com tudo ligado, a rubra
-    (as grandes e a comum) é o alvo: pronta, vai nela e faz as 2 cargas; voltando (~5 min), faz no
-    intervalo 1 lunar e 1 âmbar (dono: "1 rubra, 1 lunar, 1 ambar por ciclo"; olha 2 veios à
-    frente) e, sem nenhum que caiba, um cristal perto dela. Veio grande com
+    tela ou não (com o navegador a 100% a câmera mostra pouco do mapa). Veio dividido com um rival
+    (cada um numa vaga) também serve: a pedra é por carga. Veio grande com
     alguém na vaga é cheio (a carga dele leva ~1:40); veio com rival em cima fica de fora, e veio a
     menos de 500 do chefe acordado também (dono: "ignore boss, vai pros veios"; a Fornalha Viva
     acorda na Hora Vermelha, 13:00 e 20:30, ao lado da rubra do centro, e derruba quem está ali).
   - **Caiu:** na Praça, troca de sala assim que o jogo deixa ("Trocar de sala em 29s"; 08/12 o
     herói caiu 2 vezes seguidas para o mesmo caçador renascendo na mesma sala); com pedra rara na
-    bag o jogo não troca, e ele renasce. No azul, renasce. AFK: para sem clicar.
+    bag o jogo não troca, e ele renasce na hora (18/12: esperando a troca ele ficou 30 s caído, até
+    o jogo levantá-lo sozinho). No azul, renasce. AFK: para sem clicar. O Pacífico não protege de
+    jogador no Hostil: em 18/12 um Nv 571 derrubou o herói (Nv 523) em ~3 s, com golpes de ~40% da
+    vida, e a poção não segurou; caíram as pedrinhas e as rubras fora das casas protegidas (as
+    10 rubras e os 3 âmbares protegidos ficaram).
   - **Saída:** cada bilhete acaba (1 h no vermelho, 2 h no azul): o jogo tira o herói e mostra o "FIM DA MINERAÇÃO"
     (a bag vai para a mochila); sem mais bilhete, volta para a caçada do grupo (ou a guardada).
     Herói numa caçada entre dois bilhetes: com a chave ligada, sai dela e segue. O dia gravado é

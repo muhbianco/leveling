@@ -21,6 +21,7 @@ from app.routines.mine import (
     MineRunner,
     done_portals,
     due,
+    games_text,
     plan,
     tried_portals,
 )
@@ -79,6 +80,7 @@ class Game:
     hunt_after_ticket: str | None = None
     entered_at: float = 0.0
     is_down: bool = False
+    rare_in_bag: bool = False
     calls: list[str] = field(default_factory=list)
     steps: int = 0
     entry_steps: int = 0  # passos no início do bilhete atual (a bag é de cada bilhete)
@@ -192,10 +194,11 @@ class Game:
             self.calls.append("modo:" + mode)
             return {"ok": True, "why": mode}
         if script == mui.RISE_JS:
-            assert arg["swap"] is self.pvp
+            # 18/12: com pedra rara na bag o jogo não troca de sala; renasce na hora.
+            assert arg["swap"] is (self.pvp and not self.rare_in_bag)
             self.calls.append("rise")
             self.is_down = False
-            return {"ok": True, "why": "trocou_de_sala",
+            return {"ok": True, "why": "trocou_de_sala" if arg["swap"] else "renasceu",
                     "detail": ["VOCÊ CAIU | DERRUBADO POR | Shikigami"]}  # fmt: skip
         if script == mui.STEP_JS:
             self.step_args.append(arg)
@@ -204,6 +207,7 @@ class Game:
                 return {"ok": True, "inMine": False}
             here = self.steps - self.entry_steps
             bag = here // self.rubra_every if self.rubra_every else 0
+            self.rare_in_bag = bag > 0
             return {"ok": True, "inMine": True, "phase": "minerando rubra",
                     "card": "Veio Rubro Grande 0:36 restantes 164 / 245 1 70%",
                     "rares": {"pedra-rubra": self.steps // 600},
@@ -322,7 +326,7 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
     assert w.game.step_args[0] == {"focus": "rubra", "load": 45.0, "speed": 150.0, "slack": 8.0,
                                    "fill": ["lunar", "ambar"], "crystal": True,
                                    "near": []}  # fmt: skip
-    # Caiu uma vez na Praça: trocou de sala.
+    # Caiu uma vez na Praça.
     assert calls.count("rise") == 1 and w.runner.state.downs == 1
     # Os dois bilhetes até o fim, cada um com o resumo; o terceiro não existe: volta para o grupo.
     assert calls.count("ticket-over") == 2 and calls.count("summary") == 2
@@ -339,7 +343,8 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
     msgs = events(w)
     assert any("entrei no portal vermelho, bilhete 1" in m for m in msgs)
     assert any("entrei no portal vermelho, bilhete 2" in m for m in msgs)
-    assert any("caiu na Praça (1ª vez); troquei de sala" in m and "Shikigami" in m for m in msgs)
+    # Caído com rubra na bag (o jogo não troca de sala com pedra rara): renasceu na hora.
+    assert any("caiu na Praça (1ª vez); renasci" in m and "Shikigami" in m for m in msgs)
     assert any("bilhete 2 acabou" in m for m in msgs)
     assert any("bilhetes acabaram; fim da viagem (2 bilhetes: 2 vermelho" in m for m in msgs)
     # O keeper não mexe na Prioridade do AUTO do jogo (18/12: "não quero mais que utilizemos o auto
@@ -1279,3 +1284,10 @@ async def test_the_mini_games_of_each_ticket_go_in_the_events(make: Any) -> None
     trip = w.runner.state.last_trip
     assert trip["games"]["crack"] == 80 and trip["games"]["ore"] == 12
     assert any("fim da viagem" in m and "80 bolinhas" in m for m in msgs)
+
+
+def test_the_potions_go_with_the_mini_games() -> None:
+    assert games_text({"pots": 3}) == "3 poções de vida"
+    both = games_text({"crack": 2, "perfect": 2, "pots": 1})
+    assert both.startswith("mini-jogos: 2 bolinhas") and both.endswith("; 1 poções de vida")
+    assert games_text({}) == ""
