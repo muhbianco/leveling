@@ -91,8 +91,9 @@ HOOK_JS = """async ({reset, potBelow}) => {
   if (!world) return {ok: false, why: 'sem_cena'};
   const net = (world.mineFocus && world.mineFocus.d && world.mineFocus.d.net) || null;
   if (!net || typeof net.onPush !== 'function') return {ok: false, why: 'sem_net'};
-  // A página dura mais que o keeper: um keeper novo troca o ouvinte e o laço de um antigo (`V`).
-  const V = 2;
+  // A página dura mais que o keeper: um keeper novo troca o ouvinte e o laço de um antigo (`V`;
+  // sobe a cada mudança no laço: 3 = a poção de vida de 18/12).
+  const V = 3;
   if (M.net !== net || M.hookV !== V) {
     if (M.off) { try { M.off(); } catch (e) { /* cliente antigo */ } }
     M.net = net;
