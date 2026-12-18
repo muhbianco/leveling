@@ -55,6 +55,9 @@ class Flags:
     mine_gold: bool = False
     mine_gold_count: int = 1
     mine_gold_portal: str = "blue"
+    # Modo na Praça (18/12, dono: "não quero mais entrar hostil, vamos sempre pacífico. ou coloque
+    # toogle pra isso tbm"): Pacífico por padrão; ligada, Hostil.
+    mine_hostile: bool = False
 
 
 GOLD_MAX = 10  # dourados por dia, no máximo (o seletor do painel)
@@ -131,6 +134,7 @@ class FlagStore:
                 mine_gold=raw.get("mine_gold") is True,
                 mine_gold_count=_gold_count(raw.get("mine_gold_count")),
                 mine_gold_portal=_gold_portal(raw.get("mine_gold_portal")),
+                mine_hostile=raw.get("mine_hostile") is True,
             )
 
     async def set(
@@ -147,6 +151,7 @@ class FlagStore:
         mine_gold: bool | None = None,
         mine_gold_count: int | None = None,
         mine_gold_portal: str | None = None,
+        mine_hostile: bool | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -168,6 +173,7 @@ class FlagStore:
                 mine_gold_portal=current.mine_gold_portal
                 if mine_gold_portal is None
                 else _gold_portal(mine_gold_portal),
+                mine_hostile=current.mine_hostile if mine_hostile is None else mine_hostile,
             )
             if updated != current:
                 now = utcnow_iso()

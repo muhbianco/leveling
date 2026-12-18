@@ -402,7 +402,7 @@ def test_one_lunar_and_one_ambar_fit_in_the_rubra_gap(tmp_path: Path) -> None:
     vein(6, 'ambar', 1523, 4291),
   ]);
   const first = await step(ARG);
-  // Minerando o lunar com tempo de sobra até a rubra: o AUTO encadeia a 2ª carga.
+  // Minerando o lunar: a carga vai até o fim, sem AUTO (18/12).
   cardText = 'lunar\\\\n0:40\\\\nrestantes\\\\n20 / 50\\\\n1\\\\n20%';
   const mining = await step(ARG);
   console.log(JSON.stringify({first, mining, clicks, log}));
@@ -412,7 +412,7 @@ def test_one_lunar_and_one_ambar_fit_in_the_rubra_gap(tmp_path: Path) -> None:
     assert out["first"]["phase"] == "lunar x2 (4 cargas até a rubra em 299s)"
     assert out["clicks"] == [[3155, 3064]]
     assert out["mining"]["phase"] == "minerando lunar"
-    assert out["log"] == ["auto:true"]
+    assert out["log"] == []  # o AUTO fica desligado
 
 
 def test_only_the_asked_colors_fill_the_gap(tmp_path: Path) -> None:
@@ -433,20 +433,23 @@ def test_only_the_asked_colors_fill_the_gap(tmp_path: Path) -> None:
     assert out["clicks"] == [[2122, 3989]]
 
 
-def test_a_load_that_would_miss_the_rubra_is_not_chained(tmp_path: Path) -> None:
+def test_a_colored_load_is_never_left_halfway(tmp_path: Path) -> None:
+    # Dono, 18/12: o AUTO do jogo "acaba abandonando o veio na metade ... mas a pedra rara só dropa
+    # no fim do veio". Com a rubra pronta no meio da carga do lunar, a carga vai até o fim; e o AUTO
+    # ligado (pelo dono, ou de antes) é desligado.
     out = _map(
         tmp_path,
         """
   auto.click(); log.length = 0;
-  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 60000}),
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931),
     vein(1, 'lunar', 3600, 3000, {done: 1})]);
   cardText = 'lunar\\\\n0:40\\\\nrestantes\\\\n20 / 50\\\\n1\\\\n20%';
   const r = await step(ARG);
-  console.log(JSON.stringify({r, log}));
+  console.log(JSON.stringify({r, log, clicks}));
 """,
     )
-    assert out["r"]["phase"] == "minerando lunar (só esta carga)"
-    assert out["log"] == ["auto:false"]
+    assert out["r"]["phase"] == "minerando lunar"
+    assert out["log"] == ["auto:false"] and out["clicks"] == []
 
 
 def test_a_big_vein_with_someone_in_its_seat_is_full_and_a_rival_on_a_vein_is_skipped(
@@ -480,7 +483,7 @@ def test_waiting_for_the_rubra_mines_a_crystal_next_to_it(tmp_path: Path) -> Non
     vein(5, 'cristal', 4200, 3100), vein(6, 'cristal', 7000, 7000)]);
   const r1 = await step(ARG);
   const c1 = clicks.slice();
-  // Sem cristal livre perto: o AUTO minera o mais perto.
+  // Sem cristal nenhum: espera, sem AUTO.
   window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 30000})]);
   window.__lvlMine.step.lastTap = 0;
   const r2 = await step(ARG);
@@ -489,8 +492,8 @@ def test_waiting_for_the_rubra_mines_a_crystal_next_to_it(tmp_path: Path) -> Non
     )
     assert out["r1"]["phase"] == "esperando rubra ocupada"
     assert out["c1"] == [[4200, 3070]]
-    assert out["r2"]["phase"] == "esperando rubra em 30s: AUTO"
-    assert out["log"][-1] == "auto:true"
+    assert out["r2"]["phase"] == "esperando rubra em 30s: sem cristal livre"
+    assert out["log"] == []
 
 
 def test_out_of_the_mine_says_so(tmp_path: Path) -> None:
@@ -564,7 +567,7 @@ def test_a_big_vein_load_counts_as_a_long_one_in_the_plan(tmp_path: Path) -> Non
   console.log(JSON.stringify({r, clicks}));
 """,
     )
-    assert out["r"]["phase"] == "esperando rubra em 120s: AUTO"
+    assert out["r"]["phase"] == "esperando rubra em 120s: sem cristal livre"
     assert out["clicks"] == []
 
 
@@ -588,8 +591,8 @@ def test_veins_next_to_an_awake_boss_are_left_alone(tmp_path: Path) -> None:
   console.log(JSON.stringify({r, r2, clicks}));
 """,
     )
-    # O alvo vira a rubra grande, que volta em 5 s (sem cristal perto dela: o AUTO).
-    assert out["r"]["phase"] == "rubra em 5s: indo: AUTO"
+    # O alvo vira a rubra grande, que volta em 5 s (sem cristal perto dela, espera).
+    assert out["r"]["phase"] == "rubra em 5s: indo: sem cristal livre"
     assert out["r2"]["phase"] == "rubra pronta"
     assert out["clicks"] == [[4026, 2901]]
 
@@ -617,103 +620,6 @@ globalThis.document = {querySelector: (sel) => {
     assert out == {"r": {"ok": True, "why": "hostil"}, "log": ["hostil"]}
 
 
-# A Prioridade do AUTO (13/12): `button.mnPrio` abre `.mnPrioList` com uma linha por rara (chave
-# `.mnSwB`, setas Subir/Descer) e a do cristal por último. Cada clique redesenha as linhas: uma
-# linha velha clicada age na posição em que estava (o que trocou a rara errada no 1º teste ao vivo).
-_PRIO = (
-    _EL
-    + """
-globalThis.setTimeout = (f) => { f(); return 0; };
-const st = {open: false, rows: [{id: 'ambar-profundo', on: false}, {id: 'pedra-rubra', on: false},
-  {id: 'lagrima-lunar', on: false}], renders: 0};
-const find = (root, pred) => [root, ...root.all()].filter(pred);
-const has = (sel) => (e) => {
-  if (sel === 'img') return e.tag === 'img';
-  const m = sel.match(/^\\[aria-label=(\\w+)\\]$/);
-  if (m) return e.attrs['aria-label'] === m[1];
-  return sel.split('.').filter(Boolean).every((c) => e.cls.has(c));
-};
-const render = () => {
-  st.renders += 1;
-  const rows = st.rows.map((r, i) => {
-    const sw = tagged('button', 'mnSwB', '', {attrs: {'aria-checked': String(r.on)},
-      onclick: () => { const x = st.rows[i]; x.on = !x.on; log.push('chave:' + x.id); }});
-    const up = tagged('button', '', '', {attrs: {'aria-label': 'Subir'},
-      disabled: !r.on || i === 0, onclick: () => {
-        const x = st.rows[i]; st.rows[i] = st.rows[i - 1]; st.rows[i - 1] = x;
-        log.push('subir:' + x.id); }});
-    const img = tagged('img', '', '', {attrs: {src: '/assets/items/' + r.id + '.png?v=3'}});
-    return tagged('div', 'r', r.id, {kids: [img, sw, up]});
-  });
-  rows.push(tagged('div', 'r last', 'Cristal quando não há rara ligada por perto',
-    {kids: [tagged('img', '', '', {attrs: {src: '/assets/items/cristal.png'}})]}));
-  return rows;
-};
-let rendered = render();
-const close = tagged('button', '', '', {attrs: {'aria-label': 'Fechar'},
-  onclick: () => { log.push('fechar'); st.open = false; }});
-const list = tagged('div', 'mnPrioList', '');
-list.getBoundingClientRect = () => ({width: st.open ? 100 : 0});
-list.querySelectorAll = (sel) => {
-  if (sel === '.rows .r') { rendered = render(); return rendered; }
-  throw new Error('seletor inesperado: ' + sel);
-};
-list.querySelector = (sel) => {
-  if (sel === 'header button[aria-label=Fechar]') return close;
-  throw new Error('seletor inesperado: ' + sel);
-};
-// As linhas: o `querySelector` de cada uma acha os filhos.
-El.prototype.querySelector = function (sel) {
-  return find(this, has(sel)).filter((e) => e !== this)[0] || null;
-};
-const open = tagged('button', 'mnPrio', 'Prioridade',
-  {onclick: () => { log.push('abrir'); st.open = true; }});
-globalThis.document = {
-  querySelector: (sel) => {
-    if (sel === 'button.mnPrio') return open;
-    throw new Error('seletor inesperado: ' + sel);
-  },
-  querySelectorAll: (sel) => {
-    if (sel === '.mnPrioList') return [list];
-    throw new Error('seletor inesperado: ' + sel);
-  },
-};
-"""
-)
-
-
-def _prio(tmp_path: Path, setup: str, order: list[str]) -> dict[str, Any]:
-    arg = json.dumps({"order": order})
-    return _run(tmp_path, _PRIO + setup + f"\n({mine_ui.PRIO_JS})({arg})"
-                ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
-
-
-def test_the_game_priority_follows_the_chosen_rares_in_order(tmp_path: Path) -> None:
-    out = _prio(tmp_path, "", ["pedra-rubra", "lagrima-lunar", "ambar-profundo"])
-    assert out["r"]["ok"] is True and out["r"]["why"] == "pedra-rubra,lagrima-lunar,ambar-profundo"
-    assert [r["id"] for r in out["st"]["rows"]] == ["pedra-rubra", "lagrima-lunar",
-                                                    "ambar-profundo"]  # fmt: skip
-    assert all(r["on"] for r in out["st"]["rows"])
-    assert out["log"][0] == "abrir" and out["log"][-1] == "fechar"
-    # Já como pedido: abre, não mexe em nada e fecha.
-    out = _prio(tmp_path, "st.rows.forEach((r) => { r.on = r.id !== 'ambar-profundo'; });"
-                " st.rows.push(st.rows.shift());", ["pedra-rubra", "lagrima-lunar"])  # fmt: skip
-    assert out["r"]["ok"] is True and out["log"] == ["abrir", "fechar"]
-    assert out["r"]["detail"][2] == "0"
-
-
-def test_the_game_priority_turns_off_what_was_not_chosen(tmp_path: Path) -> None:
-    # Só o âmbar: desliga a rubra e o lunar ligados; só cristal: tudo desligado.
-    setup = "st.rows.forEach((r) => { r.on = true; });"
-    out = _prio(tmp_path, setup, ["ambar-profundo"])
-    assert out["r"]["ok"] is True and out["r"]["why"] == "ambar-profundo"
-    assert {r["id"]: r["on"] for r in out["st"]["rows"]} == {
-        "ambar-profundo": True, "pedra-rubra": False, "lagrima-lunar": False}  # fmt: skip
-    out = _prio(tmp_path, setup, [])
-    assert out["r"]["ok"] is True and out["r"]["why"] == "nenhuma"
-    assert not any(r["on"] for r in out["st"]["rows"])
-
-
 def test_waiting_without_crystal_stands_still(tmp_path: Path) -> None:
     out = _map(
         tmp_path,
@@ -729,17 +635,18 @@ def test_waiting_without_crystal_stands_still(tmp_path: Path) -> None:
     assert out["clicks"] == [] and out["log"] == ["auto:false"]
 
 
-def test_only_crystal_leaves_it_to_the_auto(tmp_path: Path) -> None:
+def test_only_crystal_mines_the_nearest_crystal(tmp_path: Path) -> None:
     out = _map(
         tmp_path,
         """
-  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931), vein(5, 'cristal', 4200, 3100)]);
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931), vein(5, 'cristal', 4200, 3100),
+    vein(6, 'cristal', 7000, 7000)]);
   const r = await step({...ARG, focus: '', fill: [], crystal: true});
   console.log(JSON.stringify({r, clicks, log}));
 """,
     )
-    assert out["r"]["phase"] == "cristal: AUTO"
-    assert out["clicks"] == [] and out["log"] == ["auto:true"]
+    assert out["r"]["phase"] == "cristal"
+    assert out["clicks"] == [[4200, 3070]] and out["log"] == []
 
 
 def test_an_ambar_target_cycles_over_the_nearest_ambar(tmp_path: Path) -> None:
@@ -937,3 +844,284 @@ def test_only_pedrinha_is_ever_thrown(tmp_path: Path) -> None:
                    "{get: () => 'Pedra Rubra'});")  # fmt: skip
     assert out["r"]["why"] == "pergunta_estranha"
     assert "cancelar" in out["log"] and not any(x.startswith("jogar-fora") for x in out["log"])
+
+
+def test_waiting_mines_the_crystal_next_to_the_rubra_and_leaves_it_for_her(
+    tmp_path: Path,
+) -> None:
+    # 18/12, ao vivo: a carga de cristal larga na hora (com 12 de 64 golpes, o clique num âmbar
+    # tirou o herói em 0,2 s). Esperando a rubra, o cristal mais perto dela; pronta, o clique nela.
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 4026 + 3750, y: 2931, moving: false};
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 20000}),
+    vein(5, 'cristal', 4200, 3100), vein(6, 'cristal', 7700, 2931)]);
+  const wait = await step({...ARG, fill: []});
+  // Minerando o cristal: não troca de cristal.
+  cardText = 'cristal 0:20 restantes 12 / 64';
+  window.__lvlMine.step.lastTap = 0;
+  const mining = await step({...ARG, fill: []});
+  // A rubra voltou: o clique nela, mesmo no meio do cristal.
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931), vein(5, 'cristal', 4200, 3100)]);
+  const ready = await step({...ARG, fill: []});
+  console.log(JSON.stringify({wait, mining, ready, clicks}));
+""",
+    )
+    assert out["wait"]["phase"] == "rubra em 20s: indo"
+    assert out["mining"]["phase"] == "rubra em 20s: indo"
+    assert out["ready"]["phase"] == "rubra pronta"
+    assert out["clicks"] == [[4200, 3070], [4026, 2901]]
+
+
+def test_the_load_time_is_measured_on_the_card(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 120000}),
+    vein(8, 'lunar', 2700, 2931)]);
+  // 18/12: o cartão no começo da carga (o texto às vezes vem sem quebras): ~45 s.
+  cardText = 'lunar0:44restantes1 / 76120%26% em dobro';
+  await step(ARG);
+  cardText = '';
+  window.__lvlMine.step.lastColored = 0;
+  const r = await step(ARG);
+  console.log(JSON.stringify({r, loadS: window.__lvlMine.step.loadS}));
+""",
+    )
+    # Com a carga de 62 s, o lunar x2 não caberia nos 120 s (~11 s de ida e volta + 124); com a
+    # medida (45 s), cabe.
+    assert out["loadS"] == 45
+    assert out["r"]["phase"] == "lunar x2 (2 cargas até a rubra em 120s)"
+
+
+# Os mini-jogos (18/12), pelo laço que o HOOK_JS deixa na página: a bolinha (`mine.crack`) e a
+# sequência numerada (`mine.rachar`), tocadas no `strikeCrack` do jogo.
+_HOOKED = (
+    _EL
+    + """
+let now = 1000;
+globalThis.performance = {now: () => now};
+globalThis.window = globalThis;
+globalThis.setTimeout = (f) => { f(); return 0; };
+let tick = null;
+globalThis.setInterval = (f) => { tick = f; return 1; };
+const strikes = [];
+let pushed = null;
+const v7 = {id: 7, kind: 'rubra', x: 1000, y: 2000};
+const mine = {
+  crack: null, rachar: null,
+  crackAt: (t) => (mine.crack && t <= mine.crack.until + 250
+    ? {x: v7.x + mine.crack.dx * 1.85, y: v7.y + mine.crack.dy * 1.85} : null),
+  strikeCrack: (x, y) => {
+    strikes.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
+    if (mine.rachar) {
+      const p = mine.rachar.pts.find((q) => !q.sent && now >= q.at);
+      if (p) p.sent = true;
+    }
+    return true;
+  },
+};
+const net = {onPush: (name, cb) => { pushed = cb; return () => {}; }};
+const world = {mine, mineFocus: {d: {net}}};
+const veins = new Map([[7, {vein: v7, at: 0}], [8, {vein: {id: 8}, at: 0}],
+  [9, {vein: {id: 9}, at: 0}]]);
+window.__lvlMine = {game: {scene: {getScene: () => world}}, veins, rares: {}, loads: 0, downs: 0,
+  pushes: 0, bags: new Map(), stepAt: Date.now()};
+globalThis.document = {documentElement: {classList: {contains: (c) => c === 'slInMine'}}};
+const hook = (arg) => (__HOOK__)(arg);
+"""
+)
+
+
+def test_the_page_loop_plays_both_mini_games(tmp_path: Path) -> None:
+    source = (
+        _HOOKED.replace("__HOOK__", mine_ui.HOOK_JS)
+        + """
+(async () => {
+  await hook({reset: 'trip'});
+  const M = window.__lvlMine;
+  // A bolinha: 920 ms; tocada a 60% do tempo dela, uma vez só.
+  mine.crack = {id: 1, vein: 7, dx: 10, dy: -50, until: 1920, ms: 920};
+  now = 1100; tick();
+  const early = strikes.length;
+  now = 1560; tick(); now = 1600; tick();
+  const crack = strikes.slice();
+  // A sequência: cada bola a 45% do tempo dela, na ordem.
+  mine.crack = null;
+  mine.rachar = {id: 2, vein: 7, pts: [{dx: 1, dy: 2, at: 3000, ms: 700, done: false, sent: false},
+    {dx: 3, dy: 4, at: 3300, ms: 700, done: false, sent: false}]};
+  now = 3100; tick();
+  const before = strikes.length;
+  now = 3320; tick(); now = 3330; tick();
+  const one = strikes.length;
+  now = 3620; tick();
+  // O que o jogo devolveu.
+  pushed({event: {case: 'strike', value: {perfect: true, combo: 8, burst: true}}});
+  pushed({event: {case: 'rachar', value: {over: true, broke: true, ore: 3}}});
+  console.log(JSON.stringify({early, crack, before, one, strikes, games: M.games, ia: M.ia}));
+})();
+"""
+    )
+    out = _run(tmp_path, source)
+    assert out["early"] == 0 and out["crack"] == [[1018.5, 1907.5]]
+    assert out["before"] == 1 and out["one"] == 2
+    assert out["strikes"][1:] == [[1001.9, 2003.7], [1005.6, 2007.4]]
+    assert out["games"] == {"crack": 1, "rachar": 2, "perfect": 1, "bursts": 1, "broke": 1,
+                            "ore": 3}  # fmt: skip
+    assert abs(out["ia"] - 1.85) < 1e-6
+
+
+def test_the_page_loop_mends_the_broken_sequence_numbers(tmp_path: Path) -> None:
+    # 18/12: `racharNums` com buraco quebra o `endRachar` do jogo e toda sequência seguinte.
+    source = (
+        _HOOKED.replace("__HOOK__", mine_ui.HOOK_JS)
+        + """
+(async () => {
+  await hook({reset: 'trip'});
+  const a = {destroy() {}}, b = {destroy() {}};
+  const holed = [a];
+  holed[3] = b;
+  mine.racharNums = holed;
+  // Com uma sequência no meio, não mexe (os índices são as bolas).
+  mine.rachar = {id: 3, vein: 7, pts: []};
+  tick();
+  const during = mine.racharNums === holed;
+  mine.rachar = null;
+  tick();
+  const after = mine.racharNums;
+  console.log(JSON.stringify({during, n: after.length, same: after[0] === a && after[1] === b,
+    fixed: window.__lvlMine.games.fixed}));
+})();
+"""
+    )
+    out = _run(tmp_path, source)
+    assert out == {"during": True, "n": 2, "same": True, "fixed": 1}
+
+
+def test_a_started_vein_is_finished_before_anything_else(tmp_path: Path) -> None:
+    # 18/12, ao vivo: na troca de carga a vaga do próprio herói fazia o veio parecer ocupado e o
+    # passo ia para outro, deixando o âmbar pela metade (sem a pedra, que cai no fim do veio).
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 2122, y: 4019, moving: false};
+  const mine = {entity: 45, total: 50, coming: false};
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931),
+    vein(7, 'ambar', 2122, 4019, {left: mine}),
+  ]);
+  cardText = 'âmbar 0:40 restantes 9 / 76';
+  const mining = await step(ARG);
+  // A 1ª carga acabou (o veio com 1 de 2) e a rubra está pronta: o herói fica no âmbar.
+  cardText = '';
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931),
+    vein(7, 'ambar', 2122, 4019, {done: 1, left: mine}),
+  ]);
+  window.__lvlMine.step.lastColored = Date.now() - 2000;
+  const stays = await step(ARG);
+  // Parado ali por mais de 6 s (o jogo não seguiu sozinho): o clique no próprio âmbar.
+  window.__lvlMine.step.lastColored = Date.now() - 7000;
+  const again = await step(ARG);
+  // O veio acabou: agora a rubra.
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931),
+    vein(7, 'ambar', 2122, 4019, {done: 2, respawnMs: 300000}),
+  ]);
+  window.__lvlMine.step.lastTap = 0;
+  const done = await step(ARG);
+  const at = window.__lvlMine.step.vein;
+  console.log(JSON.stringify({mining, stays, again, done, clicks, vein: at}));
+""",
+    )
+    assert out["mining"]["phase"] == "minerando ambar" and out["vein"] == 7
+    assert out["stays"]["phase"] == "terminando o veio de ambar"
+    assert out["again"]["phase"] == "terminando o veio de ambar"
+    assert out["done"]["phase"] == "rubra pronta"
+    assert out["clicks"] == [[2122, 3989], [4026, 2901]]
+
+
+def test_a_rival_seat_still_counts_and_the_own_does_not(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 4000, y: 2931, moving: false};
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931, {loads: 1, left: {entity: 45, total: 10, coming: false}}),
+  ]);
+  const mine = await step(ARG);
+  window.__lvlMine.step.lastTap = 0;
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931, {loads: 1, left: {entity: 99, total: 10, coming: false}}),
+  ]);
+  const rival = await step(ARG);
+  console.log(JSON.stringify({mine, rival}));
+""",
+    )
+    assert out["mine"]["phase"] == "rubra pronta"
+    assert out["rival"]["phase"].startswith("esperando rubra ocupada")
+
+
+def test_only_whole_veins_fill_the_gap(tmp_path: Path) -> None:
+    # Com 80 s até a rubra, o lunar inteiro (2 cargas, ~90 s mais a ida) não cabe e a metade dele
+    # não serve; o âmbar que já está com 1 carga cabe (a que falta).
+    out = _map(
+        tmp_path,
+        """
+  own = {x: 4026, y: 2931, moving: false};
+  window.__lvlMine.step = {tgt: null, lastTap: 0, lastColored: 0, log: [], loadS: 45};
+  window.__lvlMine.veins = new Map([
+    vein(0, 'rubra', 4026, 2931, {done: 2, respawnMs: 80000}),
+    vein(1, 'lunar', 3800, 2931),
+    vein(7, 'ambar', 3700, 2931, {done: 1}),
+  ]);
+  const r = await step(ARG);
+  console.log(JSON.stringify({r, clicks}));
+""",
+    )
+    assert out["r"]["phase"] == "ambar x1 (1 cargas até a rubra em 80s)"
+    assert out["clicks"] == [[3700, 2901]]
+
+
+def test_the_page_loop_plays_only_while_the_routine_steps(tmp_path: Path) -> None:
+    # O laço fica na página depois da viagem: sem o passo da rotina há 5 s, não toca nada (o dono
+    # minerando na mão joga os dele).
+    source = (
+        _HOOKED.replace("__HOOK__", mine_ui.HOOK_JS)
+        + """
+(async () => {
+  await hook({reset: 'trip'});
+  window.__lvlMine.stepAt = Date.now() - 6000;
+  mine.crack = {id: 1, vein: 7, dx: 10, dy: -50, until: 1920, ms: 920};
+  now = 1600; tick();
+  const idle = strikes.length;
+  window.__lvlMine.stepAt = Date.now();
+  tick();
+  console.log(JSON.stringify({idle, played: strikes.length}));
+})();
+"""
+    )
+    assert _run(tmp_path, source) == {"idle": 0, "played": 1}
+
+
+def test_a_newer_keeper_replaces_the_page_loop_and_listener(tmp_path: Path) -> None:
+    source = (
+        _HOOKED.replace("__HOOK__", mine_ui.HOOK_JS)
+        + """
+(async () => {
+  const M = window.__lvlMine;
+  let off = 0;
+  M.net = net; M.off = () => { off += 1; }; M.strikeIv = 77;
+  const cleared = [];
+  globalThis.clearInterval = (id) => cleared.push(id);
+  await hook({reset: 'trip'});
+  const first = {off, cleared: cleared.slice(), pushed: typeof pushed};
+  await hook({});
+  console.log(JSON.stringify({first, again: {off, cleared}}));
+})();
+"""
+    )
+    out = _run(tmp_path, source)
+    assert out["first"] == {"off": 1, "cleared": [77], "pushed": "function"}
+    assert out["again"] == {"off": 1, "cleared": [77]}

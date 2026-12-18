@@ -13,11 +13,13 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
 2. Mineração → Portal vermelho → a sala da própria faixa (nunca a de baixo, que entra como invasor)
    → um bilhete vermelho. O Dourado (e a compra dele com diamante) só com a chave do dourado,
    depois dos bilhetes do dia das chaves ligadas (17/12).
-3. Dentro: no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil"); a Prioridade do AUTO do
-   jogo com as raras ligadas; o ciclo da rara mais valiosa ligada (`mine_ui.STEP_JS`: rubra, senão
-   lunar, senão âmbar; as outras ligadas no intervalo) e, caído, troca de sala ou "Renascer" (o
-   bilhete corre caído). AFK: para sem clicar. Joga o bilhete até o fim (dono: "3 rubras eh pouco.
-   vamos jogar até o fim").
+3. Dentro: no vermelho, modo Pacífico (dono, 18/12: "nao quero mais entrar hostil, vamos sempre
+   pacifico. ou coloque toogle pra isso tbm"; Hostil só com a chave); sem o AUTO do jogo (dono,
+   18/12: ele "acaba abandonando o veio na metade ... a pedra rara só no dropa no fim do veio"); o
+   ciclo da rara na ordem do painel (`mine_ui.STEP_JS`: o percurso até a 1ª, as outras no
+   intervalo, cada carga até o fim), os dois mini-jogos dos veios tocados pela página
+   (`mine_ui.HOOK_JS`) e, caído, troca de sala ou "Renascer" (o bilhete corre caído). AFK: para
+   sem clicar. Joga o bilhete até o fim (dono: "3 rubras eh pouco. vamos jogar até o fim").
 4. O bilhete acabou (o jogo tira o herói e mostra o resumo): fecha e entra com o próximo bilhete
    vermelho, até acabarem (dono: "utilize todos os tickets vermelhos, depois volte a caçada de
    grupo"); depois os azuis, com a chave do azul ligada; depois os dourados do dia (quantos e em
@@ -66,10 +68,12 @@ PORTAL_NAMES = {"red": "vermelho", "blue": "azul"}
 # portal (o do painel) e, sem nenhum na conta, é comprado com diamante.
 TICKETS = (*PORTALS, "gold")
 TICKET_NAMES = {**PORTAL_NAMES, "gold": "dourado"}
-# As raras com o id do item (a Prioridade do AUTO do jogo é pelos itens).
+# As raras com o id do item (o que a bag do jogo mostra).
 RARES = {"rubra": "pedra-rubra", "lunar": "lagrima-lunar", "ambar": "ambar-profundo"}
 ORE_NAMES = {"rubra": "rubra", "lunar": "lunar", "ambar": "âmbar", "cristal": "cristal bruto"}
-LOAD_S = 62.0  # uma carga de veio colorido (60 s) com a folga do golpe
+# Uma carga de veio colorido sem medida ainda (o passo mede no cartão: 18/12, ~45 s com a Picareta
+# Nobre; 08/12, ~60 s).
+LOAD_S = 45.0
 SPEED = 150.0  # unidades do mundo por segundo andando (medido no portal azul, 08/12)
 SLACK_S = 8.0
 GATE_CHECK_S = 30.0
@@ -100,6 +104,16 @@ AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
 OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhete acabar"
 
 
+def games_text(games: dict[str, int]) -> str:
+    """Os mini-jogos de um bilhete, para os eventos ("" sem nenhum toque)."""
+    crack, rachar = games.get("crack", 0), games.get("rachar", 0)
+    if not crack and not rachar:
+        return ""
+    return (f"mini-jogos: {crack} bolinhas ({games.get('perfect', 0)} perfeitas, "
+            f"{games.get('bursts', 0)} combos cheios), {games.get('broke', 0)} sequências "
+            f"quebradas (+{games.get('ore', 0)} pedras)")  # fmt: skip
+
+
 def plan(prio: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...], bool]:
     """Da prioridade do painel (os minérios ligados, o 1º primeiro; dono, 13/12: "fazer as toogles
     seguir prioridade por ordem"): o alvo do ciclo, as raras que ele vai buscar no intervalo (na
@@ -107,9 +121,9 @@ def plan(prio: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...], 
 
     As raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo (como a rubra
     de 08/12, "1 rubra, 1 lunar, 1 ambar por ciclo"), as outras no intervalo. As abaixo dele, só
-    perto (cerca de uma tela, como a Prioridade do AUTO do jogo). Cristal no topo: sem alvo, o AUTO
-    do jogo (com as raras de baixo na prioridade dele). Cristal desligado: busca todas as raras
-    ligadas e espera parado."""
+    perto (cerca de uma tela). Cristal no topo: sem alvo, o cristal mais perto (e as raras de baixo
+    quando estão perto). Cristal desligado: busca todas as raras ligadas e espera parado. Sem o
+    AUTO do jogo (dono, 18/12): ele larga o veio no meio, e a rara só cai no fim da carga."""
     if "cristal" in prio:
         cut = prio.index("cristal")
         hunt = [ore for ore in prio[:cut] if ore in RARES]
@@ -186,6 +200,9 @@ class MineState:
     loads: int = 0
     downs: int = 0
     dropped: int = 0  # pedrinhas jogadas fora na Praça nesta viagem (bag cheia)
+    # Os mini-jogos do veio (18/12): os do bilhete atual (`games`) e a soma da viagem.
+    games: dict[str, int] = field(default_factory=dict)
+    games_trip: dict[str, int] = field(default_factory=dict)
     drops: int = 0
     return_to: str = ""
     trip_day: str = ""  # a viagem em andamento é deste dia (sobrevive a reinício do keeper)
@@ -237,7 +254,6 @@ class MineRunner:
         self._entering: Result | None = None
         self._entering_ticket = ""
         self._enter_why = ""
-        self._prio: tuple[str, ...] | None = None  # a prioridade posta no jogo neste bilhete
         self._spot: HuntSpot | None = None
         self._trip_hour: int | None = None  # a hora da viagem em andamento (o `tried` grava ela)
         self._now_until: float | None = None  # "Minerar agora" pedido, até quando vale
@@ -564,8 +580,8 @@ class MineRunner:
         return False
 
     async def _follow(self) -> float:
-        """Dentro da mina até o bilhete acabar: Hostil (no vermelho), a Prioridade do AUTO, o ciclo
-        da rara escolhida e o Renascer."""
+        """Dentro da mina até o bilhete acabar: o modo (no vermelho), o ciclo das raras escolhidas
+        (sem o AUTO), os mini-jogos e o Renascer."""
         s = self.state
         self.active = True
         async with self._ui_lock:
@@ -599,13 +615,14 @@ class MineRunner:
         red = s.portal == "red"
         await self._set("rodando", "minerando na Praça" if red else "minerando no portal azul")
         if red and self._enabled(ticket):
-            # Dono, 08/12: "vamos jogar sempre no hostil" (o AUTO larga a pedra e ataca quem
-            # aparecer). O azul não tem modo.
+            # Dono, 18/12: "não quero mais entrar hostil, vamos sempre pacífico. ou coloque toogle
+            # pra isso tbm": Pacífico, ou Hostil com a chave. O azul não tem modo.
+            war = self._flags.flags.mine_hostile
             async with self._ui_lock:
-                stance = await self._mine.stance(war=True)
+                stance = await self._mine.stance(war=war)
             if not stance.ok:
-                await self._event(f"Mina: não consegui pôr o AUTO no Hostil ({stance.why})")
-        self._prio = None
+                mode = "Hostil" if war else "Pacífico"
+                await self._event(f"Mina: não consegui pôr o modo {mode} ({stance.why})")
         started = self._clock()
         checked = 0.0  # a última olhada na bag (vermelho)
         dropped = 0  # pedrinhas jogadas fora neste bilhete
@@ -643,8 +660,6 @@ class MineRunner:
                     await self._event(f"Mina: o herói caiu {where} ({s.downs}ª vez); {what}"
                                       + (f" ({lost[:160]})" if lost else ""))  # fmt: skip
                     continue
-                if self._prio != prio:
-                    await self._sync_prio(prio)
                 bag = None
                 if red and self._clock() - checked >= DISCARD_EVERY_S:
                     checked = self._clock()
@@ -665,6 +680,7 @@ class MineRunner:
             if step.ok and step.in_mine:
                 s.phase, s.card = step.phase, step.card
                 s.rares, s.loads, s.bag = dict(step.rares), step.loads, dict(step.bag)
+                s.games = dict(step.games)
             elif not step.ok:
                 logger.info("mine: step failed (%s)", step.why)
             if self._clock() - started > MAX_TRIP_S:
@@ -700,19 +716,6 @@ class MineRunner:
             await self._set("erro", f"tela interrompida ({type(exc).__name__})")
             return GATE_CHECK_S
 
-    async def _sync_prio(self, prio: tuple[str, ...]) -> None:
-        """A Prioridade do AUTO do jogo com as raras ligadas, na ordem do painel (13/12): perto de
-        uma delas, o AUTO vai nela antes do cristal (no jogo o cristal é sempre o último). Uma vez
-        por bilhete e a cada troca no painel. Chamada com a trava da tela já pega."""
-        self._prio = prio
-        rares = [ore for ore in prio if ore in RARES]
-        got = await self._mine.prio(tuple(RARES[ore] for ore in rares))
-        names = ", ".join(ORE_NAMES[ore] for ore in rares) or "nenhuma rara"
-        if not got.ok:
-            await self._event(f"Mina: não consegui pôr a Prioridade do AUTO em {names} ({got.why})")
-        elif len(got.detail) > 2 and got.detail[2] != "0":
-            await self._event(f"Mina: Prioridade do AUTO do jogo em {names}")
-
     async def _end(self, started: float | None, dropped: int = 0) -> float:
         """Um bilhete acabou (o jogo tira o herói e mostra o resumo): o que ficou na bag foi para a
         mochila. O próximo bilhete é no próximo passo."""
@@ -726,8 +729,13 @@ class MineRunner:
         minutes = "" if started is None else f" ({round((self._clock() - started) / 60)} min)"
         tiles = " ## ".join(summary.detail)[:300]
         thrown = f"; {dropped} pedrinhas jogadas fora (bag cheia)" if dropped else ""
+        played = games_text(s.games)
+        for key, n in s.games.items():
+            s.games_trip[key] = s.games_trip.get(key, 0) + n
+        s.games = {}
         if started is not None or summary.ok:
             await self._event(f"Mina: bilhete {s.tickets} acabou{minutes}{thrown}"
+                              + (f"; {played}" if played else "")
                               + (f": {tiles}" if tiles else ""))  # fmt: skip
         await self._write()
         return 2.0
@@ -749,7 +757,7 @@ class MineRunner:
                 "used": dict(s.used), "done": [p for p in TICKETS if p in done],
                 "tried": {p: tried[p] for p in TICKETS if p in tried}, "rares": dict(s.rares),
                 "kept": dict(s.kept), "loads": s.loads, "downs": s.downs,
-                "dropped": s.dropped}  # fmt: skip
+                "dropped": s.dropped, "games": dict(s.games_trip)}  # fmt: skip
         gold_day = self._gold_today()
         if gold_day:
             trip["gold_day"] = gold_day
@@ -761,6 +769,7 @@ class MineRunner:
                           + (f": {used}" if used else "") + f", {s.loads} cargas; "
                           f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas"
                           + (f"; {s.dropped} pedrinhas jogadas fora" if s.dropped else "")
+                          + (f"; {games_text(s.games_trip)}" if s.games_trip else "")
                           + ")")  # fmt: skip
         if not back:
             # O herói já está numa caçada (o dono levou): a volta não é mais nossa.
@@ -836,7 +845,7 @@ class MineRunner:
         s.rares, s.bag, s.kept, s.used = {}, {}, {}, {}
         s.empty = [p for p in TICKETS if p in done + tried]
         s.tickets, s.loads, s.downs, s.portal, s.ticket = 0, 0, 0, "", ""
-        s.dropped, s.drops = 0, 0
+        s.dropped, s.drops, s.games, s.games_trip = 0, 0, {}, {}
         self._enter_why = ""
         async with self._ui_lock:
             await self._mine.hook(reset="trip")

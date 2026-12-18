@@ -740,6 +740,17 @@ const rareText = (rares) =>
   Object.entries(rares || {})
     .map(([k, v]) => `${fmtInt(v)} ${RARE_NAMES[k] || k}`)
     .join(" · ") || "nenhuma rara";
+// Mini-jogos dos veios (18/12): bolinhas tocadas e sequências quebradas.
+// Os bilhetes já fechados da viagem mais o de agora.
+function sumGames(...all) {
+  const out = {};
+  for (const g of all) for (const [k, v] of Object.entries(g || {})) out[k] = (out[k] || 0) + v;
+  return out;
+}
+function gamesText(g) {
+  if (!g || (!g.crack && !g.rachar)) return "";
+  return ` · ${fmtInt(g.crack)} bolinhas (${fmtInt(g.perfect)} perfeitas) · ${fmtInt(g.broke)} sequências (+${fmtInt(g.ore)} pedras)`;
+}
 function renderMine(n) {
   const [label, tone] = MARKET_STATES[n.state] || [n.state, "off"];
   const badge = $("mine-state");
@@ -753,7 +764,7 @@ function renderMine(n) {
   const where = PORTAL_NAMES[n.portal] || "";
   const portal = where ? ` (${n.ticket === "gold" ? `dourado no ${where}` : where})` : "";
   $("mine-trip").textContent = n.active
-    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas${n.dropped ? ` · ${fmtInt(n.dropped)} pedrinhas jogadas fora` : ""}`
+    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas${n.dropped ? ` · ${fmtInt(n.dropped)} pedrinhas jogadas fora` : ""}${gamesText(sumGames(n.games_trip, n.games))}`
     : "—";
   const t = n.last_trip || {};
   const used = Object.entries(t.used || {})
@@ -1008,6 +1019,7 @@ async function refreshMarket() {
     setToggle("routine-mine", !!current.routines.mine);
     setToggle("routine-mine-blue", !!current.routines.mine_blue);
     setToggle("routine-mine-gold", !!current.routines.mine_gold);
+    setToggle("mine-hostile", !!current.routines.mine_hostile);
     setMineGold(current.routines);
     setMineHour(current.routines.mine_hour);
     renderMinePrio();
@@ -1265,6 +1277,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-mine-gold").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.mine_gold);
     setRoutine("mine_gold", on);
+  });
+  // Modo da mina vermelha (18/12): escolha, vale com o keeper desligado (fora do lock das rotinas).
+  $("mine-hostile").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.mine_hostile);
+    setRoutine("mine_hostile", on);
   });
   $("mine-gold-count").addEventListener("change", (event) => {
     setRoutine("mine_gold_count", Number(event.target.value));

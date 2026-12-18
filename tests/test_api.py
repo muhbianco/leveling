@@ -936,6 +936,7 @@ class FakeMarket:
         mine_gold: bool | None = None,
         mine_gold_count: int | None = None,
         mine_gold_portal: str | None = None,
+        mine_hostile: bool | None = None,
     ) -> None:
         if mine is not None:
             self.flags["mine"] = mine
@@ -946,7 +947,8 @@ class FakeMarket:
         if mine_prio is not None:
             self.flags["mine_prio"] = mine_prio  # type: ignore[assignment]
         for key, value in (("mine_gold", mine_gold), ("mine_gold_count", mine_gold_count),
-                           ("mine_gold_portal", mine_gold_portal)):  # fmt: skip
+                           ("mine_gold_portal", mine_gold_portal),
+                           ("mine_hostile", mine_hostile)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
@@ -1115,6 +1117,22 @@ def test_gold_mine_switch_count_and_portal(
                      {"mine_gold_portal": "gold"}):  # fmt: skip
         bad = client.post("/api/routines", json=bad_body, headers=write(csrf))
         assert bad.status_code == 422 and market.flags["mine_gold_count"] == 2
+
+
+def test_routines_switch_the_red_mine_mode(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # Dono, 18/12: "vamos sempre pacifico. ou coloque toogle pra isso tbm".
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    res = client.post("/api/routines", json={"mine_hostile": True}, headers=write(csrf))
+    assert res.status_code == 200 and res.json()["flags"]["mine_hostile"] is True
+    bad = client.post("/api/routines", json={"mine_hostile": "sim"}, headers=write(csrf))
+    assert bad.status_code == 422 and market.flags["mine_hostile"] is True
 
 
 def test_routines_do_not_switch_on_with_the_keeper_off(

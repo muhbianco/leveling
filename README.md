@@ -196,7 +196,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     e depois todos os azuis; a **Prioridade dos minérios** (`mine_prio`: os ligados em ordem, de
     rubra, lunar, âmbar e cristal; padrão nessa ordem, pelo menos um) diz o que minerar; **Mina
     com dourado** (`mine_gold`, com `mine_gold_count` de 1 a 10 por dia e `mine_gold_portal` azul
-    ou vermelho; 17/12) usa bilhetes dourados depois dos do dia (ver "Mina" abaixo).
+    ou vermelho; 17/12) usa bilhetes dourados depois dos do dia; **Vermelha no Hostil**
+    (`mine_hostile`; 18/12) põe o modo Hostil no portal vermelho, desligada é o Pacífico (ver
+    "Mina" abaixo).
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -294,19 +296,44 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     raras acima do Cristal bruto o herói vai buscar onde estiverem: a 1ª é o alvo do ciclo, as
     outras vão no intervalo (entre planos com as mesmas cargas, a mais alta primeiro). O Cristal
     bruto enche as esperas; as raras abaixo dele só entram quando estão a uma tela do herói.
-    Cristal bruto em 1º: o AUTO do jogo. Cristal bruto desligado: busca todas as raras ligadas e
-    espera parado até a pedra voltar. A **Prioridade do AUTO** do próprio jogo (novidade de 13/12:
-    perto de uma rara ligada, o AUTO vai nela antes do cristal, na ordem da lista; lá o cristal é
-    sempre o último) é posta com as raras ligadas, na ordem do painel, a cada bilhete e a cada
-    troca. O `mine_ores` do patch 17 (só quais, sem ordem) vira a ordem padrão.
-  - **Dentro:** no vermelho, modo Hostil (dono: "vamos jogar sempre no hostil": o AUTO larga a
-    pedra e ataca quem aparecer); o azul não tem modo. Os veios vêm do próprio cliente do
+    Cristal bruto em 1º: o cristal mais perto. Cristal bruto desligado: busca todas as raras
+    ligadas e espera parado até a pedra voltar. O `mine_ores` do patch 17 (só quais, sem ordem)
+    vira a ordem padrão.
+  - **Sem o AUTO do jogo** (dono, 18/12: "o auto acaba abandonando o veio na metade ... a pedra
+    rara só no dropa no fim do veio ... quero que voltemos pro bot que traca percurso e prioriza
+    as pedras raras de fato"): a cada passo o AUTO é desligado (ligado na mão ou de antes) e a
+    Prioridade do AUTO do jogo não é mais posta. Veio colorido começado vai até o fim: com a carga
+    no meio o passo não troca de veio nem quando a rara do alvo fica pronta, e na troca de carga o
+    jogo segue sozinho no mesmo veio (parado ali 6 s, o clique nele). A vaga do próprio herói no
+    veio (`left`/`right` com a `entity` dele) não conta como ocupada: com ela, ao vivo em 18/12, o
+    veio parecia cheio na troca de carga e o passo levava o herói para outro, deixando vários
+    âmbares com 1 de 2 cargas. O planejamento do intervalo só conta veio inteiro (as cargas que
+    faltam nele). O tempo da carga colorida é medido no cartão do jogo no começo dela ("0:44
+    restantes 1 / 76": ~45 s com a Picareta Nobre; com os combos dos mini-jogos, ~25 s), não mais o
+    fixo. A carga de cristal larga na hora (ao vivo: com 12 de 64 golpes o clique num âmbar tirou o
+    herói em 0,2 s), então as esperas são de cristal, o mais perto da rara.
+  - **Mini-jogos dos veios** (dono, 18/12: "uma bola aparece se fechando, se conseguir clicar ali
+    a tempo, um bonus vai se acumulando" e "as vezes começa um mini-game mais rapido, começando de
+    uma bola enumerada 1, 2, 3, 4. podendo ir até 7"): a bolinha (`world.mine.crack`, 920 ms) e a
+    sequência numerada (`world.mine.rachar`, 700 ms por bola) do cliente; um laço na página (20 ms)
+    toca a bolinha a 60% do tempo e cada bola da sequência a 45%, no centro, com o
+    `strikeCrack(x, y)` do próprio jogo (o mesmo do clique), só com a rotina jogando (o laço fica na
+    página; o dono minerando na mão joga os dele). Ao vivo, 18/12: as bolinhas todas
+    perfeitas (combo de 8 dá o estouro) e as sequências de 4 quebraram a pedra com +3 pedras. As
+    contas (bolinhas, perfeitas, combos cheios, sequências quebradas, pedras) vão no painel e nos
+    eventos de cada bilhete. Defeito do cliente visto ao vivo: com um quadro atrasado, uma bola da
+    sequência não chega a ser desenhada, a lista dos números na tela (`racharNums`) fica com buraco
+    e o `endRachar` do jogo quebra nele antes de se limpar; daí toda sequência nova morre no
+    `onRachar` (a página ficou sem o 2º mini-jogo até o laço tirar os buracos, fora de sequência).
+  - **Dentro:** no vermelho, modo Pacífico (dono, 18/12: "nao quero mais entrar hostil, vamos
+    sempre pacifico. ou coloque toogle pra isso tbm"); com a **Vermelha no Hostil** ligada, o
+    Hostil. O azul não tem modo. Os veios vêm do próprio cliente do
     jogo (o `miningPush` que ele já recebe), só lidos; o clique num veio é o do próprio jogo
     (`world.mine.click`, o que o toque no canvas chama), e o servidor leva o herói até ele, na
     tela ou não (com o navegador a 100% a câmera mostra pouco do mapa). Com tudo ligado, a rubra
-    (as grandes e a comum) é o alvo: pronta, vai nela com o AUTO encadeando as 2 cargas; voltando
-    (~5 min), faz no intervalo 1 lunar e 1 âmbar (dono: "1 rubra, 1 lunar, 1 ambar por ciclo"; olha
-    2 veios à frente, ~4 min 45 s dos 5) e, sem nenhum que caiba, um cristal perto dela. Veio grande com
+    (as grandes e a comum) é o alvo: pronta, vai nela e faz as 2 cargas; voltando (~5 min), faz no
+    intervalo 1 lunar e 1 âmbar (dono: "1 rubra, 1 lunar, 1 ambar por ciclo"; olha 2 veios à
+    frente) e, sem nenhum que caiba, um cristal perto dela. Veio grande com
     alguém na vaga é cheio (a carga dele leva ~1:40); veio com rival em cima fica de fora, e veio a
     menos de 500 do chefe acordado também (dono: "ignore boss, vai pros veios"; a Fornalha Viva
     acorda na Hora Vermelha, 13:00 e 20:30, ao lado da rubra do centro, e derruba quem está ali).
@@ -330,6 +357,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     ligada (`MINE_TURN`); o mercado pausa enquanto a mina está com o herói. Acabados os bilhetes,
     as duas voltam sozinhas. A rotina de masmorras também não mexe com o herói na mina por conta do
     dono (o "Sair" da mina é o botão da caçada e perde o bilhete).
+  - **Medido em 18/12** (dourado no azul, ~50 min com o passo sem AUTO e os mini-jogos): 49
+    cargas, 9 rubras (a rubra deu 2 pedras em várias cargas), 4 lunares e 2 âmbares; 361 bolinhas
+    (344 perfeitas, 47 combos cheios) e 44 sequências quebradas (+74 pedras).
   - **Medido em 08/12:** portal azul (2 h, com o dono, AUTO e cliques na mão) 5.485 pedrinhas, 5
     âmbar, 3 rubras e 1 lunar; 2º azul (~1 h, com este ciclo) 53 cargas coloridas, 10 âmbar, 3
     lunares e 1 rubra. No vermelho o veio grande dá ~250 pedrinhas e 70% de chance da pedra por

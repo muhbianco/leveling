@@ -83,8 +83,8 @@ class Game:
     steps: int = 0
     entry_steps: int = 0  # passos no início do bilhete atual (a bag é de cada bilhete)
     entries: int = 0
+    games: dict[str, int] = field(default_factory=dict)  # mini-jogos do bilhete (o laço da página)
     fell_in: int = -1  # o bilhete (contado em `entries`) da última queda
-    prio: list[str] = field(default_factory=list)  # a Prioridade do AUTO do jogo
     step_args: list[dict[str, Any]] = field(default_factory=list)
 
     def inside(self) -> bool:
@@ -185,18 +185,12 @@ class Game:
             if self.bag_answers:
                 return self.bag_answers.pop(0)
             return {"ok": True, "why": "folga", "detail": ["0", "3/28"]}
-        if script == mui.PRIO_JS:
-            changed = self.prio != arg["order"]
-            self.calls.append("prio:" + ",".join(arg["order"]))
-            self.prio = list(arg["order"])
-            return {"ok": True, "why": ",".join(self.prio),
-                    "detail": ["", ",".join(self.prio), "3" if changed else "0"]}  # fmt: skip
         if script == mui.CLOSE_PANEL_JS:
             return {"ok": True}
         if script == mui.STANCE_JS:
-            assert arg == {"war": True}
-            self.calls.append("hostil")
-            return {"ok": True, "why": "hostil"}
+            mode = "hostil" if arg["war"] else "pacifico"
+            self.calls.append("modo:" + mode)
+            return {"ok": True, "why": mode}
         if script == mui.RISE_JS:
             assert arg["swap"] is self.pvp
             self.calls.append("rise")
@@ -214,7 +208,7 @@ class Game:
                     "card": "Veio Rubro Grande 0:36 restantes 164 / 245 1 70%",
                     "rares": {"pedra-rubra": self.steps // 600},
                     "bag": {"pedra-rubra": bag, "pedrinha-da-mina": 900},
-                    "loads": self.steps // 60}  # fmt: skip
+                    "loads": self.steps // 60, "games": self.games}  # fmt: skip
         if script == mui.SUMMARY_JS:
             self.calls.append("summary")
             return {"ok": True, "detail": ["5.485 | Pedrinha da Mina", "3 | Pedra Rubra"]}
@@ -320,19 +314,19 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     calls = w.game.calls
-    # Saiu da caçada guardando de onde, zerou as contas da viagem e entrou no vermelho, no Hostil,
-    # com a Prioridade do AUTO do jogo nas três raras (todos os minérios ligados, o padrão).
-    assert calls[:7] == ["spot", "leave-hunt", "hook:trip", "hook:ticket", "enter-red", "hostil",
-                         "prio:pedra-rubra,lagrima-lunar,ambar-profundo"]  # fmt: skip
+    # Saiu da caçada guardando de onde, zerou as contas da viagem e entrou no vermelho, no
+    # Pacífico (o padrão, 18/12), sem mexer na Prioridade do AUTO do jogo (o keeper não usa o AUTO).
+    assert calls[:6] == ["spot", "leave-hunt", "hook:trip", "hook:ticket", "enter-red",
+                         "modo:pacifico"]  # fmt: skip
     # O ciclo da rubra, com lunar e âmbar no intervalo e cristal nas esperas.
-    assert w.game.step_args[0] == {"focus": "rubra", "load": 62.0, "speed": 150.0, "slack": 8.0,
+    assert w.game.step_args[0] == {"focus": "rubra", "load": 45.0, "speed": 150.0, "slack": 8.0,
                                    "fill": ["lunar", "ambar"], "crystal": True,
                                    "near": []}  # fmt: skip
     # Caiu uma vez na Praça: trocou de sala.
     assert calls.count("rise") == 1 and w.runner.state.downs == 1
     # Os dois bilhetes até o fim, cada um com o resumo; o terceiro não existe: volta para o grupo.
     assert calls.count("ticket-over") == 2 and calls.count("summary") == 2
-    assert calls.count("enter-red") == 3 and calls.count("hostil") == 2
+    assert calls.count("enter-red") == 3 and calls.count("modo:pacifico") == 2
     assert calls[-2:] == ["enter-red", "group-hunt"] and "enter-blue" not in calls
     assert w.game.hunting == "op-7" and not w.runner.active
     saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
@@ -348,7 +342,9 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
     assert any("caiu na Praça (1ª vez); troquei de sala" in m and "Shikigami" in m for m in msgs)
     assert any("bilhete 2 acabou" in m for m in msgs)
     assert any("bilhetes acabaram; fim da viagem (2 bilhetes: 2 vermelho" in m for m in msgs)
-    assert sum("Prioridade do AUTO do jogo" in m for m in msgs) == 1  # só mudou no 1º bilhete
+    # O keeper não mexe na Prioridade do AUTO do jogo (18/12: "não quero mais que utilizemos o auto
+    # e a prioridade da mineração, a que o jogo oferece").
+    assert not any("Prioridade do AUTO" in m for m in msgs)
     # Mesmo dia: não volta.
     calls_before = len(calls)
     await w.runner.tick()
@@ -417,8 +413,7 @@ async def test_keeper_restart_in_the_middle_follows_its_own_trip(make: Any) -> N
     await run_trip(w)
     # Segue o bilhete em andamento (sem entrar de novo); acabou e não há outro: volta.
     assert w.game.calls.count("enter-red") == 1 and w.game.steps > 0
-    assert w.game.calls[:4] == ["hostil", "prio:pedra-rubra,lagrima-lunar,ambar-profundo",
-                                "ticket-over", "summary"]  # fmt: skip
+    assert w.game.calls[:3] == ["modo:pacifico", "ticket-over", "summary"]
     # Sem grupo: volta para a caçada guardada antes do reinício.
     assert w.game.calls[-2:] == ["group-hunt", "return:op-7"]
     # Arquivo de antes de 17/12, sem a aba: a das Caçadas.
@@ -482,7 +477,7 @@ async def test_slow_entry_is_still_our_ticket(make: Any) -> None:
     w.clock.now += 30
     await run_trip(w)
     calls = w.game.calls
-    assert calls.count("hostil") == 1 and w.game.steps > 0
+    assert calls.count("modo:pacifico") == 1 and w.game.steps > 0
     assert calls.count("enter-red") == 2  # o 2º não existe: volta
     assert calls[-1] == "group-hunt" and not w.runner.active
     trip = w.runner.state.last_trip
@@ -524,7 +519,7 @@ async def test_hero_in_a_hunt_between_tickets_still_plays_the_next_one(make: Any
     calls = w.game.calls
     # Saiu da caçada no começo, depois de cada bilhete (o último inclusive, para ver se havia
     # outro) e, sem bilhete, voltou para a caçada do grupo.
-    assert calls.count("leave-hunt") == 3 and calls.count("hostil") == 2
+    assert calls.count("leave-hunt") == 3 and calls.count("modo:pacifico") == 2
     assert calls.count("enter-red") == 3 and calls[-1] == "group-hunt"
     assert w.runner.state.last_trip["tickets"] == 2
     assert w.game.hunting == "op-7"
@@ -684,7 +679,7 @@ async def test_blue_tickets_come_after_the_red_ones_on_the_same_trip(make: Any) 
     assert entries == ["enter-red", "enter-red", "enter-blue", "enter-blue", "enter-blue"]
     assert calls[-1] == "group-hunt" and calls.count("summary") == 3
     # Hostil só no vermelho; no azul não há sala para trocar (renasce).
-    assert calls.count("hostil") == 1 and calls.count("rise") == 3
+    assert calls.count("modo:pacifico") == 1 and calls.count("rise") == 3
     trip = w.runner.state.last_trip
     assert trip["result"] == "ok" and trip["tickets"] == 3
     assert trip["used"] == {"red": 1, "blue": 2}
@@ -711,35 +706,30 @@ async def test_no_ticket_anywhere_names_both_portals(make: Any) -> None:
     assert w.game.hunting == "op-7"
 
 
-async def test_the_priority_drives_the_cycle_and_the_game_priority(make: Any) -> None:
+async def test_the_priority_drives_the_cycle(make: Any) -> None:
     w = make(flags='{"mine": true, "mine_prio": ["ambar", "lunar"]}', ticket_s=60.0)
     w.clock.now = FOUR_AM + 60
     original = w.game.evaluate
 
     async def spy(script: str, arg: Any = None) -> Any:
         if script == mui.STEP_JS and w.game.steps == 10:
-            # Trocou no painel no meio do bilhete: a prioridade do jogo acompanha.
+            # Trocou no painel no meio do bilhete: o ciclo acompanha no passo seguinte.
             await w.flags.set(mine_prio=["rubra", "cristal", "lunar"])
         return await original(script, arg)
 
     w.game.evaluate = spy
     await run_trip(w)
-    prios = [c for c in w.game.calls if c.startswith("prio:")]
-    # No jogo, na ordem do painel (âmbar antes da lunar), e o cristal fica de fora (é o último lá).
-    assert prios == ["prio:ambar-profundo,lagrima-lunar", "prio:pedra-rubra,lagrima-lunar"]
     first, last = w.game.step_args[0], w.game.step_args[-1]
     assert (first["focus"], first["fill"], first["near"], first["crystal"]) == (
         "ambar", ["lunar"], [], False)  # fmt: skip
     assert (last["focus"], last["fill"], last["near"], last["crystal"]) == (
         "rubra", [], ["lunar"], True)  # fmt: skip
-    assert any("Prioridade do AUTO do jogo em rubra, lunar" in m for m in events(w))
 
 
-async def test_crystal_first_leaves_it_to_the_game_auto(make: Any) -> None:
+async def test_crystal_first_mines_crystal_and_the_rares_nearby(make: Any) -> None:
     w = make(flags='{"mine": true, "mine_prio": ["cristal", "ambar"]}', ticket_s=30.0)
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
-    assert "prio:ambar-profundo" in w.game.calls
     arg = w.game.step_args[0]
     assert (arg["focus"], arg["fill"], arg["near"], arg["crystal"]) == ("", [], ["ambar"], True)
 
@@ -756,7 +746,8 @@ async def test_keeper_restart_inside_a_blue_ticket_stays_peaceful(make: Any) -> 
     )  # fmt: skip
     await run_trip(w)
     # Nada de Hostil no azul; caído, renasce (sem trocar de sala); o vermelho já estava sem bilhete.
-    assert "hostil" not in w.game.calls and w.game.calls.count("rise") == 1
+    assert not any(c.startswith("modo:") for c in w.game.calls)
+    assert w.game.calls.count("rise") == 1
     assert w.game.calls.count("enter-blue") == 1 and "enter-red" not in w.game.calls
     assert w.runner.state.last_trip["used"] == {"red": 1, "blue": 1}
 
@@ -1108,14 +1099,14 @@ async def test_gold_price_above_ten_is_not_bought(make: Any) -> None:
     assert trip["result"] == "o dourado subiu de preço (500 diamantes; custa 50)"
 
 
-async def test_gold_in_the_red_portal_goes_hostile(make: Any) -> None:
+async def test_gold_in_the_red_portal_sets_the_mode(make: Any) -> None:
     w = make(flags='{"mine_gold": true, "mine_gold_portal": "red"}', red_tickets=0,
              gold_tickets=1, ticket_s=60.0)  # fmt: skip
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     calls = w.game.calls
     assert "enter-gold-red" in calls and "enter-red" not in calls and "enter-blue" not in calls
-    assert calls.count("hostil") == 1 and "buy-gold" not in calls
+    assert calls.count("modo:pacifico") == 1 and "buy-gold" not in calls
     assert w.runner.state.last_trip["used"] == {"gold": 1}
 
 
@@ -1262,3 +1253,29 @@ async def test_a_failed_throw_is_reported_once(make: Any) -> None:
     msgs = events(w)
     assert sum("não joguei pedrinha fora (sem_pergunta)" in m for m in msgs) == 1
     assert w.runner.state.last_trip["dropped"] == 0
+
+
+# --- modo na Praça e mini-jogos (18/12) -----------------------------------------------------------
+# Dono: "não quero mais entrar hostil, vamos sempre pacífico. ou coloque toogle pra isso tbm" e os
+# mini-jogos do veio ("uma bola aparece se fechando ... um bônus vai se acumulando").
+
+
+async def test_the_hostile_switch_sets_hostil_in_the_red_portal(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_hostile": true}', ticket_s=30.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls.count("modo:hostil") == 1 and "modo:pacifico" not in w.game.calls
+
+
+async def test_the_mini_games_of_each_ticket_go_in_the_events(make: Any) -> None:
+    w = make(flags='{"mine": true}', red_tickets=2, ticket_s=30.0)
+    w.game.games = {"crack": 40, "rachar": 9, "perfect": 38, "bursts": 4, "broke": 2, "ore": 6}
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    msgs = events(w)
+    line = ("mini-jogos: 40 bolinhas (38 perfeitas, 4 combos cheios), 2 sequências quebradas "
+            "(+6 pedras)")  # fmt: skip
+    assert sum(line in m and "acabou" in m for m in msgs) == 2
+    trip = w.runner.state.last_trip
+    assert trip["games"]["crack"] == 80 and trip["games"]["ore"] == 12
+    assert any("fim da viagem" in m and "80 bolinhas" in m for m in msgs)

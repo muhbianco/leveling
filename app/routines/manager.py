@@ -37,6 +37,7 @@ class _MineArgs(NamedTuple):
     gold: bool | None = None
     gold_count: int | None = None
     gold_portal: str | None = None
+    hostile: bool | None = None
 
 
 class RoutineUnavailable(Exception):
@@ -165,6 +166,7 @@ class Routines:
             "mine_gold": flags.mine_gold,
             "mine_gold_count": flags.mine_gold_count,
             "mine_gold_portal": flags.mine_gold_portal,
+            "mine_hostile": flags.mine_hostile,
         }
         payload["dungeons"] = self.dungeons.status()
         payload["mine"] = None if self.mine is None else self.mine.status()
@@ -193,17 +195,18 @@ class Routines:
         mine_gold: bool | None = None,
         mine_gold_count: int | None = None,
         mine_gold_portal: str | None = None,
+        mine_hostile: bool | None = None,
     ) -> None:
         """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele, ou a mina sem a
         rotina), `KeeperOff` (ligar rotina com o keeper desligado) ou `DungeonBusy` (masmorra com
         a vez de outra vaga) sem mudar nada. Desligar rotina, escolher a moeda do lucro, a hora da
-        mina, os minérios e quantos dourados (e onde) valem sempre."""
+        mina, os minérios, quantos dourados (e onde) e o modo na Praça valem sempre."""
         if self.market is None and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
             raise RoutineUnavailable
         mine_args = _MineArgs(mine, mine_hour, mine_blue, mine_prio, mine_gold, mine_gold_count,
-                              mine_gold_portal)  # fmt: skip
+                              mine_gold_portal, mine_hostile)  # fmt: skip
         if self.mine is None and any(v is not None for v in mine_args):
             raise RoutineUnavailable
         switching_on = any(v is True for v in (market, dungeons, brain, brain_auto, mine,
@@ -244,7 +247,8 @@ class Routines:
                                     brain=brain, brain_auto=brain_auto, mine=m.red,
                                     mine_hour=m.hour, mine_blue=m.blue, mine_prio=m.prio,
                                     mine_gold=m.gold, mine_gold_count=m.gold_count,
-                                    mine_gold_portal=m.gold_portal)  # fmt: skip
+                                    mine_gold_portal=m.gold_portal,
+                                    mine_hostile=m.hostile)  # fmt: skip
 
     async def _announce(self, before: Flags, after: Flags) -> None:
         if after.market != before.market:
@@ -281,6 +285,11 @@ class Routines:
                 "diamante)"
                 if after.mine_gold
                 else "Mina com dourado desligada",
+            )
+        if after.mine_hostile != before.mine_hostile:
+            await self._store.add_event(
+                "mina",
+                "Mina vermelha no Hostil" if after.mine_hostile else "Mina vermelha no Pacífico",
             )
         if after.mine_prio != before.mine_prio:
             prio = " · ".join(f"{i} {ORE_NAMES[o]}" for i, o in enumerate(after.mine_prio, 1))

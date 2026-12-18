@@ -359,3 +359,28 @@ async def test_the_gold_mine_switch_and_its_choices(tmp_path: Path) -> None:
         assert (flags.flags.mine_gold_count, flags.flags.mine_gold_portal) == (3, "red")
     finally:
         ledger.close()
+
+
+async def test_the_red_mine_mode_switch(tmp_path: Path) -> None:
+    # Dono, 18/12: "nao quero mais entrar hostil, vamos sempre pacifico. ou coloque toogle pra isso
+    # tbm". Pacífico por padrão; a chave vale com o keeper desligado (é escolha, não rotina).
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
+                            ledger=ledger, mine=cast(Any, FakeMine()))  # fmt: skip
+        assert routines.status()["flags"]["mine_hostile"] is False
+        await routines.set_flags(None, None, mine_hostile=True)
+        assert flags.flags.mine_hostile and store.events(1)[0].message == "Mina vermelha no Hostil"
+        await routines.set_flags(None, None, mine_hostile=False)
+        assert store.events(1)[0].message == "Mina vermelha no Pacífico"
+        reloaded = FlagStore(tmp_path / "routines.json")
+        reloaded.load()
+        assert reloaded.flags.mine_hostile is False
+        bare = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=2, ledger=ledger)
+        with pytest.raises(RoutineUnavailable):
+            await bare.set_flags(None, None, mine_hostile=True)
+    finally:
+        ledger.close()

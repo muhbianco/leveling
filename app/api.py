@@ -143,6 +143,8 @@ class RoutinesIn(BaseModel):
     mine_gold: bool | None = None
     mine_gold_count: int | None = Field(default=None, ge=1, le=10)
     mine_gold_portal: Literal["blue", "red"] | None = None
+    # Modo da mina vermelha (18/12): desligada, Pacífico (o padrão); ligada, Hostil.
+    mine_hostile: bool | None = None
 
 
 class BrainAskIn(BaseModel):
@@ -463,7 +465,8 @@ def build_router(settings: Settings) -> APIRouter:
                                            body.mine_hour, body.mine_blue,
                                            body.mine_prio, mine_gold=body.mine_gold,
                                            mine_gold_count=body.mine_gold_count,
-                                           mine_gold_portal=body.mine_gold_portal)  # fmt: skip
+                                           mine_gold_portal=body.mine_gold_portal,
+                                           mine_hostile=body.mine_hostile)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:

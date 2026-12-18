@@ -124,6 +124,12 @@
                   title="Na viagem do dia, depois dos vermelhos, todos os bilhetes azuis da mina">
             <span class="knob"></span><span class="label">Mina azul</span>
           </button>
+          <!-- Modo da mina vermelha (dono, 18/12: "nao quero mais entrar hostil, vamos sempre pacifico.
+               ou coloque toogle pra isso tbm"): escolha, não rotina; desligada = Pacífico. -->
+          <button type="button" id="mine-hostile" class="toggle" aria-pressed="false"
+                  title="Desligado (o padrão): o herói entra no portal vermelho no Pacífico. Ligado: no Hostil">
+            <span class="knob"></span><span class="label">Vermelha no Hostil</span>
+          </button>
           <!-- Bilhete dourado (17/12): depois dos bilhetes do dia das chaves ligadas; sem dourado, compra com 10 💎. -->
           <button type="button" id="routine-mine-gold" class="toggle" aria-pressed="false"
                   title="Depois dos bilhetes do dia das minas ligadas (vermelha, azul), até o limite do dia; sem dourado na conta, compra 1 por 10 diamantes (se o saldo der)">
@@ -191,13 +197,16 @@
           o vermelho só com a vermelha, e a de chave desligada não segura o dourado. O limite é do
           dia, com o Minerar agora incluso. Sem dourado na conta, compra 1 por 10 diamantes, só se
           o saldo der (nunca compra bilhete vermelho ou azul).
-          No vermelho, na sala da sua faixa, no modo Hostil; se o herói cair, troca de sala (ou
-          renasce). Na Prioridade dos minérios, de cima para baixo: as raras acima do Cristal bruto o
+          No vermelho, na sala da sua faixa, no Pacífico (ou no Hostil, com a Vermelha no Hostil
+          ligada); se o herói cair, troca de sala (ou renasce). O keeper não usa o AUTO do jogo (ele
+          larga o veio no meio, e a pedra rara só cai no fim da carga): veio colorido começado vai
+          até o fim. Na Prioridade dos minérios, de cima para baixo: as raras acima do Cristal bruto o
           herói vai buscar onde estiverem (a 1ª é o foco; enquanto ela volta, faz as outras que dão
-          tempo, na ordem); o Cristal bruto enche as esperas; as raras abaixo dele, só quando estão
-          perto (cerca de uma tela). Cristal bruto em 1º: o AUTO do jogo. Cristal bruto desligado:
-          busca todas as raras ligadas e espera parado. A Prioridade do AUTO do jogo segue a mesma
-          ordem. Acabados os bilhetes, volta para
+          tempo, veio inteiro, na ordem); o Cristal bruto enche as esperas (larga na hora quando a
+          rara volta); as raras abaixo dele, só quando estão perto (cerca de uma tela). Cristal bruto em
+          1º: o cristal mais perto. Cristal bruto desligado: busca todas as raras ligadas e espera
+          parado. Os dois mini-jogos dos veios (a bolinha que fecha e a sequência numerada) são
+          tocados na hora certa. Acabados os bilhetes, volta para
           a caçada do grupo. Na hora marcada a mina tem a vez: as masmorras terminam a que está no
           meio e esperam, e o mercado pausa; no fim, as duas voltam sozinhas, com as chaves do painel
           como estavam. Evite 13h e 20h: é a Hora Vermelha, com a Praça cheia e o chefe
