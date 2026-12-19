@@ -4,11 +4,11 @@ Mantém a sessão do [Leveling Idle](https://levelingidle2d.com.br/jogar) aberta
 navegador do jogador não pode ficar aberto. O painel fica em `https://leveling.muhbianco.com.br`, só
 para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores liberados).
 
-- **Uma instância por jogador, no máximo 3 (`MAX_SLOTS`).** O jogador entra com o Google, informa
+- **Uma instância por jogador, no máximo 4 (`MAX_SLOTS`).** O jogador entra com o Google, informa
   caçador e senha do jogo e ganha a própria instância (Chromium, tela e tela remota próprios).
   Cada conta Google só vê e controla a própria.
 - **Slots e IPs.** O jogo derruba todas as contas acima de 2 pelo mesmo IP. Os slots 1 e 2 saem
-  pelo IP principal da hel1; o slot 3 manda só o tráfego do servidor do jogo
+  pelo IP principal da hel1; os slots 3 e 4 mandam só o tráfego do servidor do jogo
   (`game.levelingidle2d.com.br:8443`) por um proxy SOCKS5 nosso (`app/egress.py`, serviço
   `egress` da stack) que sai pelo floating IP da Hetzner. Isso vale para **pessoas diferentes, uma
   conta cada, sem troca de itens ou gold entre as contas**: foi o que o dev do jogo (Jumpy, Discord,
@@ -657,5 +657,5 @@ wsl -e docker build -t leveling-keeper:local .
 | Pedido de acesso sem WhatsApp | conferir `PLAYER_PHONES` do dono da instância e os `WUZAPI_*` do arquivo; o evento do dono diz qual foi ("sem WhatsApp cadastrado", "o WhatsApp falhou"…) |
 | Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
 | Desligar tudo | `docker service scale leveling_keeper=0` (religar com `=1`) |
-| Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 4,5 CPU / 6 GB desde 09/12 (`infra/docker-stack.yml`) |
+| Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 5,5 CPU / 7 GB desde 19/12, com a 4ª vaga (`infra/docker-stack.yml`) |
 | Logs | `docker service logs leveling_keeper`. Nunca contêm senha; o login loga só o tipo do erro |

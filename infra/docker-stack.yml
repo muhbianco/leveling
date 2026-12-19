@@ -5,10 +5,10 @@
 # Painel: https://leveling.muhbianco.com.br (login Google; só /healthz e a tela de login abertos).
 #
 # Um container com até MAX_SLOTS instâncias (uma por jogador liberado): cada uma com Chromium com
-# janela num Xvfb próprio (:99, :100) e x11vnc só em 127.0.0.1 (5900, 5901); a tela remota passa
+# janela num Xvfb próprio (:99 a :102) e VNC só em 127.0.0.1 (5900 a 5903); a tela remota passa
 # pela ponte autenticada do painel, e cada conta Google só alcança a própria instância. Mantém a
 # sessão do Leveling Idle aberta quando a chave do slot está ligada; o cliente do jogo roda sem
-# modificação. Teto de 2: o jogo derruba todas as contas acima de 2 pelo mesmo IP.
+# modificação. O jogo derruba todas as contas acima de 2 pelo mesmo IP: 2 vagas por IP.
 #
 # Env da stack (via hel1-ops/scripts/portainer-stack-update.py, que reenvia todas as chaves):
 #   LEVELING_TAG       sha12 da imagem (o pipeline troca a cada deploy)
@@ -76,9 +76,10 @@ services:
       # 200 chaves. Um valor no Env da stack volta a guardar esse tanto.
       MARKET_BASE_DIAMONDS: ${MARKET_BASE_DIAMONDS:-0}
       MARKET_BASE_GOLD: ${MARKET_BASE_GOLD:-0}
-      # 3 pessoas: slots 1-2 saem pelo IP principal da hel1; o 3 manda o servidor do jogo pelo
-      # serviço `egress` (abaixo), que sai pelo floating IP. O jogo conta 2 contas por IP.
-      MAX_SLOTS: "3"
+      # 4 pessoas (a 4ª desde 19/12): slots 1-2 saem pelo IP principal da hel1; o 3 e o 4 mandam
+      # o servidor do jogo pelo serviço `egress` (abaixo), que sai pelo floating IP. O jogo conta
+      # 2 contas por IP: uma 5ª vaga pede um terceiro IP.
+      MAX_SLOTS: "4"
       DIRECT_SLOTS: "2"
       EGRESS_PROXY: socks5://172.17.0.1:1080
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID obrigatorio}
@@ -125,9 +126,13 @@ services:
         # (5.433 vezes no memory.events, 576 MB em swap) e a hel1 inteira nunca ficou abaixo de
         # 48 % ociosa no dia 09/12 (sar, médias de 10 min). O núcleo a mais sai do ocioso: no
         # pior momento ainda sobram ~2,8 núcleos para o resto. A mina vermelha é a parte mais pesada.
+        # 19/12: 5,5 / 7 GB para a 4ª vaga (o dono: "folgar um pouco mais", vaga pagante). Medido
+        # no dia com o teto em 4,5: a hel1 46 % ociosa na média e 37 % no pior momento (~2,9
+        # núcleos livres); com o núcleo a mais sobram ~1,9 no pior momento. Memória: ~7,5 GB
+        # disponíveis no host e 4,6 GB de swap já usados por outras stacks, por isso 7 e não 8.
         limits:
-          cpus: "4.5"
-          memory: 6144M
+          cpus: "5.5"
+          memory: 7168M
         reservations:
           cpus: "0.25"
           memory: 512M
