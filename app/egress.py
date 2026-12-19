@@ -1,6 +1,6 @@
-"""Proxy de saída SOCKS5 mínimo: o slot acima de DIRECT_SLOTS manda o tráfego do servidor do jogo
-por aqui, e daqui ele sai pelo segundo IPv4 da hel1 (EGRESS_BIND, o floating IP). O jogo conta
-2 contas por IP e derruba todas acima disso; com dois IPs, 3 pessoas jogam de um servidor só.
+"""Proxy de saída SOCKS5 mínimo: cada vaga manda o tráfego do jogo por um destes, e ele sai pelo
+IPv4 da hel1 que o proxy tem em EGRESS_BIND. O jogo conta 2 contas por IP e derruba todas acima
+disso: um proxy por IP (`egress-main` no principal, `egress` no floating IP), 2 vagas em cada.
 
 Roda na rede do host (serviço `egress` em infra/docker-stack.yml), escuta só no endereço do
 docker0 (os containers chegam, a internet não) e só conecta nos destinos de EGRESS_ALLOW. Sem
@@ -37,6 +37,9 @@ REPLY_COMMAND_UNSUPPORTED = 0x07
 REPLY_ATYP_UNSUPPORTED = 0x08
 
 HANDSHAKE_TIMEOUT_S = 10.0
+# O relay do jogo pela Cloudflare (o cliente cai nele desde que o `game.` saiu do DNS, ~meados de
+# dezembro) e o endereço direto antigo, se voltar.
+DEFAULT_ALLOW = "levelingidle2d.com.br:443,game.levelingidle2d.com.br:8443"
 COPY_CHUNK = 64 * 1024
 
 
@@ -68,7 +71,7 @@ class EgressConfig:
             socket.inet_aton(bind)
         except OSError as exc:
             raise EgressError("EGRESS_BIND precisa ser um IPv4") from exc
-        allow = parse_allow(env.get("EGRESS_ALLOW", "game.levelingidle2d.com.br:8443"))
+        allow = parse_allow(env.get("EGRESS_ALLOW", DEFAULT_ALLOW))
         if not allow:
             raise EgressError("EGRESS_ALLOW vazio: nenhum destino permitido")
         return cls(
@@ -138,7 +141,11 @@ class Socks5Server:
             self.active += 1
             try:
                 await self._session(reader, writer)
-            except (OSError, asyncio.IncompleteReadError, TimeoutError) as exc:
+            except asyncio.IncompleteReadError as exc:
+                # Conexão fechada antes do aperto de mão: o healthcheck, a cada 30 s.
+                level = logging.DEBUG if not exc.partial else logging.INFO
+                logger.log(level, "session ended: %s", type(exc).__name__)
+            except (OSError, TimeoutError) as exc:
                 logger.info("session ended: %s", type(exc).__name__)
             finally:
                 self.active -= 1

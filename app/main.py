@@ -130,7 +130,8 @@ def runtime_factory(
         )
         task = asyncio.create_task(supervisor.run(), name=f"supervisor-{record.id}")
         task.add_done_callback(_log_supervisor_end)
-        logger.info("slot %s started (desired_on=%s)", record.id, store.power.desired_on)
+        logger.info("slot %s started (desired_on=%s, egress %s)", record.id,
+                    store.power.desired_on, cfg.egress_for(record.id) or "direto")  # fmt: skip
         runtime = SlotRuntime(record, store, supervisor, driver, vnc_port, display, task)
         if feed is not None:
             ledger = await asyncio.to_thread(Ledger.open, slot_dir / "market.db")

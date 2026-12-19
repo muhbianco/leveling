@@ -292,8 +292,47 @@ def test_proxy_pac_only_for_slots_above_direct() -> None:
     script = base64.b64decode(pac.split(",", 1)[1]).decode()
     assert '"game.levelingidle2d.com.br"' in script
     assert 'return "SOCKS5 172.17.0.1:1080"' in script
-    assert 'return "DIRECT"' in script  # o site e o resto saem pelo IP principal
+    assert 'return "DIRECT"' in script  # o resto (fontes, CDN) sai direto
     assert Settings().proxy_pac(3) is None  # sem proxy configurado, nada muda
+
+
+def _pac_script(pac: str | None) -> str:
+    import base64
+
+    assert pac is not None
+    return base64.b64decode(pac.split(",", 1)[1]).decode()
+
+
+def test_each_pair_of_slots_leaves_by_its_own_ip() -> None:
+    # 19/12: as 4 vagas apareciam para o jogo com o mesmo IP. O `game.` saiu do DNS e o cliente
+    # caiu no relay `levelingidle2d.com.br` (Cloudflare), que o PAC não mandava ao proxy; e a
+    # saída "direta" das vagas 1-2 era o floating IP, o mesmo do proxy das 3-4.
+    s = Settings(max_slots=4, egress_proxy="socks5://172.17.0.1:1080",
+                 egress_proxy_main="socks5://172.17.0.1:1081")  # fmt: skip
+    assert [s.egress_for(i) for i in (1, 2, 3, 4)] == [
+        "socks5://172.17.0.1:1081", "socks5://172.17.0.1:1081",
+        "socks5://172.17.0.1:1080", "socks5://172.17.0.1:1080",
+    ]  # fmt: skip
+    for slot, port in ((1, 1081), (2, 1081), (3, 1080), (4, 1080)):
+        script = _pac_script(s.proxy_pac(slot))
+        assert f'return "SOCKS5 172.17.0.1:{port}"' in script
+        assert '"levelingidle2d.com.br"' in script and '"game.levelingidle2d.com.br"' in script
+
+
+def test_no_more_than_two_slots_per_ip() -> None:
+    proxies = {"egress_proxy": "socks5://172.17.0.1:1080",
+               "egress_proxy_main": "socks5://172.17.0.1:1081"}  # fmt: skip
+    with pytest.raises(ValueError, match="2 vagas por IP"):
+        Settings(max_slots=4, direct_slots=1, **proxies)  # 3 no segundo IP
+    with pytest.raises(ValueError, match="2 vagas por IP"):
+        Settings(max_slots=3, direct_slots=3, **proxies)  # 3 no principal
+    with pytest.raises(ValueError, match="EGRESS_PROXY_MAIN"):
+        Settings(max_slots=4, egress_proxy="socks5://172.17.0.1:1080",
+                 egress_proxy_main="http://172.17.0.1:1081")  # fmt: skip
+    with pytest.raises(ValueError, match="um IP cada"):
+        Settings(max_slots=4, egress_proxy="socks5://172.17.0.1:1080",
+                 egress_proxy_main="socks5://172.17.0.1:1080")  # fmt: skip
+    assert Settings(max_slots=4, **proxies).max_slots == 4
 
 
 def test_player_emails_join_the_allowlist() -> None:

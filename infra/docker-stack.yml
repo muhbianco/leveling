@@ -22,6 +22,8 @@
 #   MARKET_MODE        off (padrão) | shadow | live — rotinas de mercado e masmorras
 #   MARKET_EMAILS      slots com mercado (o e-mail Google do dono)
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
+#   EGRESS_BIND        floating IP da hel1: origem do proxy `egress` (vagas 3-4)
+#   EGRESS_BIND_MAIN   IP principal da hel1: origem do proxy `egress-main` (vagas 1-2)
 #   MARKET_BASE_DIAMONDS, MARKET_BASE_GOLD  opcionais (padrão 0): cristal e ouro que o robô
 #                      nunca põe no giro. Sem base desde 03/12: a carteira inteira é giro
 #   BRAIN_MODEL, BRAIN_EFFORT, BRAIN_DAILY_USD (2,30), BRAIN_MONTHLY_USD (70): opcionais do
@@ -76,11 +78,14 @@ services:
       # 200 chaves. Um valor no Env da stack volta a guardar esse tanto.
       MARKET_BASE_DIAMONDS: ${MARKET_BASE_DIAMONDS:-0}
       MARKET_BASE_GOLD: ${MARKET_BASE_GOLD:-0}
-      # 4 pessoas (a 4ª desde 19/12): slots 1-2 saem pelo IP principal da hel1; o 3 e o 4 mandam
-      # o servidor do jogo pelo serviço `egress` (abaixo), que sai pelo floating IP. O jogo conta
-      # 2 contas por IP: uma 5ª vaga pede um terceiro IP.
+      # 4 pessoas (a 4ª desde 19/12), 2 por IP: o jogo derruba todas acima de 2 contas pelo mesmo
+      # IP. As vagas 1-2 mandam o jogo pelo `egress-main` (IP principal) e as 3-4 pelo `egress`
+      # (floating IP). Nenhuma sai direto: a saída padrão dos containers é o 1º endereço da eth0
+      # (hoje o floating IP), que muda com a ordem dos endereços. Uma 5ª vaga pede um terceiro IP
+      # (o config recusa mais de 2 por IP).
       MAX_SLOTS: "4"
       DIRECT_SLOTS: "2"
+      EGRESS_PROXY_MAIN: socks5://172.17.0.1:1081
       EGRESS_PROXY: socks5://172.17.0.1:1080
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID obrigatorio}
       SECRETS_FILE: /run/leveling/secrets.env
@@ -154,10 +159,12 @@ services:
         - traefik.http.middlewares.leveling_headers.headers.customFrameOptionsValue=DENY
         - traefik.http.middlewares.leveling_headers.headers.customResponseHeaders.X-Robots-Tag=noindex, nofollow
 
-  # Proxy de saída (app/egress.py): SOCKS5 só para o servidor do jogo, saindo pelo floating IP
-  # da hel1 (EGRESS_BIND, no Env da stack; o IP fica em /etc/netplan/60-floating-ip.yaml no
-  # host). Rede do host para poder usar esse IP como origem; escuta só em 172.17.0.1 (docker0),
-  # que a internet não alcança. Sem senha: só os containers da hel1 chegam lá.
+  # Proxies de saída (app/egress.py): SOCKS5 só para o jogo (o relay na Cloudflare e o endereço
+  # direto antigo), um por IP da hel1. `egress` sai pelo floating IP (EGRESS_BIND, no Env da
+  # stack; o IP fica em /etc/netplan/60-floating-ip.yaml no host) e leva as vagas 3-4;
+  # `egress-main` sai pelo IP principal (EGRESS_BIND_MAIN) e leva as vagas 1-2. Rede do host
+  # para poder usar o IP como origem; escutam só em 172.17.0.1 (docker0), que a internet não
+  # alcança. Sem senha: só os containers da hel1 chegam lá.
   egress:
     image: muhrilobianco/leveling-keeper:${LEVELING_TAG:?LEVELING_TAG obrigatorio}
     command: ["python", "-m", "app.egress"]
@@ -166,11 +173,41 @@ services:
       LOG_LEVEL: INFO
       EGRESS_LISTEN: 172.17.0.1:1080
       EGRESS_BIND: ${EGRESS_BIND:?EGRESS_BIND (floating IP) obrigatorio}
-      EGRESS_ALLOW: game.levelingidle2d.com.br:8443
+      EGRESS_ALLOW: levelingidle2d.com.br:443,game.levelingidle2d.com.br:8443
     networks:
       - hostnet
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('172.17.0.1', 1080), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    deploy:
+      mode: replicated
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+        reservations:
+          memory: 16M
+
+  egress-main:
+    image: muhrilobianco/leveling-keeper:${LEVELING_TAG:?LEVELING_TAG obrigatorio}
+    command: ["python", "-m", "app.egress"]
+    logging: *logging
+    environment:
+      LOG_LEVEL: INFO
+      EGRESS_LISTEN: 172.17.0.1:1081
+      EGRESS_BIND: ${EGRESS_BIND_MAIN:?EGRESS_BIND_MAIN (IP principal) obrigatorio}
+      EGRESS_ALLOW: levelingidle2d.com.br:443,game.levelingidle2d.com.br:8443
+    networks:
+      - hostnet
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('172.17.0.1', 1081), 3).close()"]
       interval: 30s
       timeout: 5s
       start_period: 10s

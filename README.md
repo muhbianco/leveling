@@ -7,10 +7,14 @@ para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores lib
 - **Uma instância por jogador, no máximo 4 (`MAX_SLOTS`).** O jogador entra com o Google, informa
   caçador e senha do jogo e ganha a própria instância (Chromium, tela e tela remota próprios).
   Cada conta Google só vê e controla a própria.
-- **Slots e IPs.** O jogo derruba todas as contas acima de 2 pelo mesmo IP. Os slots 1 e 2 saem
-  pelo IP principal da hel1; os slots 3 e 4 mandam só o tráfego do servidor do jogo
-  (`game.levelingidle2d.com.br:8443`) por um proxy SOCKS5 nosso (`app/egress.py`, serviço
-  `egress` da stack) que sai pelo floating IP da Hetzner. Isso vale para **pessoas diferentes, uma
+- **Slots e IPs.** O jogo derruba todas as contas acima de 2 pelo mesmo IP: 2 vagas por IP, e o
+  config recusa mais que isso. Cada vaga manda só o tráfego do jogo (o relay
+  `levelingidle2d.com.br:443` pela Cloudflare e o endereço direto antigo
+  `game.levelingidle2d.com.br:8443`, que saiu do DNS por volta de meados de dezembro) por um
+  proxy SOCKS5 nosso (`app/egress.py`) preso a um IP: as vagas 1 e 2 pelo `egress-main` (IP
+  principal), as 3 e 4 pelo `egress` (floating IP da Hetzner). Nenhuma sai direto: a saída
+  padrão dos containers é o 1º endereço da `eth0` (em 19/12, o floating IP), e até essa data as
+  4 vagas apareciam para o jogo com o mesmo IP. Isso vale para **pessoas diferentes, uma
   conta cada, sem troca de itens ou gold entre as contas**: foi o que o dev do jogo (Jumpy, Discord,
   06/11/2026) disse que não é multi-conta; o limite deles é por pessoa e eles verificam
   comportamento. Não é para uma pessoa com várias contas.

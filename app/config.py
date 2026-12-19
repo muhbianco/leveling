@@ -19,6 +19,8 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GOOGLE_ISSUER = "https://accounts.google.com"
+# O jogo derruba todas as contas acima de 2 pelo mesmo IP: cada IP da hel1 leva no máximo 2 vagas.
+SLOTS_PER_IP = 2
 SECRET_KEYS = (
     "GAME_USERNAME",
     "GAME_PASSWORD",
@@ -49,19 +51,26 @@ class Settings(BaseSettings):
     # stack, fora do git. Sem telefone, o pedido aparece só no painel do dono.
     player_phones: str = ""
     wuzapi_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
-    # Instâncias ao mesmo tempo. O jogo derruba todas acima de 2 contas pelo mesmo IP: os slots
-    # acima de `direct_slots` mandam o tráfego do servidor do jogo pelo proxy de saída
-    # (app/egress.py), que sai pelo segundo IPv4 da hel1. Pessoas diferentes, uma conta cada,
-    # sem troca de itens: o dev do jogo confirmou em 06/11/2026 que isso não é multi-conta (README,
-    # "Slots e IPs").
+    # Instâncias ao mesmo tempo. O jogo derruba todas acima de 2 contas pelo mesmo IP: até
+    # `direct_slots` as vagas saem pelo IP principal, as de cima pelo segundo IPv4 da hel1, cada
+    # grupo por um proxy de saída (app/egress.py) preso ao seu IP. Pessoas diferentes, uma conta
+    # cada, sem troca de itens: o dev do jogo confirmou em 06/11/2026 que isso não é multi-conta
+    # (README, "Slots e IPs").
     max_slots: int = Field(default=2, ge=1, le=4)
-    # Até este slot (inclusive) a saída é direta, pelo IP principal da hel1.
+    # Até este slot (inclusive) a saída é pelo IP principal.
     direct_slots: int = Field(default=2, ge=1, le=4)
-    # socks5://host:porta do app/egress.py. Vazio = nenhum slot acima de direct_slots.
+    # socks5://host:porta do app/egress.py preso ao IP principal (serviço `egress-main`), para as
+    # vagas até direct_slots. Vazio = essas vagas saem direto. Na hel1 isso NÃO é o IP principal
+    # (19/12: o MASQUERADE dos containers sai pelo 1º endereço da eth0, o floating IP, o mesmo
+    # do proxy das outras vagas), por isso produção sempre define.
+    egress_proxy_main: str = ""
+    # socks5://host:porta do app/egress.py preso ao segundo IP (serviço `egress`), para as vagas
+    # acima de direct_slots. Vazio = nenhuma vaga acima de direct_slots.
     egress_proxy: str = ""
     # Só estes hosts passam pelo proxy (o resto do Chromium sai direto): o limite por IP é do
-    # servidor do jogo, não do site.
-    egress_hosts: str = "game.levelingidle2d.com.br"
+    # servidor do jogo. Desde ~meados de dezembro o `game.` não existe mais no DNS e o cliente
+    # cai no relay `wss://levelingidle2d.com.br/ws` (Cloudflare): os dois passam pelo proxy.
+    egress_hosts: str = "levelingidle2d.com.br,game.levelingidle2d.com.br"
     google_client_id: str = ""
     google_oidc_authorize_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     google_oidc_token_url: str = "https://oauth2.googleapis.com/token"  # noqa: S105 (a URL)
@@ -199,18 +208,36 @@ class Settings(BaseSettings):
     def _egress_covers_extra_slots(self) -> Settings:
         if self.max_slots > self.direct_slots and not self.egress_proxy:
             raise ValueError("MAX_SLOTS acima de DIRECT_SLOTS exige EGRESS_PROXY (segundo IP)")
-        if self.egress_proxy:
-            parts = urlsplit(self.egress_proxy)
-            if parts.scheme != "socks5" or not parts.hostname or not parts.port:
-                raise ValueError("EGRESS_PROXY precisa ser socks5://host:porta")
+        for name, url in (("EGRESS_PROXY", self.egress_proxy),
+                          ("EGRESS_PROXY_MAIN", self.egress_proxy_main)):  # fmt: skip
+            if url:
+                parts = urlsplit(url)
+                if parts.scheme != "socks5" or not parts.hostname or not parts.port:
+                    raise ValueError(f"{name} precisa ser socks5://host:porta")
+        if self.egress_proxy and self.egress_proxy == self.egress_proxy_main:
+            raise ValueError("EGRESS_PROXY e EGRESS_PROXY_MAIN: um IP cada, não o mesmo proxy")
+        # 2 vagas por IP (dono, 19/12: "precisamos deixar 2 slots por IP").
+        main = min(self.max_slots, self.direct_slots)
+        if main > SLOTS_PER_IP or self.max_slots - main > SLOTS_PER_IP:
+            raise ValueError(
+                f"no máximo {SLOTS_PER_IP} vagas por IP: {main} no principal e "
+                f"{self.max_slots - main} no segundo (MAX_SLOTS / DIRECT_SLOTS)"
+            )
         return self
+
+    def egress_for(self, slot_id: int) -> str | None:
+        """O proxy de saída da vaga (socks5://host:porta), ou None para sair direto."""
+        if slot_id <= self.direct_slots:
+            return self.egress_proxy_main or None
+        return self.egress_proxy or None
 
     def proxy_pac(self, slot_id: int) -> str | None:
         """PAC (como data: URL) para o Chromium do slot: só os hosts do jogo vão pelo proxy de
-        saída; o resto sai direto. None para os slots de saída direta."""
-        if slot_id <= self.direct_slots or not self.egress_proxy:
+        saída do grupo da vaga; o resto sai direto. None para as vagas sem proxy."""
+        proxy = self.egress_for(slot_id)
+        if proxy is None:
             return None
-        parts = urlsplit(self.egress_proxy)
+        parts = urlsplit(proxy)
         hosts = ", ".join(json.dumps(h) for h in _emails(self.egress_hosts))
         pac = (
             "function FindProxyForURL(url, host) {"

@@ -166,5 +166,28 @@ def test_config_rejects_bad_values(env: dict[str, str]) -> None:
         EgressConfig.from_env(env)
 
 
+def test_default_allow_has_the_cloudflare_relay() -> None:
+    # 19/12: o cliente do jogo fala com `wss://levelingidle2d.com.br/ws` desde que o `game.`
+    # saiu do DNS.
+    cfg = EgressConfig.from_env({"EGRESS_BIND": "62.238.104.94"})
+    assert cfg.allow == {("levelingidle2d.com.br", 443), ("game.levelingidle2d.com.br", 8443)}
+
+
+async def test_healthcheck_connection_is_not_logged_as_info(
+    proxy: tuple[Socks5Server, int], caplog: pytest.LogCaptureFixture
+) -> None:
+    _server, port = proxy
+    caplog.set_level("DEBUG", logger="egress")
+    _r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.close()
+    await w.wait_closed()
+    for _ in range(50):
+        if any("session ended" in r.getMessage() for r in caplog.records):
+            break
+        await asyncio.sleep(0.02)
+    ended = [r for r in caplog.records if "session ended" in r.getMessage()]
+    assert ended and all(r.levelname == "DEBUG" for r in ended)
+
+
 def test_parse_allow_lowercases_hosts() -> None:
     assert parse_allow("Game.Example:8443,,") == {("game.example", 8443)}
