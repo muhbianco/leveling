@@ -197,8 +197,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     rubra, lunar, âmbar e cristal; padrão nessa ordem, pelo menos um) diz o que minerar; **Mina
     com dourado** (`mine_gold`, com `mine_gold_count` de 1 a 10 por dia e `mine_gold_portal` azul
     ou vermelho; 17/12) usa bilhetes dourados depois dos do dia; **Vermelha no Hostil**
-    (`mine_hostile`; 18/12) põe o modo Hostil no portal vermelho, desligada é o Pacífico (ver
-    "Mina" abaixo).
+    (`mine_hostile`; 18/12) põe o modo Hostil no portal vermelho, desligada é o Pacífico;
+    **Lutar com a Fornalha** (`mine_boss`; 19/12) luta com a Fornalha Viva na Praça quando ela
+    acorda (ver "Mina" abaixo).
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -346,6 +347,29 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     alguém na vaga é cheio (a carga dele leva ~1:40); veio com rival em cima fica de fora, e veio a
     menos de 500 do chefe acordado também (dono: "ignore boss, vai pros veios"; a Fornalha Viva
     acorda na Hora Vermelha, 13:00 e 20:30, ao lado da rubra do centro, e derruba quem está ali).
+  - **A Fornalha Viva** (dono, 19/12: "nosso objetivo é aprender a matar a fornalha viva. quando o
+    banner dela aparecer, vamos segui-la e vc vai aprender a desviar, mata-la sem morrer" e "a tecla
+    espaço é o dash"; aprendido ao vivo no dourado vermelho de 19/12, Fornalha Nv 500 derrubada em
+    6 min sem o herói cair). Com a chave **Lutar com a Fornalha**, quando o banner dela aparece
+    ("Clique para ir até o boss", o `setTarget` do próprio jogo) o passo para de clicar em veio e
+    um laço da página (`BOSS_JS`, a cada 40 ms) luta: segue o banner (o herói ataca a ~320 dela, o
+    alcance do arco), afasta com as setas quando ela chega a menos de 260 (até 340: fora da mão
+    dela, que bate ~1,7 mi sem marca a menos de ~170, e na borda da pancada), e desvia das marcas
+    no chão antes do golpe, lidas do estado da sala que o jogo desenha (`world.mine.stamps`: x, y,
+    raio, a hora do impacto): o golpe rápido (raio 110, ~0,7 s de aviso, em cima do herói, ~1,85
+    mi), a bola de fogo (raio 150, ~1,1 s, em cima do herói, fogo no chão por ~2 s, ~3,1 mi: o mais
+    difícil, ~170 de caminhada em ~1 s) e a pancada (raio 300 em volta dela, 1,55 s, ~5,1 mi).
+    Escolhe a direção (das 8 das setas) que sai da marca e fica na faixa; parede bloqueia a
+    direção por 1,2 s; quando andando (~175/s) não sai a tempo, o Rolamento (Espaço, recarga 3 s)
+    logo no começo (ao vivo rende só ~20 de distância). Depois de cada desvio, o banner de novo; a
+    poção é a do laço do gancho (≤ 70%). Ela caiu: anda por cima dos sacos (os de rara primeiro) por
+    até 35 s e volta aos veios; durante a luta a bag fica com 8 casas livres, porque com a bag
+    cheia de pedrinha o saco (~1.690 pedrinhas e 2-3 rubras) não entra (ao vivo, outro caçador
+    levou os 8). A rotina não acorda a Fornalha: ela volta 30 min depois de cair e acorda sozinha a
+    cada 15 min. Eventos: acordou, caiu (minutos e as contas: desvios, rolamentos, afastadas,
+    golpes levados), os sacos; o fim da viagem soma lutas, quedas dela, golpes e sacos. Ao vivo em
+    19/12: 112 desvios, 43 rolamentos, 8 golpes levados (5 deles antes da faixa de distância), 6
+    poções. Sem a chave, os veios perto dela acordada ficam de lado, como antes.
   - **Caiu:** na Praça, troca de sala assim que o jogo deixa ("Trocar de sala em 29s"; 08/12 o
     herói caiu 2 vezes seguidas para o mesmo caçador renascendo na mesma sala); com pedra rara na
     bag o jogo não troca, e ele renasce na hora (18/12: esperando a troca ele ficou 30 s caído, até

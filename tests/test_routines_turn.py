@@ -384,3 +384,26 @@ async def test_the_red_mine_mode_switch(tmp_path: Path) -> None:
             await bare.set_flags(None, None, mine_hostile=True)
     finally:
         ledger.close()
+
+
+async def test_the_fornalha_switch(tmp_path: Path) -> None:
+    # Dono, 19/12: "quando o banner dela aparecer, vamos segui-la". Desligada por padrão; é escolha
+    # (vale com o keeper desligado), como o modo da Praça.
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
+                            ledger=ledger, mine=cast(Any, FakeMine()))  # fmt: skip
+        assert routines.status()["flags"]["mine_boss"] is False
+        await routines.set_flags(None, None, mine_boss=True)
+        assert flags.flags.mine_boss
+        assert store.events(1)[0].message.startswith("Mina vermelha: luta com a Fornalha Viva")
+        await routines.set_flags(None, None, mine_boss=False)
+        assert store.events(1)[0].message.startswith("Mina vermelha: sem luta com a Fornalha")
+        reloaded = FlagStore(tmp_path / "routines.json")
+        reloaded.load()
+        assert reloaded.flags.mine_boss is False
+    finally:
+        ledger.close()

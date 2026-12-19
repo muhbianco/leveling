@@ -753,6 +753,11 @@ function gamesText(g) {
   if (!g.crack && !g.rachar) return pots;
   return ` · ${fmtInt(g.crack)} bolinhas (${fmtInt(g.perfect)} perfeitas) · ${fmtInt(g.broke)} sequências (+${fmtInt(g.ore)} pedras)${pots}`;
 }
+// A Fornalha Viva na viagem (19/12): lutas, quedas dela, golpes levados e sacos.
+function bossText(b) {
+  if (!b || !b.lutas) return "";
+  return ` · Fornalha: ${fmtInt(b.lutas)} lutas, ${fmtInt(b.quedas || 0)} quedas, ${fmtInt(b.golpes || 0)} golpes levados, ${fmtInt(b.sacos || 0)} sacos`;
+}
 function renderMine(n) {
   const [label, tone] = MARKET_STATES[n.state] || [n.state, "off"];
   const badge = $("mine-state");
@@ -766,7 +771,7 @@ function renderMine(n) {
   const where = PORTAL_NAMES[n.portal] || "";
   const portal = where ? ` (${n.ticket === "gold" ? `dourado no ${where}` : where})` : "";
   $("mine-trip").textContent = n.active
-    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas${n.dropped ? ` · ${fmtInt(n.dropped)} pedrinhas jogadas fora` : ""}${gamesText(sumGames(n.games_trip, n.games))}`
+    ? `bilhete ${fmtInt(n.tickets)}${portal} · ${fmtInt(n.loads)} cargas · pegou ${rareText(n.rares)} · na bag ${kept(n.bag)} · guardou ${kept(n.kept)} · ${fmtInt(n.downs)} quedas${n.dropped ? ` · ${fmtInt(n.dropped)} pedrinhas jogadas fora` : ""}${gamesText(sumGames(n.games_trip, n.games))}${bossText(n.boss)}`
     : "—";
   const t = n.last_trip || {};
   const used = Object.entries(t.used || {})
@@ -1022,6 +1027,7 @@ async function refreshMarket() {
     setToggle("routine-mine-blue", !!current.routines.mine_blue);
     setToggle("routine-mine-gold", !!current.routines.mine_gold);
     setToggle("mine-hostile", !!current.routines.mine_hostile);
+    setToggle("mine-boss", !!current.routines.mine_boss);
     setMineGold(current.routines);
     setMineHour(current.routines.mine_hour);
     renderMinePrio();
@@ -1284,6 +1290,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("mine-hostile").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.mine_hostile);
     setRoutine("mine_hostile", on);
+  });
+  // A Fornalha Viva (19/12): escolha, vale com o keeper desligado.
+  $("mine-boss").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.mine_boss);
+    setRoutine("mine_boss", on);
   });
   $("mine-gold-count").addEventListener("change", (event) => {
     setRoutine("mine_gold_count", Number(event.target.value));

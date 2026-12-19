@@ -88,6 +88,8 @@ class Game:
     games: dict[str, int] = field(default_factory=dict)  # mini-jogos do bilhete (o laço da página)
     fell_in: int = -1  # o bilhete (contado em `entries`) da última queda
     step_args: list[dict[str, Any]] = field(default_factory=list)
+    # A Fornalha (19/12): o que o laço da página diz, por passo do bilhete (vale até o próximo).
+    fights: dict[int, dict[str, Any]] = field(default_factory=dict)
 
     def inside(self) -> bool:
         if self.owner_inside:
@@ -135,6 +137,8 @@ class Game:
         if script == mui.HOOK_JS:
             self.calls.append(f"hook:{arg['reset']}") if arg["reset"] else None
             return {"ok": True, "veins": 46}
+        if script == mui.BOSS_JS:
+            return {"ok": True, "why": "posto"}
         if script == mui.STATE_JS:
             mine = self.inside()
             return {"inMine": mine, "pvp": mine and self.pvp, "afk": self.afk, "modals": [],
@@ -208,11 +212,16 @@ class Game:
             here = self.steps - self.entry_steps
             bag = here // self.rubra_every if self.rubra_every else 0
             self.rare_in_bag = bag > 0
+            fight = (
+                self.fights[max(k for k in self.fights if k <= here)]
+                if any(k <= here for k in self.fights)
+                else {}
+            )
             return {"ok": True, "inMine": True, "phase": "minerando rubra",
                     "card": "Veio Rubro Grande 0:36 restantes 164 / 245 1 70%",
                     "rares": {"pedra-rubra": self.steps // 600},
                     "bag": {"pedra-rubra": bag, "pedrinha-da-mina": 900},
-                    "loads": self.steps // 60, "games": self.games}  # fmt: skip
+                    "loads": self.steps // 60, "games": self.games, "fight": fight}  # fmt: skip
         if script == mui.SUMMARY_JS:
             self.calls.append("summary")
             return {"ok": True, "detail": ["5.485 | Pedrinha da Mina", "3 | Pedra Rubra"]}
@@ -325,7 +334,7 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
     # O ciclo da rubra, com lunar e âmbar no intervalo e cristal nas esperas.
     assert w.game.step_args[0] == {"focus": "rubra", "load": 45.0, "speed": 150.0, "slack": 8.0,
                                    "fill": ["lunar", "ambar"], "crystal": True,
-                                   "near": []}  # fmt: skip
+                                   "near": [], "boss": False}  # fmt: skip
     # Caiu uma vez na Praça.
     assert calls.count("rise") == 1 and w.runner.state.downs == 1
     # Os dois bilhetes até o fim, cada um com o resumo; o terceiro não existe: volta para o grupo.
@@ -1284,6 +1293,47 @@ async def test_the_mini_games_of_each_ticket_go_in_the_events(make: Any) -> None
     trip = w.runner.state.last_trip
     assert trip["games"]["crack"] == 80 and trip["games"]["ore"] == 12
     assert any("fim da viagem" in m and "80 bolinhas" in m for m in msgs)
+
+
+# --- a Fornalha Viva (19/12) ----------------------------------------------------------------------
+# Dono: "quando o banner dela aparecer, vamos segui-la e vc vai aprender a desviar, mata-la sem
+# morrer". A luta é do laço da página; a rotina passa a chave, abre a bag e conta nos eventos.
+
+
+async def test_the_fornalha_switch_goes_to_the_step_only_in_the_red_portal(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_blue": true, "mine_boss": true}', ticket_s=30.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    reds = [a["boss"] for a in w.game.step_args if a.get("boss")]
+    assert reds and all(a["boss"] is False for a in w.game.step_args[len(reds) :])
+    off = make(flags='{"mine": true}', ticket_s=30.0)
+    off.clock.now = FOUR_AM + 60
+    await run_trip(off)
+    assert off.game.step_args and not any(a["boss"] for a in off.game.step_args)
+
+
+async def test_a_fornalha_fight_goes_in_the_events_and_keeps_room_in_the_bag(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_boss": true}', ticket_s=60.0)
+    stats = {"fights": 2, "kills": 1, "dodges": 50, "rolls": 9, "kites": 2, "hits": 3, "bags": 2}
+    base: dict[str, Any] = {"on": True, "stats": stats}
+    awake = {**base, "fight": True, "awake": True, "hp": 0.5,
+             "stats": {**stats, "fights": 3, "dodges": 60}}  # fmt: skip
+    fallen = {**stats, "fights": 3, "kills": 2, "dodges": 162, "rolls": 52, "kites": 8, "hits": 11}
+    fell = {**base, "collecting": True, "killMs": 360000, "stats": fallen}
+    done = {**base, "stats": {**fallen, "bags": 5}}
+    w.game.fights = {0: base, 3: awake, 12: fell, 15: done}
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    msgs = events(w)
+    assert any("a Fornalha Viva acordou" in m for m in msgs)
+    assert any("a Fornalha Viva caiu (6.0 min de luta; 102 desvios, 43 rolamentos, 6 afastadas, "
+               "8 golpes levados); pegando os sacos" in m for m in msgs)  # fmt: skip
+    assert any("sacos da Fornalha: 3 pegos" in m for m in msgs)
+    assert w.runner.state.last_trip["boss"] == {"lutas": 1, "golpes": 8, "quedas": 1, "sacos": 3}
+    assert any("Fornalha: 1 lutas, 1 quedas dela, 8 golpes levados, 3 sacos" in m for m in msgs)
+    # Com ela acordada, a bag fica com 8 casas livres; fora da luta, as 4 de sempre.
+    keeps = {arg["keep"] for _, arg in w.game.discard_calls}
+    assert keeps == {4, 8}
 
 
 def test_the_potions_go_with_the_mini_games() -> None:

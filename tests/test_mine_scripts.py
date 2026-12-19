@@ -1209,3 +1209,224 @@ def test_the_page_loop_drinks_a_life_potion_in_the_red_portal(tmp_path: Path) ->
     )
     out = _run(tmp_path, source)
     assert out == {"high": 0, "once": ["Poção Grande"], "blue": 1, "pots": 1}
+
+
+# A Fornalha Viva (19/12), pelo laço que o BOSS_JS deixa na página: o estado da sala que o jogo
+# entrega ao `world.mine.stamps` a cada quadro, o banner, as setas e o Rolamento (Espaço).
+_BOSS = """
+let now = 1000;
+globalThis.performance = {now: () => now};
+globalThis.window = globalThis;
+const timers = [];
+globalThis.setTimeout = (f) => { timers.push(f); return 0; };
+let tick = null;
+globalThis.setInterval = (f) => { tick = f; return 1; };
+globalThis.clearInterval = () => {};
+const keys = [];
+globalThis.KeyboardEvent = class { constructor(type, o) { this.type = type; this.key = o.key; } };
+window.dispatchEvent = (ev) => { keys.push(ev.type + ':' + ev.key); };
+const held = () => {
+  const down = new Set();
+  for (const k of keys) {
+    const [t, key] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
+    if (t === 'keydown') down.add(key); else down.delete(key);
+  }
+  return [...down].filter((k) => k !== ' ').sort();
+};
+class Mine { stamps(n) { this.drawn = n; } }
+const mine = new Mine();
+let hero = {x: 1000, y: 1000, hp: 100, maxHp: 100, dead: false};
+let fornalha = {x: 1330, y: 1000};
+const entries = new Map([[9, {get actor() { return hero; }}],
+  [19, {get actor() { return fornalha; }}]]);
+const world = {mine, entities: {own: 9, entries}};
+window.__lvlMine = {game: {scene: {getScene: () => world}}, stepAt: Date.now(), bossOn: true};
+const html = new Set(['slMine', 'slInMine']);
+let banner = true, rollOff = false;
+const clicks = [];
+const bannerBtn = {getBoundingClientRect: () => ({width: banner ? 100 : 0}),
+  click: () => clicks.push('banner')};
+const rollBtn = {classList: {contains: (c) => c === 'slHudSkillOff' && rollOff}};
+globalThis.document = {
+  documentElement: {classList: {contains: (c) => html.has(c)}},
+  dispatchEvent: () => {},
+  querySelectorAll: (sel) => {
+    if (sel === 'button.mnBoss') return [bannerBtn];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+  querySelector: (sel) => {
+    if (sel === '.slHudRoll') return rollBtn;
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+const room = {boss: 19, bossAwake: true, bossHp: 0.9, stamps: [], bags: new Map()};
+// Um quadro do jogo (a sala chega ao `stamps` da mina) e um passo do laço.
+const frame = () => { mine.stamps(room, null, now); tick(); };
+const boss = () => (__BOSS__)();
+"""
+
+
+def _boss(tmp_path: Path, body: str) -> dict[str, Any]:
+    source = _BOSS.replace("__BOSS__", mine_ui.BOSS_JS) + "\n(async () => {\n" + body + "\n})();\n"
+    return _run(tmp_path, source)
+
+
+def test_the_boss_loop_follows_the_banner_when_she_wakes(tmp_path: Path) -> None:
+    out = _boss(
+        tmp_path,
+        """
+  const r = await boss();
+  tick();  // sem quadro ainda: nada
+  const before = clicks.length;
+  frame(); now += 40; frame();
+  const F = window.__lvlMine.fight;
+  console.log(JSON.stringify({r, before, clicks, held: held(), fight: F.fight,
+    stats: F.stats, drawn: !!mine.drawn}));
+""",
+    )
+    assert out["r"] == {"ok": True, "why": "posto"}
+    assert out["before"] == 0 and out["clicks"] == ["banner"]
+    # A ~330 dela, sem marca no chão: parado, atacando.
+    assert out["held"] == [] and out["fight"] is True and out["stats"]["fights"] == 1
+    # O jogo segue desenhando a sala.
+    assert out["drawn"] is True
+
+
+def test_the_boss_loop_walks_out_of_the_fire_and_rolls_only_when_walking_is_too_slow(
+    tmp_path: Path,
+) -> None:
+    out = _boss(
+        tmp_path,
+        """
+  await boss();
+  frame();
+  // A bola de fogo (raio 150, ~1,05 s de aviso) em cima do herói: andando dá tempo.
+  room.stamps = [{x: 1000, y: 1000, r: 150, at: now + 1050, warn: 1050, boss: 2}];
+  now += 40; frame();
+  const fire = held();
+  const rolledFire = keys.includes('keydown: ');
+  // Saiu da marca (e do fogo no chão): solta as setas e volta ao banner.
+  hero = {...hero, x: 820, y: 1000};
+  now += 40; frame();
+  for (const f of timers.splice(0)) f();
+  const after = held();
+  const banners = clicks.length;
+  // O golpe rápido (raio 110, ~0,65 s): andando não sai, o Rolamento já.
+  room.stamps = [{x: 820, y: 1000, r: 110, at: now + 650, warn: 650, boss: 3}];
+  now += 40; frame(); now += 50; frame();
+  const F = window.__lvlMine.fight;
+  console.log(JSON.stringify({fire, rolledFire, after, banners, quick: held(),
+    rolled: keys.filter((k) => k === 'keydown: ').length, stats: F.stats}));
+""",
+    )
+    # Para longe da marca e sem chegar mais perto dela (que está à direita).
+    assert out["fire"] and "ArrowRight" not in out["fire"]
+    assert out["rolledFire"] is False
+    assert out["after"] == [] and out["banners"] == 2
+    assert out["quick"] and out["rolled"] == 1
+    assert out["stats"]["dodges"] == 1 and out["stats"]["rolls"] == 1
+
+
+def test_the_boss_loop_backs_off_when_she_comes_close(tmp_path: Path) -> None:
+    # A menos de ~170 ela bate na mão (sem marca): com ela a menos de 260, afasta até 340.
+    out = _boss(
+        tmp_path,
+        """
+  await boss();
+  frame();
+  fornalha = {x: 1200, y: 1000};
+  now += 40; frame();
+  const away = held();
+  hero = {...hero, x: 900};  // a 300: ainda afastando
+  now += 40; frame();
+  const still = held();
+  hero = {...hero, x: 850};  // a 350: chegou
+  now += 40; frame();
+  const F = window.__lvlMine.fight;
+  console.log(JSON.stringify({away, still, done: held(), kites: F.stats.kites}));
+""",
+    )
+    assert out["away"] and "ArrowRight" not in out["away"]
+    assert out["still"] == out["away"]
+    assert out["done"] == [] and out["kites"] == 1
+
+
+def test_the_boss_loop_leaves_the_hero_alone_without_the_switch_or_the_routine(
+    tmp_path: Path,
+) -> None:
+    out = _boss(
+        tmp_path,
+        """
+  await boss();
+  window.__lvlMine.bossOn = false;
+  room.stamps = [{x: 1000, y: 1000, r: 110, at: now + 650, warn: 650, boss: 3}];
+  frame(); now += 40; frame();
+  const off = {clicks: clicks.length, keys: keys.length};
+  // Com a chave, mas o passo parado há mais de 5 s (o dono jogando na mão): nada também.
+  window.__lvlMine.bossOn = true;
+  window.__lvlMine.stepAt = Date.now() - 6000;
+  now += 40; frame();
+  // No portal azul: nada.
+  window.__lvlMine.stepAt = Date.now();
+  html.add('slMinePve');
+  now += 40; frame();
+  console.log(JSON.stringify({off, clicks: clicks.length, keys: keys.length,
+    fight: !!window.__lvlMine.fight.fight}));
+""",
+    )
+    assert out["off"] == {"clicks": 0, "keys": 0}
+    assert out["clicks"] == 0 and out["keys"] == 0 and out["fight"] is False
+
+
+def test_when_she_falls_the_loop_walks_to_the_bags_with_rares_first(tmp_path: Path) -> None:
+    out = _boss(
+        tmp_path,
+        """
+  await boss();
+  frame();
+  // Ela caiu: `boss` vira 0 e os sacos aparecem no chão.
+  room.boss = 0; room.bossAwake = false; room.bossHp = 0;
+  room.bags = new Map([[1, {id: 1, x: 1040, y: 1000, qty: 739, rares: 0}],
+    [2, {id: 2, x: 1000, y: 700, qty: 1690, rares: 3, rareId: 'pedra-rubra'}]]);
+  now += 40; frame();
+  const F = window.__lvlMine.fight;
+  const first = held();
+  const state = {kills: F.stats.kills, collecting: F.collecting, fight: F.fight};
+  // Em cima do saco de rubra, ele some: conta; o outro a seguir.
+  hero = {...hero, x: 1000, y: 720};
+  now += 40; frame();
+  room.bags.delete(2);
+  now += 40; frame();
+  const next = held();
+  room.bags.clear();
+  now += 40; frame();
+  console.log(JSON.stringify({first, state, next, bags: F.stats.bags, collecting: F.collecting,
+    done: held()}));
+""",
+    )
+    assert out["state"] == {"kills": 1, "collecting": True, "fight": False}
+    # O de rubra (acima) antes do de pedrinha (do lado).
+    assert out["first"] == ["ArrowUp"]
+    assert out["bags"] == 1 and "ArrowDown" in out["next"]
+    assert out["collecting"] is False and out["done"] == []
+
+
+def test_the_step_leaves_the_fight_to_the_page_loop(tmp_path: Path) -> None:
+    out = _map(
+        tmp_path,
+        """
+  window.__lvlMine.veins = new Map([vein(0, 'rubra', 4100, 3000)]);
+  window.__lvlMine.fight = {fight: true, collecting: false, awake: true, hp: 0.4,
+    stats: {fights: 1, kills: 0, dodges: 3}};
+  const r = await step({...ARG, boss: true});
+  const on = window.__lvlMine.bossOn;
+  // Sem a chave, o passo segue com os veios (e o laço da página não age).
+  window.__lvlMine.step.lastTap = 0;
+  const r2 = await step(ARG);
+  console.log(JSON.stringify({r, r2, on, off: window.__lvlMine.bossOn, clicks}));
+""",
+    )
+    assert out["r"]["phase"] == "Fornalha: lutando"
+    assert out["r"]["fight"]["fight"] is True and out["r"]["fight"]["stats"]["dodges"] == 3
+    assert out["on"] is True and out["off"] is False
+    assert out["r2"]["phase"] == "rubra pronta" and out["clicks"] == [[4100, 2970]]

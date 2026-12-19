@@ -58,6 +58,11 @@ class Flags:
     # Modo na Praça (18/12, dono: "não quero mais entrar hostil, vamos sempre pacífico. ou coloque
     # toogle pra isso tbm"): Pacífico por padrão; ligada, Hostil.
     mine_hostile: bool = False
+    # A Fornalha Viva (19/12, dono: "nosso objetivo é aprender a matar a fornalha viva. quando o
+    # banner dela aparecer, vamos segui-la"): ligada, na Praça o herói luta com ela quando acorda
+    # (segue o banner, desvia dos golpes, pega os sacos); desligada, os veios perto dela ficam de
+    # lado, como antes.
+    mine_boss: bool = False
 
 
 GOLD_MAX = 10  # dourados por dia, no máximo (o seletor do painel)
@@ -135,6 +140,7 @@ class FlagStore:
                 mine_gold_count=_gold_count(raw.get("mine_gold_count")),
                 mine_gold_portal=_gold_portal(raw.get("mine_gold_portal")),
                 mine_hostile=raw.get("mine_hostile") is True,
+                mine_boss=raw.get("mine_boss") is True,
             )
 
     async def set(
@@ -152,6 +158,7 @@ class FlagStore:
         mine_gold_count: int | None = None,
         mine_gold_portal: str | None = None,
         mine_hostile: bool | None = None,
+        mine_boss: bool | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -174,6 +181,7 @@ class FlagStore:
                 if mine_gold_portal is None
                 else _gold_portal(mine_gold_portal),
                 mine_hostile=current.mine_hostile if mine_hostile is None else mine_hostile,
+                mine_boss=current.mine_boss if mine_boss is None else mine_boss,
             )
             if updated != current:
                 now = utcnow_iso()

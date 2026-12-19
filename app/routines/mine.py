@@ -54,7 +54,7 @@ from app.market.feed import MarketFeed
 from app.policy import Phase
 from app.routines.dungeon_ui import DungeonUI, HuntSpot, Result, spot_tab
 from app.routines.flags import FlagStore
-from app.routines.mine_ui import MineUI
+from app.routines.mine_ui import Fight, MineUI
 from app.state import StateStore, utcnow_iso, write_json_atomic
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,11 @@ STEP_S = 1.0
 DISCARD_BELOW = 2
 DISCARD_KEEP = 4
 DISCARD_EVERY_S = 5.0
+# Com a Fornalha acordada (19/12): ela cai em sacos de ~1.690 pedrinhas (6 casas) e 2-3 rubras "para
+# quem pegar primeiro", e com a bag cheia de pedrinha o saco não entra (ao vivo, outro caçador levou
+# os 8). Durante a luta a bag fica com `BOSS_KEEP` casas livres.
+BOSS_BELOW = 7
+BOSS_KEEP = 8
 # Depois da hora marcada, ainda vale começar a viagem do dia por esta janela (keeper reiniciado,
 # herói numa luta do Coliseu, uma masmorra no meio).
 WINDOW_S = 2 * 3600.0
@@ -114,6 +119,24 @@ def games_text(games: dict[str, int]) -> str:
               f"{games.get('bursts', 0)} combos cheios), {games.get('broke', 0)} sequências "
               f"quebradas (+{games.get('ore', 0)} pedras)")  # fmt: skip
     return f"{played}; {potions}" if potions else played
+
+
+def fight_text(stats: dict[str, int]) -> str:
+    """As contas de uma luta com a Fornalha, para os eventos."""
+    dodges, rolls = stats.get("dodges", 0), stats.get("rolls", 0)
+    kites, hits = stats.get("kites", 0), stats.get("hits", 0)
+    return f"{dodges} desvios, {rolls} rolamentos, {kites} afastadas, {hits} golpes levados"
+
+
+def boss_text(boss: dict[str, int]) -> str:
+    """A Fornalha numa viagem, para o fim do dia."""
+    return (f"Fornalha: {boss.get('lutas', 0)} lutas, {boss.get('quedas', 0)} quedas dela, "
+            f"{boss.get('golpes', 0)} golpes levados, {boss.get('sacos', 0)} sacos")  # fmt: skip
+
+
+def _since(now: dict[str, int], mark: dict[str, int]) -> dict[str, int]:
+    """As contas da página desde a marca (a página recarregada zera: nunca negativo)."""
+    return {k: max(0, v - mark.get(k, 0)) for k, v in now.items()}
 
 
 def plan(prio: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...], bool]:
@@ -205,6 +228,8 @@ class MineState:
     # Os mini-jogos do veio (18/12): os do bilhete atual (`games`) e a soma da viagem.
     games: dict[str, int] = field(default_factory=dict)
     games_trip: dict[str, int] = field(default_factory=dict)
+    # A Fornalha Viva nesta viagem (19/12): lutas, quedas dela, golpes levados e sacos pegos.
+    boss: dict[str, int] = field(default_factory=dict)
     drops: int = 0
     return_to: str = ""
     trip_day: str = ""  # a viagem em andamento é deste dia (sobrevive a reinício do keeper)
@@ -258,6 +283,7 @@ class MineRunner:
         self._enter_why = ""
         self._spot: HuntSpot | None = None
         self._trip_hour: int | None = None  # a hora da viagem em andamento (o `tried` grava ela)
+        self._fight_mark: dict[str, int] = {}  # as contas da página no começo da luta
         self._now_until: float | None = None  # "Minerar agora" pedido, até quando vale
         self._wake = asyncio.Event()  # o pedido não espera o próximo tick (30 s)
         self._busy_with: Callable[[], str | None] = lambda: None
@@ -627,6 +653,7 @@ class MineRunner:
                 await self._event(f"Mina: não consegui pôr o modo {mode} ({stance.why})")
         started = self._clock()
         checked = 0.0  # a última olhada na bag (vermelho)
+        fought = Fight()  # a Fornalha no passo anterior
         dropped = 0  # pedrinhas jogadas fora neste bilhete
         complained: set[str] = set()
         while True:
@@ -668,8 +695,15 @@ class MineRunner:
                 bag = None
                 if red and self._clock() - checked >= DISCARD_EVERY_S:
                     checked = self._clock()
-                    bag = await self._mine.discard(DISCARD_BELOW, DISCARD_KEEP)
-                step = await self._mine.step(focus, LOAD_S, SPEED, SLACK_S, fill, crystal, near)
+                    if fought.fight:
+                        bag = await self._mine.discard(BOSS_BELOW, BOSS_KEEP)
+                    else:
+                        bag = await self._mine.discard(DISCARD_BELOW, DISCARD_KEEP)
+                # A Fornalha (19/12, dono: "quando o banner dela aparecer, vamos segui-la"): só na
+                # Praça e com a chave; quem luta é o laço da página.
+                boss = red and self._flags.flags.mine_boss
+                step = await self._mine.step(focus, LOAD_S, SPEED, SLACK_S, fill, crystal, near,
+                                             boss=boss)  # fmt: skip
             if bag is not None and bag.why == "jogou":
                 qty = int(bag.detail[0]) if bag.detail and bag.detail[0].isdigit() else 0
                 s.dropped += qty
@@ -686,6 +720,8 @@ class MineRunner:
                 s.phase, s.card = step.phase, step.card
                 s.rares, s.loads, s.bag = dict(step.rares), step.loads, dict(step.bag)
                 s.games = dict(step.games)
+                await self._fight_news(fought, step.fight)
+                fought = step.fight
             elif not step.ok:
                 logger.info("mine: step failed (%s)", step.why)
             if self._clock() - started > MAX_TRIP_S:
@@ -694,6 +730,32 @@ class MineRunner:
                 return GATE_CHECK_S
             await self._sleep(STEP_S)
         return await self._end(started, dropped)
+
+    async def _fight_news(self, before: Fight, now: Fight) -> None:
+        """Os marcos da Fornalha nos eventos (19/12): acordou, caiu (ou voltou a dormir) e os
+        sacos."""
+        s = self.state
+        if now.fight and not before.fight:
+            self._fight_mark = dict(now.stats)
+            s.boss["lutas"] = s.boss.get("lutas", 0) + 1
+            await self._event("Mina: a Fornalha Viva acordou; o herói segue o banner e desvia dos "
+                              "golpes dela")  # fmt: skip
+            return
+        if before.fight and not now.fight:
+            got = _since(now.stats, self._fight_mark)
+            s.boss["golpes"] = s.boss.get("golpes", 0) + got.get("hits", 0)
+            if now.collecting or got.get("kills", 0):
+                s.boss["quedas"] = s.boss.get("quedas", 0) + 1
+                took = f"{round(now.kill_ms / 60000, 1)} min de luta; " if now.kill_ms else ""
+                await self._event(f"Mina: a Fornalha Viva caiu ({took}{fight_text(got)}); "
+                                  "pegando os sacos")  # fmt: skip
+            else:
+                await self._event(f"Mina: a luta com a Fornalha acabou sem ela cair "
+                                  f"({fight_text(got)})")  # fmt: skip
+        if before.collecting and not now.collecting and not now.fight:
+            bags = _since(now.stats, self._fight_mark).get("bags", 0)
+            s.boss["sacos"] = s.boss.get("sacos", 0) + bags
+            await self._event(f"Mina: sacos da Fornalha: {bags} pegos; de volta aos veios")
 
     async def _after_off(self) -> float:
         """Chave desligada com a viagem nossa pela metade. Na mina: espera o bilhete acabar sem
@@ -763,6 +825,8 @@ class MineRunner:
                 "tried": {p: tried[p] for p in TICKETS if p in tried}, "rares": dict(s.rares),
                 "kept": dict(s.kept), "loads": s.loads, "downs": s.downs,
                 "dropped": s.dropped, "games": dict(s.games_trip)}  # fmt: skip
+        if s.boss:
+            trip["boss"] = dict(s.boss)
         gold_day = self._gold_today()
         if gold_day:
             trip["gold_day"] = gold_day
@@ -775,6 +839,7 @@ class MineRunner:
                           f"raras pegas: {got}; guardadas: {kept}; {s.downs} quedas"
                           + (f"; {s.dropped} pedrinhas jogadas fora" if s.dropped else "")
                           + (f"; {games_text(s.games_trip)}" if s.games_trip else "")
+                          + (f"; {boss_text(s.boss)}" if s.boss else "")
                           + ")")  # fmt: skip
         if not back:
             # O herói já está numa caçada (o dono levou): a volta não é mais nossa.
@@ -851,6 +916,7 @@ class MineRunner:
         s.empty = [p for p in TICKETS if p in done + tried]
         s.tickets, s.loads, s.downs, s.portal, s.ticket = 0, 0, 0, "", ""
         s.dropped, s.drops, s.games, s.games_trip = 0, 0, {}, {}
+        s.boss = {}
         self._enter_why = ""
         async with self._ui_lock:
             await self._mine.hook(reset="trip")

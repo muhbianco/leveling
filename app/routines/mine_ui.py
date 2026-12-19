@@ -285,7 +285,7 @@ STATE_JS = """({benign}) => {
 # tela ou não. Com o navegador a 100% a câmera mostra só ~1.400 x 850 do mundo (08/12: o caminho
 # por veios visíveis e setas ficava preso entre paredes); e o toque no canvas em cima de um rival,
 # na Praça, miraria nele.
-STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) => {
+STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby, boss}) => {
   const M = window.__lvlMine;
   if (!M || !M.game) return {ok: false, why: 'sem_gancho'};
   const cls = document.documentElement.classList;
@@ -293,6 +293,7 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const S = (M.step = M.step || {tgt: null, lastTap: 0, lastColored: 0, log: []});
   M.stepAt = Date.now();
+  M.bossOn = !!boss;
   const say = (m) => { S.log.push(m); if (S.log.length > 30) S.log.shift(); };
   const world = M.game.scene.getScene('world');
   if (!world || !world.mine || typeof world.mine.click !== 'function' || !window.__lvlPerf) {
@@ -384,9 +385,17 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby}) =>
     secs(own, v));
   const bag = {};
   for (const st of M.bag || []) bag[st.itemId] = (bag[st.itemId] || 0) + Number(st.qty || 0);
+  const F = M.fight;
+  const fight = F ? {on: !!boss, fight: !!F.fight, collecting: !!F.collecting, awake: !!F.awake,
+    hp: Number(F.hp || 0), killMs: (F.lastKill || {}).ms || 0, stats: F.stats || {}} : {};
   const out = (phase, extra) => ({ok: true, inMine: true, phase, card: cardText, auto: autoOn(),
-    rares: M.rares, loads: M.loads, bag, games: M.games || {}, log: S.log.slice(-6),
+    rares: M.rares, loads: M.loads, bag, games: M.games || {}, log: S.log.slice(-6), fight,
     ...(extra || {})});
+  // A Fornalha (19/12): com a chave, a luta e os sacos são do laço da página (`BOSS_JS`); o passo
+  // não clica em veio nenhum enquanto isso (o clique tiraria o herói da luta).
+  if (boss && F && (F.fight || F.collecting)) {
+    return out(F.fight ? 'Fornalha: lutando' : 'Fornalha: pegando os sacos');
+  }
   // Carga começada num colorido: nunca larga (a rara cai no fim da carga).
   if (card.state === 'mine' && !plain(card.kind)) {
     S.lastColored = Date.now();
@@ -640,6 +649,229 @@ STANCE_JS = """async ({war}) => {
   return {ok: b.getAttribute('aria-pressed') === 'true', why: war ? 'hostil' : 'pacifico'};
 }"""
 
+# A Fornalha Viva (19/12, dono: "nosso objetivo é aprender a matar a fornalha viva. quando o banner
+# dela aparecer, vamos segui-la e vc vai aprender a desviar, mata-la sem morrer"; "a tecla espaço é
+# o dash. quando nao der pra sair andando, o dash pode ser usado"). Aprendido ao vivo no dourado
+# vermelho de 19/12 (Fornalha Nv 500 acordada às 13:42, caiu às 13:48, o herói nunca caiu; vida
+# 11,9 mi, Arqueira na build de PvP):
+# - O estado da sala é o que o jogo entrega ao `world.mine.stamps(sala, camadas, agora)` a cada
+#   quadro: `boss` (id da entidade, 0 = caída), `bossAwake`, `bossHp` (fração), `bags` (Map dos
+#   sacos no chão: x, y, qty, rares, rareId) e `stamps`, as marcas no chão antes do golpe ({x, y, r,
+#   at: performance.now() do impacto, warn: ms de aviso, boss: 1|2|3, rock, fromX/fromY}). Um desvio
+#   na instância (`mine.stamps`) guarda a sala em `M.room`; o jogo segue desenhando igual.
+# - Os golpes: `boss 3` raio 110, aviso ~0,65-0,75 s, em cima do herói (~1,85 mi); `boss 2` bola de
+#   fogo, raio 150, aviso ~1,05-1,15 s, em cima do herói, e o fogo fica ~2 s no chão (~3,1 mi, o
+#   mais difícil: ~170 de caminhada em ~1 s); `boss 1` pancada, raio 300 em volta dela, aviso 1,55 s
+#   (~5,1 mi); perto dela (< ~170) bate na mão, sem marca (~1,7 mi). Os desabamentos (`rock`, raio
+#   85, de 3 em 3, aviso 1,2/1,45/1,7 s) são da mina, não dela.
+# - O que funcionou: o banner (`button.mnBoss`, "Clique para ir até o boss": o `setTarget` do
+#   próprio jogo) leva o herói a atacar; ele fica a ~320 dela (o alcance do arco). Com ela a menos
+#   de `NEAR`, as setas afastam até `FAR` (fora da mão, na borda da pancada); com o herói dentro de
+#   uma marca (+`MARGIN`), as setas (8 direções, a que sai da marca e fica na faixa) até sair; de
+#   volta, o banner de novo. Andando ~175/s: quando andar não sai a tempo, o Rolamento (Espaço,
+#   `.slHudRoll`, recarga 3 s) logo no começo — ao vivo ele rende só ~20 de distância e não pareceu
+#   dar invencibilidade. Direção que não anda (parede) fica bloqueada por 1,2 s. A poção é a do
+#   laço do gancho (≤ 70%). Ao vivo: 112 desvios, 43 rolamentos, 8 golpes levados em 6 min.
+# - Ela caiu (`boss` vira 0): 8 sacos (~1.690 pedrinhas e 2-3 rubras cada) "para quem pegar
+#   primeiro". Com a bag cheia de pedrinha o saco não entra (ao vivo, outro caçador levou os 8):
+#   a rotina abre casas na bag durante a luta, e o laço anda por cima dos sacos (os de rara
+#   primeiro) por até `COLLECT_MS`; saco que não vem em 2,5 s com o herói em cima fica para trás.
+# - Ela dorme: volta 30 min depois de cair e acorda sozinha a cada 15 min (ou com um golpe, pela
+#   caixinha BOSS do Tab e uma habilidade; o clique no corpo dela não mira). A rotina não a acorda:
+#   só luta quando o banner aparece.
+# Só com a chave (`M.bossOn`, posta pelo passo), na Praça e com a rotina jogando (o passo roda a
+# cada ~1 s); fora disso solta as setas e não mexe. `M.fight` guarda o estado e as contas.
+BOSS_JS = """async () => {
+  const M = window.__lvlMine;
+  if (!M || !M.game) return {ok: false, why: 'sem_gancho'};
+  const V = 1;
+  if (M.bossV === V && M.bossIv) return {ok: true, why: 'ja'};
+  if (M.bossIv) clearInterval(M.bossIv);
+  M.bossV = V;
+  const NEAR = 260, FAR = 340, MARGIN = 22, STEP = 130, SPEED = 175, POOL_MS = 2100;
+  const COLLECT_MS = 35000;
+  const F = (M.fight = M.fight || {stats: {fights: 0, kills: 0, dodges: 0, rolls: 0, kites: 0,
+    hits: 0, bags: 0}});
+  F.keys = new Set();
+  F.blocked = {};
+  F.skip = {};
+  F.on = {};
+  const cls = document.documentElement.classList;
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const key = (type, k) => {
+    const ev = new KeyboardEvent(type, {key: k, code: k === ' ' ? 'Space' : k, bubbles: true});
+    window.dispatchEvent(ev);
+    document.dispatchEvent(ev);
+  };
+  const press = (dirs) => {
+    const want = new Set(dirs);
+    for (const k of [...F.keys]) if (!want.has(k)) { key('keyup', k); F.keys.delete(k); }
+    for (const k of want) if (!F.keys.has(k)) { key('keydown', k); F.keys.add(k); }
+  };
+  const stop = () => { if (F.keys.size) press([]); F.dodging = false; F.kiting = false; };
+  const R = 'ArrowRight', L = 'ArrowLeft', U = 'ArrowUp', D = 'ArrowDown', Q = Math.SQRT1_2;
+  const DIRS = [[1, 0, [R]], [-1, 0, [L]], [0, -1, [U]], [0, 1, [D]], [Q, -Q, [R, U]],
+    [-Q, -Q, [L, U]], [Q, Q, [R, D]], [-Q, Q, [L, D]]];
+  const follow = () => {
+    const b = [...document.querySelectorAll('button.mnBoss')].find(vis);
+    if (b) b.click();
+    return !!b;
+  };
+  const rollReady = () => {
+    const b = document.querySelector('.slHudRoll');
+    return !!b && !b.classList.contains('slHudSkillOff');
+  };
+  const roll = () => {
+    key('keydown', ' ');
+    setTimeout(() => key('keyup', ' '), 50);
+    F.stats.rolls += 1;
+    F.rollAt = performance.now();
+  };
+  // A sala: um desvio no `stamps` da instância da mina (a cena troca a instância ao entrar de
+  // novo: o laço confere a cada passo).
+  const wrap = (world) => {
+    const mine = world && world.mine;
+    if (!mine || typeof mine.stamps !== 'function' || mine.__lvlRoom === V) return;
+    const proto = Object.getPrototypeOf(mine);
+    mine.stamps = function (n, a, r) {
+      M.room = n;
+      M.roomNow = r;
+      M.roomAt = performance.now();
+      return proto.stamps.call(this, n, a, r);
+    };
+    mine.__lvlRoom = V;
+  };
+  wrap(M.game.scene.getScene('world'));
+  M.bossIv = setInterval(() => {
+    try {
+      const world = M.game.scene.getScene('world');
+      wrap(world);
+      const pnow = performance.now();
+      const n = M.room;
+      const live = cls.contains('slInMine') && !cls.contains('slMinePve') && !!M.bossOn
+        && !!M.stepAt && Date.now() - M.stepAt < 5000 && !!n && pnow - (M.roomAt || 0) < 2000;
+      if (!live || !world) {
+        stop();
+        F.fight = false;
+        F.collecting = false;
+        return;
+      }
+      const E = world.entities;
+      const actor = (id) => (E.entries.get(id) || {}).actor;
+      const h = actor(E.own);
+      if (!h) { stop(); return; }
+      const now = M.roomNow || pnow;
+      const awake = !!(n.bossAwake && n.boss);
+      F.awake = awake;
+      F.hp = Number(n.bossHp || 0);
+      if (awake && !F.fight) {
+        F.fight = true;
+        F.collecting = false;
+        F.stats.fights += 1;
+        F.startAt = Date.now();
+        F.lastHp = h.hp;
+        follow();
+      }
+      if (!awake && F.fight) {
+        F.fight = false;
+        stop();
+        const ms = Date.now() - (F.startAt || Date.now());
+        if (!n.boss || F.hp <= 0) {
+          F.stats.kills += 1;
+          F.lastKill = {ms};
+          F.collecting = true;
+          F.collectUntil = pnow + COLLECT_MS;
+          F.skip = {};
+          F.on = {};
+        } else {
+          F.lastEnd = {ms};
+        }
+      }
+      if (h.dead) { stop(); return; }
+      if (F.fight && F.lastHp && h.maxHp > 0 && F.lastHp - h.hp > h.maxHp * 0.05) F.stats.hits += 1;
+      F.lastHp = h.hp;
+      const bags = n.bags && typeof n.bags.values === 'function' ? [...n.bags.values()] : [];
+      if (F.collecting) {
+        if (F.near && !bags.some((b) => b.id === F.near && !b.gone)) F.stats.bags += 1;
+        F.near = null;
+        const left = bags.filter((b) => !b.gone && !F.skip[b.id]);
+        if (!left.length || pnow > F.collectUntil) { stop(); F.collecting = false; return; }
+        const dist = (b) => Math.hypot(b.x - h.x, b.y - h.y);
+        left.sort((a, b) => ((b.rares > 0) - (a.rares > 0)) || dist(a) - dist(b));
+        const t = left[0];
+        const d = dist(t);
+        if (d < 60) F.near = t.id;
+        if (d < 30) {
+          F.on[t.id] = F.on[t.id] || pnow;
+          if (pnow - F.on[t.id] > 2500) F.skip[t.id] = true;
+        }
+        const dx = t.x - h.x, dy = t.y - h.y;
+        const dirs = [];
+        if (dx > 12) dirs.push(R);
+        if (dx < -12) dirs.push(L);
+        if (dy > 12) dirs.push(D);
+        if (dy < -12) dirs.push(U);
+        press(d < 8 ? [] : dirs);
+        return;
+      }
+      if (!F.fight) { stop(); return; }
+      const ba = actor(n.boss);
+      const bdOf = (p) => (ba ? Math.hypot(p.x - ba.x, p.y - ba.y) : 1e9);
+      const bd = bdOf(h);
+      const danger = [];
+      for (const a of n.stamps || []) {
+        const t = a.at - now;
+        const pool = a.boss === 2 ? POOL_MS : 150;
+        if (t < -pool || t > (a.warn || 3000) + 200) continue;
+        danger.push({x: a.x, y: a.y, r: a.r + MARGIN, rr: a.r, t});
+      }
+      const clear = (p) => danger.reduce((m, d) => Math.min(m, Math.hypot(p.x - d.x, p.y - d.y)
+        - d.r), 1e9);
+      const here = clear(h);
+      const moved = F.pos ? Math.hypot(h.x - F.pos.x, h.y - F.pos.y) : 99;
+      if ((F.dodging || F.kiting) && F.dir !== undefined && F.keys.size
+          && pnow - (F.dirAt || 0) > 250 && moved < 2) {
+        F.blocked[F.dir] = pnow + 1200;
+      }
+      F.pos = {x: h.x, y: h.y};
+      const tooNear = !!ba && (F.kiting ? bd < FAR : bd < NEAR);
+      if (here >= 0 && !tooNear) {
+        if (F.dodging) F.stats.dodges += 1;
+        else if (F.kiting) F.stats.kites += 1;
+        if (F.dodging || F.kiting) { stop(); setTimeout(follow, 120); }
+        return;
+      }
+      let best = null;
+      DIRS.forEach((d, i) => {
+        if ((F.blocked[i] || 0) > pnow) return;
+        const p = {x: h.x + d[0] * STEP, y: h.y + d[1] * STEP};
+        const pb = bdOf(p);
+        let s = Math.min(clear(p), 400);
+        s += pb < FAR ? -(FAR - pb) * 0.8 : -Math.max(0, pb - 460) * 0.1;
+        if (i === F.dir) s += 10;
+        if (!best || s > best.s) best = {i, s, keys: d[2]};
+      });
+      if (!best) return;
+      if (here < 0) F.dodging = true;
+      else F.kiting = true;
+      if (F.dir !== best.i) { F.dir = best.i; F.dirAt = pnow; }
+      press(best.keys);
+      // Andando não sai da marca a tempo: o Rolamento já (não na última hora).
+      let need = -1;
+      for (const d of danger) {
+        const dd = Math.hypot(h.x - d.x, h.y - d.y);
+        if (d.t > 0 && dd < d.rr + 20) {
+          need = Math.max(need, ((d.rr + 20 - dd) / SPEED) * 1000 - d.t + 60);
+        }
+      }
+      if (need > 0 && rollReady() && pnow - (F.rollAt || 0) > 500 && pnow - (F.dirAt || 0) > 40) {
+        roll();
+      }
+    } catch (err) { F.err = String(err); }
+  }, 40);
+  return {ok: true, why: 'posto'};
+}"""
+
 # Fim do bilhete: o jogo tira o herói da mina e abre `.slModal.mnSum` ("FIM DA MINERAÇÃO | PORTAL
 # ... | 5.485 | Pedrinha da Mina | ... | Tudo foi para a sua mochila. | Ir para a oficina |
 # FECHAR").
@@ -835,6 +1067,22 @@ class Step:
     bag: dict[str, int] = field(default_factory=dict)
     log: tuple[str, ...] = ()
     games: dict[str, int] = field(default_factory=dict)
+    fight: Fight = field(default_factory=lambda: Fight())
+
+
+@dataclass(frozen=True, slots=True)
+class Fight:
+    """A Fornalha Viva vista pelo passo: o laço da página lutando (`fight`) ou pegando os sacos
+    (`collecting`), a vida dela (fração) e as contas da página (lutas, quedas dela, desvios,
+    rolamentos, afastadas, golpes levados, sacos), que só sobem."""
+
+    on: bool = False
+    fight: bool = False
+    collecting: bool = False
+    awake: bool = False
+    hp: float = 0.0
+    kill_ms: int = 0
+    stats: dict[str, int] = field(default_factory=dict)
 
 
 class MineUI:
@@ -845,6 +1093,12 @@ class MineUI:
         raw = await self._page.evaluate(HOOK_JS, {"reset": reset, "potBelow": POT_BELOW})
         if not isinstance(raw, dict):
             return False, "resposta_invalida"
+        if raw.get("ok"):
+            # O laço da Fornalha (19/12) só age com a chave, que vem a cada passo.
+            boss = await self._page.evaluate(BOSS_JS)
+            if not isinstance(boss, dict) or not boss.get("ok"):
+                why = boss.get("why") if isinstance(boss, dict) else "resposta_invalida"
+                return False, f"fornalha_{why}"
         return bool(raw.get("ok")), str(raw.get("why") or "")
 
     async def state(self) -> MineState:
@@ -870,11 +1124,13 @@ class MineUI:
         fill: tuple[str, ...],
         crystal: bool = True,
         near: tuple[str, ...] = (),
+        boss: bool = False,
     ) -> Step:
         """`focus` vazio: o AUTO do jogo. `crystal` falso: sem cristal nas esperas. `near`: raras
-        que só entram no intervalo quando estão a uma tela do herói."""
+        que só entram no intervalo quando estão a uma tela do herói. `boss`: a chave da Fornalha
+        (o laço da página luta quando o banner aparece)."""
         arg = {"focus": focus, "load": load, "speed": speed, "slack": slack, "fill": list(fill),
-               "crystal": crystal, "near": list(near)}  # fmt: skip
+               "crystal": crystal, "near": list(near), "boss": boss}  # fmt: skip
         raw = await self._page.evaluate(STEP_JS, arg)
         if not isinstance(raw, dict):
             return Step(False, "resposta_invalida")
@@ -889,6 +1145,7 @@ class MineUI:
             bag=_counts(raw.get("bag")),
             log=tuple(str(x) for x in raw.get("log") or ()),
             games=_counts(raw.get("games")),
+            fight=_fight(raw.get("fight")),
         )
 
     async def rise(self, swap: bool = True, wait_ms: int = 35_000) -> Result:
@@ -923,6 +1180,22 @@ class MineUI:
 
     async def auto_on(self) -> Result:
         return _result(await self._page.evaluate(AUTO_ON_JS))
+
+
+def _fight(raw: object) -> Fight:
+    if not isinstance(raw, dict):
+        return Fight()
+    hp = raw.get("hp")
+    ms = raw.get("killMs")
+    return Fight(
+        on=raw.get("on") is True,
+        fight=raw.get("fight") is True,
+        collecting=raw.get("collecting") is True,
+        awake=raw.get("awake") is True,
+        hp=float(hp) if isinstance(hp, (int, float)) and not isinstance(hp, bool) else 0.0,
+        kill_ms=int(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) else 0,
+        stats=_counts(raw.get("stats")),
+    )
 
 
 def _counts(raw: object) -> dict[str, int]:
