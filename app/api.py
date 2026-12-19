@@ -38,7 +38,7 @@ from app.auth import (
 )
 from app.config import Settings
 from app.routines.manager import KeeperOff, RoutineUnavailable
-from app.routines.mine import MineRefused
+from app.routines.mine import MineLeaveAsk, MineRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
     ACCOUNT_ID_PATTERN,
@@ -147,6 +147,9 @@ class RoutinesIn(BaseModel):
     mine_hostile: bool | None = None
     # A Fornalha Viva na Praça (19/12): ligada, o herói luta com ela quando o banner aparece.
     mine_boss: bool | None = None
+    # Desligar a chave do bilhete em andamento tira o herói da mina e perde o resto do bilhete
+    # (19/12): sem esta confirmação, 409 `mina_em_andamento` com os minutos que se perdem.
+    confirm_leave: bool = False
 
 
 class BrainAskIn(BaseModel):
@@ -457,7 +460,9 @@ def build_router(settings: Settings) -> APIRouter:
     async def routines(body: RoutinesIn, svc: Svc, sess: WriteSession) -> JSONResponse:
         """Liga/desliga as rotinas do slot da sessão. Vaga sem mercado: só masmorras. Masmorra
         com a vez de outra vaga: 409 `masmorra_em_uso` com a instância (uma por vez, 01/12).
-        Ligar rotina com o keeper desligado: 409 `keeper_desligado` (desligou, tudo desliga)."""
+        Ligar rotina com o keeper desligado: 409 `keeper_desligado` (desligou, tudo desliga).
+        Desligar a chave do bilhete em andamento sem `confirm_leave`: 409 `mina_em_andamento`
+        com o portal e os minutos que se perdem (19/12)."""
         runtime = _runtime(svc, sess)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
@@ -469,11 +474,18 @@ def build_router(settings: Settings) -> APIRouter:
                                            mine_gold_count=body.mine_gold_count,
                                            mine_gold_portal=body.mine_gold_portal,
                                            mine_hostile=body.mine_hostile,
-                                           mine_boss=body.mine_boss)  # fmt: skip
+                                           mine_boss=body.mine_boss,
+                                           confirm_leave=body.confirm_leave)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="keeper_desligado") from None
+        except MineLeaveAsk as exc:
+            return JSONResponse(
+                {"detail": "mina_em_andamento", "portal": exc.portal, "minutes": exc.minutes},
+                status_code=status.HTTP_409_CONFLICT,
+                headers={"Cache-Control": "no-store"},
+            )
         except DungeonBusy as exc:
             return JSONResponse(
                 {"detail": "masmorra_em_uso", "instance": exc.holder},

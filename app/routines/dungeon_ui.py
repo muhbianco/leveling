@@ -327,6 +327,10 @@ CLOSE_PANEL_JS = """async () => {
 LEAVE_JS = """async () => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  // Na mina o "Sair" do HUD é o mesmo e perde o resto do bilhete: este script nunca sai dela (dono,
+  // 19/12: "O keeper nunca sai de uma mineração"). Com a classe da mina sumida por um instante (a
+  // reconexão), a pergunta do jogo ainda diz: cancela.
+  if (document.documentElement.classList.contains('slInMine')) return {ok: false, why: 'na_mina'};
   const btn = [...document.querySelectorAll('.slHudQbLeave')].find(vis);
   if (!btn) return {ok: false, why: 'sem_sair'};
   btn.click();
@@ -337,7 +341,14 @@ LEAVE_JS = """async () => {
   for (let k = 0; k < 12 && !confirm; k += 1) {
     await sl(300);
     const md = [...document.querySelectorAll('.slModal')].filter((m) => vis(m) && /Sair|Abandonar/i.test(m.innerText));
-    confirm = md.length && [...md[md.length - 1].querySelectorAll('button')]
+    const last = md.length ? md[md.length - 1] : null;
+    if (last && /bilhete|Sair da mina/i.test(last.innerText)) {
+      const back = [...last.querySelectorAll('button')]
+        .find((x) => /^(Cancelar|Voltar|N[ãa]o|Fechar)$/i.test(x.innerText.trim()));
+      if (back) back.click();
+      return {ok: false, why: 'na_mina'};
+    }
+    confirm = last && [...last.querySelectorAll('button')]
       .find((x) => okBtn.test(x.innerText.trim()));
   }
   if (!confirm) {

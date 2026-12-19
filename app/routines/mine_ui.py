@@ -26,6 +26,7 @@ Regras do jogo vistas em 08/12 (portal azul):
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 
 from playwright.async_api import Error as PlaywrightError
@@ -37,6 +38,11 @@ logger = logging.getLogger(__name__)
 
 # Dono, 17/12: o dourado "custa 10 diamante". Preço maior no botão do jogo: não compra.
 GOLD_PRICE_MAX = 10
+# O Entrar num portal com bilhete em uso (a conexão caiu no meio dele): o mesmo bilhete, sem gastar
+# outro. E o que ele responde quando o bilhete em uso é o do outro portal.
+RESUMED = "retomado"
+HELD_ELSEWHERE = "bilhete_no_outro_portal"
+NO_HELD = "sem_bilhete_em_uso"
 # Poção de vida na Praça (dono, 18/12: "no portal vermelho, tu precisa usar pot de vida quando
 # estivermos com vida baixa. baixou 70% da vida, pode potar"): com a vida do herói nesta fração ou
 # menos, a poção de vida da barra rápida (a "Poção Grande" do Z, 299 na conta), uma a cada 1,5 s.
@@ -493,7 +499,7 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby, bos
 # tickets comuns, o keeper nao consome nem compra dourado"); os dois aparecem na seção, o do
 # outro portal desligado. O de chave desligada não conta (dono, 17/12: "as toogles devem ser
 # isoladas").
-ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons}) => {
+ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, aside}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
@@ -502,6 +508,17 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons}) => {
   let bought = 0;
   const fail = (why, detail) => ({ok: false, why, detail: [...(detail || ['', '']),
     String(bought)].slice(-3)});
+  const benignRe = new RegExp(benign);
+  const asks = () => [...document.querySelectorAll('.slModal')]
+    .filter((m) => vis(m) && !benignRe.test(m.innerText));
+  // Uma confirmação que não é a do dourado pedido (invadir, o dourado sem pedir): volta e não
+  // entra.
+  const refuse = (m) => {
+    const back = [...m.querySelectorAll('button')]
+      .find((b) => /^(Voltar|Cancelar|N[ãa]o)$/i.test(text(b)));
+    if (back) back.click();
+    return fail('confirmacao_inesperada', [text(m).slice(0, 120), '']);
+  };
   const panel = () => document.querySelector('.slWin.slPanel-mining');
   let w = panel();
   if (!w) {
@@ -545,9 +562,35 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons}) => {
     }
     if (own.getAttribute('aria-pressed') !== 'true') { own.click(); await sl(500); }
   }
-  const count = (b) => parseInt(text(b && b.querySelector('.x')).replace(/\\D/g, ''), 10) || 0;
   // A compra redesenha a seção (17/12: a `section.pg` velha ficou com "Dourado x1"): lida de novo.
   const secNow = () => w.querySelector('section.pg') || sec;
+  // Bilhete em uso neste portal (painel do jogo, 19/12): no lugar dos bilhetes, `.pgKeep` com
+  // "Bilhete em uso: {tempo}" e "Sua conexão caiu: volte em até {tempo} ou ele se perde." (ou
+  // "Entre de novo para continuar."), e o Entrar ligado. Entrar continua o mesmo bilhete, sem
+  // gastar outro (dono, 19/12: "Se ainda existe tempo na mesma mineração. O keeper precisa
+  // reentrar. Sem gastar ticket"). Bilhete em uso no outro portal: `.pgAside` ("Bilhete azul
+  // guardado: {tempo}").
+  const keep = [...w.querySelectorAll('.pgKeep')].find(vis);
+  if (keep) {
+    const held = text(keep);
+    const go = secNow().querySelector('button.goGate');
+    // "Praça de novo em {tempo}" (volta à Praça com espera), "Entradas encerradas hoje" (azul).
+    if (!go || go.disabled) return fail('entrar_desligado', [text(go), held]);
+    if (/invad/i.test(text(go))) return fail('sala_de_invasor', [text(go), held]);
+    const label = text(go);
+    go.click();
+    await sl(2500);
+    const ask = asks();
+    if (ask.length) return refuse(ask[ask.length - 1]);
+    return {ok: true, why: 'retomado', detail: [label, held, String(bought)]};
+  }
+  const elsewhere = [...w.querySelectorAll('.pgAside')].find(vis);
+  if (resume) return fail('sem_bilhete_em_uso', [text(elsewhere), '']);
+  if (elsewhere && aside !== false) {
+    return fail('bilhete_no_outro_portal',
+      [text(elsewhere), elsewhere.classList.contains('r') ? 'red' : 'blue']);
+  }
+  const count = (b) => parseInt(text(b && b.querySelector('.x')).replace(/\\D/g, ''), 10) || 0;
   const goldTk = () => secNow().querySelector('button.pgTkC.gold');
   const on = (p) => (commons || []).includes(p);
   if (gold) {
@@ -606,9 +649,7 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons}) => {
   const left = count(tk);
   go.click();
   await sl(2500);
-  const benignRe = new RegExp(benign);
-  let ask = [...document.querySelectorAll('.slModal')]
-    .filter((m) => vis(m) && !benignRe.test(m.innerText));
+  let ask = asks();
   if (gold && ask.length && /BILHETE DOURADO/i.test(ask[ask.length - 1].innerText)) {
     // 17/12: "USAR O BILHETE DOURADO? Ele vale em qualquer portal. Usar agora no Portal azul
     // (1h)? Você ainda tem 2 bilhete(s) do dia deste portal." [Cancelar] [USAR DOURADO]. Com
@@ -626,19 +667,12 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons}) => {
     if (use) {
       use.click();
       await sl(1500);
-      ask = [...document.querySelectorAll('.slModal')]
-        .filter((m) => vis(m) && !benignRe.test(m.innerText));
+      ask = asks();
     }
   }
-  if (ask.length) {
-    // Uma confirmação aqui (fora a do dourado pedido) é de invadir ou do dourado sem pedir:
-    // nunca é a do bilhete do dia.
-    const m = ask[ask.length - 1];
-    const back = [...m.querySelectorAll('button')]
-      .find((b) => /^(Voltar|Cancelar|N[ãa]o)$/i.test(text(b)));
-    if (back) back.click();
-    return fail('confirmacao_inesperada', [text(m).slice(0, 120), '']);
-  }
+  // Uma confirmação aqui (fora a do dourado pedido) é de invadir ou do dourado sem pedir: nunca é
+  // a do bilhete do dia.
+  if (ask.length) return refuse(ask[ask.length - 1]);
   return {ok: true, why: label, detail: [label, String(left), String(bought)]};
 }"""
 
@@ -919,6 +953,34 @@ AUTO_ON_JS = """async () => {
   return {ok: true};
 }"""
 
+# Sai da mina: só com a chave do bilhete desligada no painel e a perda confirmada lá (dono, 19/12:
+# "O keeper nunca sai de uma mineração. Se a flag for desligada durante a mineração. Exigir
+# confirmação no keeper e avisar que vai perder x tempo de mineração"). No jogo (19/12): o "Sair"
+# do HUD é o mesmo da caçada (`.slHudQbLeave`) e pergunta "SAIR DA MINA · Sair agora perde o resto
+# do bilhete. ..." [Cancelar] [Sair da mina].
+LEAVE_MINE_JS = """async () => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const cls = document.documentElement.classList;
+  if (!cls.contains('slInMine')) return {ok: false, why: 'fora_da_mina'};
+  const btn = [...document.querySelectorAll('.slHudQbLeave')].find(vis);
+  if (!btn) return {ok: false, why: 'sem_sair'};
+  btn.click();
+  let confirm = null;
+  for (let k = 0; k < 12 && !confirm; k += 1) {
+    await sl(300);
+    const md = [...document.querySelectorAll('.slModal')]
+      .filter((m) => vis(m) && /resto do bilhete|Sair da mina/i.test(m.innerText));
+    confirm = md.length && [...md[md.length - 1].querySelectorAll('button')]
+      .find((b) => /^Sair da mina$/i.test(text(b)));
+  }
+  if (!confirm) return {ok: false, why: 'sem_confirmacao'};
+  confirm.click();
+  for (let k = 0; k < 40 && cls.contains('slInMine'); k += 1) await sl(250);
+  return cls.contains('slInMine') ? {ok: false, why: 'ainda_na_mina'} : {ok: true, why: 'saiu'};
+}"""
+
 # Bag cheia no vermelho (17/12, dono: "sempre que a bag no portal vermelho encher ... quase encher
 # ou chegar próximo de encher, o keeper precisa desprezar as pedrinhas comuns, para caber mais pedra
 # rara"; "≤2 livres → deixa 4"). A bag conta pilhas: cada `.mnCell` é uma casa (pedrinha até 300
@@ -1165,15 +1227,32 @@ class MineUI:
         return _result(await self._page.evaluate(RISE_JS, {"swap": swap, "waitMs": wait_ms}))
 
     async def enter(
-        self, portal: str, gold: bool = False, buy: bool = False, commons: tuple[str, ...] = ()
+        self,
+        portal: str,
+        gold: bool = False,
+        buy: bool = False,
+        commons: tuple[str, ...] = (),
+        resume: bool = False,
+        aside: bool = True,
     ) -> Result:
         """`portal`: "red" ou "blue". `gold`: com o bilhete dourado; `buy`: sem nenhum, compra 1
         (até `GOLD_PRICE_MAX` diamantes, com o saldo cobrindo). `commons`: os portais de chave
         ligada, cujo bilhete do dia sobrando segura o dourado. `detail`: [botão, quantos havia,
-        diamantes gastos na compra]."""
+        diamantes gastos na compra].
+
+        Com bilhete em uso no portal (a conexão caiu no meio dele), entra nele sem gastar outro:
+        `why` = `RESUMED` e `detail` = [botão, o que o painel diz do bilhete, "0"]. `resume`: só
+        isso (sem ele, `sem_bilhete_em_uso`). Bilhete em uso no outro portal: com `aside`, para em
+        `HELD_ELSEWHERE` com [o que o painel diz, o portal]; sem, entra com bilhete novo aqui (o
+        jogo guarda o outro até a meia-noite)."""
         arg = {"benign": BENIGN_MODALS, "portal": portal, "gold": gold, "buy": buy,
-               "maxPrice": GOLD_PRICE_MAX, "commons": list(commons)}  # fmt: skip
+               "maxPrice": GOLD_PRICE_MAX, "commons": list(commons), "resume": resume,
+               "aside": aside}  # fmt: skip
         return _result(await self._page.evaluate(ENTER_JS, arg))
+
+    async def leave(self) -> Result:
+        """Sai da mina e perde o resto do bilhete: só com a saída confirmada no painel."""
+        return _result(await self._page.evaluate(LEAVE_MINE_JS))
 
     async def stance(self, war: bool) -> Result:
         return _result(await self._page.evaluate(STANCE_JS, {"war": war}))
@@ -1209,6 +1288,23 @@ def _fight(raw: object) -> Fight:
         kill_ms=int(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) else 0,
         stats=_counts(raw.get("stats")),
     )
+
+
+_CLOCK = re.compile(r"(?<![\d:])(?:(\d+):)?(\d{1,2}):(\d{2})(?![\d:])")
+_TIME_AT = re.compile(r"(?:Tempo|em uso:?)\s*", re.IGNORECASE)
+
+
+def time_left(text: str) -> int | None:
+    """Os segundos do 1º relógio depois de "Tempo" (a placa: "Tempo 22:28 | Bag 14/23") ou de "em
+    uso" (o portal: "Bilhete em uso: 1:02:33 ..."); None sem relógio."""
+    at = _TIME_AT.search(text)
+    if at is None:
+        return None
+    clock = _CLOCK.match(text, at.end())
+    if clock is None:
+        return None
+    hours, minutes, seconds = clock.groups()
+    return int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
 
 
 def _counts(raw: object) -> dict[str, int]:

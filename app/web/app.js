@@ -574,9 +574,34 @@ function lockRoutines(keeperOn) {
   $("routines-off").hidden = keeperOn;
 }
 
-async function setRoutine(key, on) {
+// A mina no meio de um bilhete (19/12, dono: "O keeper nunca sai de uma mineração. Se a flag for
+// desligada durante a mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de
+// mineração"): o texto da confirmação, com o portal e os minutos que se perdem. `lastMine` é o
+// último estado da mina (fora do `current`, que o status troca inteiro).
+let lastMine = null;
+function mineLeaveText(portal, minutes, what) {
+  const where = portal ? ` no portal ${portal}` : "";
+  const lost = minutes ? `${fmtInt(minutes)} min de mineração` : "o resto do bilhete";
+  return `O herói está minerando${where}. ${what} tira o herói da mina e perde ${lost}. Continuar?`;
+}
+function mineLive() {
+  const n = lastMine;
+  if (!n || !n.ticket_flag) return null;
+  const left = n.ticket_left_s;
+  const minutes = left === null || left === undefined ? null : Math.ceil(left / 60);
+  return { flag: n.ticket_flag, portal: PORTAL_NAMES[n.portal] || "", minutes };
+}
+
+async function setRoutine(key, on, confirmLeave = false) {
   showError("routines-error", "");
-  const res = await send("/api/routines", "POST", { [key]: on });
+  const live = mineLive();
+  if (on === false && !confirmLeave && live && live.flag === key) {
+    if (!window.confirm(mineLeaveText(live.portal, live.minutes, "Desligar agora"))) return;
+    confirmLeave = true;
+  }
+  const body = { [key]: on };
+  if (confirmLeave) body.confirm_leave = true;
+  const res = await send("/api/routines", "POST", body);
   if (!res) return;
   if (res.status === 409) {
     let body = {};
@@ -584,6 +609,13 @@ async function setRoutine(key, on) {
       body = await res.json();
     } catch {
       body = {};
+    }
+    if (body.detail === "mina_em_andamento") {
+      // O painel ainda não sabia do bilhete: o servidor diz o tempo.
+      if (window.confirm(mineLeaveText(body.portal, body.minutes, "Desligar agora"))) {
+        await setRoutine(key, on, true);
+      }
+      return;
     }
     if (body.detail === "keeper_desligado") {
       // Desligou o keeper, tudo desligou junto (02/12): rotina só liga com ele ligado.
@@ -1021,6 +1053,7 @@ async function refreshMarket() {
     const m = await res.json();
     card.hidden = false;
     current.routines = m.flags || { market: false, dungeons: false, gold_profit: false };
+    lastMine = m.mine || null;
     setToggle("routine-market", current.routines.market);
     setToggle("routine-dungeons", current.routines.dungeons);
     setToggle("routine-mine", !!current.routines.mine);
@@ -1260,6 +1293,11 @@ async function tick(force = false) {
 document.addEventListener("DOMContentLoaded", () => {
   $("toggle").addEventListener("click", async () => {
     if (!current || !current.slot) return;
+    // Desligar o keeper fecha o navegador: o bilhete da mina em andamento se perde também.
+    const live = current.desired_on ? mineLive() : null;
+    if (live && !window.confirm(mineLeaveText(live.portal, live.minutes, "Desligar o keeper agora"))) {
+      return;
+    }
     const res = await send("/api/power", "POST", { on: !current.desired_on });
     if (res && res.ok) render(await res.json());
     await refreshEvents();

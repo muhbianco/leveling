@@ -29,10 +29,20 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
    portais de chave ligada ("se a toogle de mina azul estiver desligada, o keeper não pode me
    impedir de fazer dourado vermelho. as toogles devem ser isoladas"), e o limite é do dia: o
    "Minerar agora" não ganha outra cota.
+5. A conexão caiu no meio do bilhete (19/12, vaga 2): o jogo tira o herói sem o resumo e guarda o
+   bilhete "em uso" (o tempo parado), que volta pelo Entrar do mesmo portal até uns minutos
+   depois. A rotina espera a conexão voltar e entra de novo no mesmo bilhete, sem gastar outro
+   (dono: "Se ainda existe tempo na mesma mineração. O keeper precisa reentrar. Sem gastar
+   ticket"); bilhete em uso no outro portal vem antes do próximo bilhete novo.
+
+O keeper nunca sai da mina sozinho (dono, 19/12): desligar no painel a chave do portal do bilhete
+em andamento pede a confirmação com os minutos que se perdem (`MineLeaveAsk`); só com ela a
+rotina aperta o "Sair da mina" (`mine_ui.LEAVE_MINE_JS`). Sem a confirmação, ou com outra chave,
+o bilhete segue até o fim.
 
 Enquanto o herói está na mina a rotina de mercado fica pausada e a de masmorras espera (as três
-usam a mesma tela; o "Sair" da mina é o mesmo botão do "Sair da caçada" e a de masmorras o
-apertaria achando que é uma caçada comum).
+usam a mesma tela; o "Sair" da mina é o mesmo botão do "Sair da caçada", e o `LEAVE_JS` das
+masmorras recusa na mina, mesmo com a classe da mina sumida na reconexão).
 """
 
 from __future__ import annotations
@@ -54,7 +64,7 @@ from app.market.feed import MarketFeed
 from app.policy import Phase
 from app.routines.dungeon_ui import DungeonUI, HuntSpot, Result, spot_tab
 from app.routines.flags import FlagStore
-from app.routines.mine_ui import Fight, MineUI
+from app.routines.mine_ui import HELD_ELSEWHERE, NO_HELD, RESUMED, Fight, MineUI, time_left
 from app.state import StateStore, utcnow_iso, write_json_atomic
 
 logger = logging.getLogger(__name__)
@@ -107,6 +117,26 @@ FLAG_OFF = "mina desligada no painel"
 ASKED = "mina pedida agora no painel"
 AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
 OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhete acabar"
+# O herói fora da mina no meio do bilhete e sem o resumo do jogo (19/12, vaga 2: os dois azuis do
+# dia cortados com 98 e 51 min, 13-18 s depois de "Conexão com o jogo em dúvida"). A classe da mina
+# some por segundos na reconexão; e, com a conexão caída, o jogo tira o herói e guarda o bilhete
+# "em uso" no portal ("Sua conexão caiu: volte em até {tempo} ou ele se perde"). Dono, 19/12: "Se
+# ainda existe tempo na mesma mineração. O keeper precisa reentrar. Sem gastar ticket". O fim só
+# vale com o resumo, ou com o portal sem bilhete em uso; fora por `SETTLE_S` com o jogo conectado,
+# o keeper entra de novo no mesmo bilhete (tentando por `REJOIN_S`).
+SETTLE_S = 20.0
+REJOIN_S = 15 * 60.0
+REJOIN_EVERY_S = 15.0
+# Com o keeper nestas fases a conexão está voltando: a mina espera, sem ler nem clicar.
+LINK_PHASES = frozenset({Phase.ABRINDO, Phase.ENTRANDO, Phase.RECONECTANDO, Phase.MANUTENCAO})
+WAIT_LINK = "conexão com o jogo em dúvida: o bilhete fica; espero ela voltar"
+# Sair da mina só com a chave do bilhete desligada e a perda confirmada no painel (dono, 19/12: "O
+# keeper nunca sai de uma mineração. Se a flag for desligada durante a mineração. Exigir
+# confirmação no keeper e avisar que vai perder x tempo de mineração"); a confirmação vale por
+# este tempo.
+LEAVE_OK_S = 120.0
+# A chave do painel de cada bilhete.
+TICKET_FLAGS = {"red": "mine", "blue": "mine_blue", "gold": "mine_gold"}
 
 
 def games_text(games: dict[str, int]) -> str:
@@ -206,6 +236,16 @@ class MineRefused(Exception):
         self.reason = reason
 
 
+class MineLeaveAsk(Exception):
+    """Desligar a chave do bilhete em andamento tira o herói da mina: o painel pede a confirmação
+    com o tempo que se perde (`minutes`, None sem leitura) e o portal."""
+
+    def __init__(self, portal: str, minutes: int | None) -> None:
+        super().__init__(portal)
+        self.portal = portal
+        self.minutes = minutes
+
+
 @dataclass
 class MineState:
     state: str = "parado"
@@ -222,6 +262,10 @@ class MineState:
     empty: list[str] = field(default_factory=list)  # portais sem bilhete (ou sem entrar) hoje
     portal: str = ""  # o do bilhete atual (ou o último)
     ticket: str = ""  # o bilhete atual: "red", "blue" ou "gold" (o dourado entra em `portal`)
+    # Bilhete nosso começado e sem fim confirmado (o resumo, ou o portal sem bilhete em uso): com o
+    # herói fora da mina, a conexão caiu e o keeper entra de novo nele.
+    live: bool = False
+    left_s: int = -1  # o tempo do bilhete na placa da mina, na última leitura (-1: sem leitura)
     loads: int = 0
     downs: int = 0
     dropped: int = 0  # pedrinhas jogadas fora na Praça nesta viagem (bag cheia)
@@ -284,6 +328,9 @@ class MineRunner:
         self._spot: HuntSpot | None = None
         self._trip_hour: int | None = None  # a hora da viagem em andamento (o `tried` grava ela)
         self._fight_mark: dict[str, int] = {}  # as contas da página no começo da luta
+        self._ticket_t0: float | None = None  # quando o bilhete atual entrou (as voltas contam)
+        self._left_ts: float | None = None  # quando `state.left_s` foi lido
+        self._leave_until: float | None = None  # saída da mina confirmada no painel, até quando
         self._now_until: float | None = None  # "Minerar agora" pedido, até quando vale
         self._wake = asyncio.Event()  # o pedido não espera o próximo tick (30 s)
         self._busy_with: Callable[[], str | None] = lambda: None
@@ -308,6 +355,49 @@ class MineRunner:
 
     def _asked(self) -> bool:
         return self._now_until is not None and self._clock() < self._now_until
+
+    def _still_live(self) -> bool:
+        """O bilhete segue no jogo (relido depois de um await: o mypy não vê a troca)."""
+        return self.state.live
+
+    def live_flag(self) -> str | None:
+        """A chave do painel do bilhete que o herói está jogando (ou com a conexão caída no meio
+        dele): desligá-la tira o herói da mina, e o painel pede a confirmação antes."""
+        s = self.state
+        if not (s.live and self._ours):
+            return None
+        return TICKET_FLAGS.get(s.ticket or s.portal)
+
+    def leave_ask(self) -> MineLeaveAsk:
+        s = self.state
+        left = self.ticket_left()
+        minutes = None if left is None else -(-left // 60)
+        return MineLeaveAsk(PORTAL_NAMES.get(s.portal, ""), minutes)
+
+    def allow_leave(self) -> None:
+        """A chave do bilhete desligada com a perda confirmada no painel: a mina sai dele (só
+        então; desligada sem a confirmação, o herói fica com o AUTO até o bilhete acabar)."""
+        self._leave_until = self._clock() + LEAVE_OK_S
+        self._wake.set()
+
+    def _leave_asked(self) -> bool:
+        return self._leave_until is not None and self._clock() < self._leave_until
+
+    def ticket_left(self) -> int | None:
+        """Os segundos que restam do bilhete, pela última leitura da placa (None sem leitura)."""
+        s = self.state
+        if s.left_s < 0 or self._left_ts is None:
+            return None
+        return max(0, round(s.left_s - (self._clock() - self._left_ts)))
+
+    def _note_left(self, text: str) -> None:
+        left = time_left(text)
+        if left is not None:
+            self.state.left_s, self._left_ts = left, self._clock()
+
+    def _left_text(self) -> str:
+        left = self.ticket_left()
+        return "" if left is None else f"{-(-left // 60)} min"
 
     async def request_now(self) -> None:
         """'Minerar agora' (dono, 14/12: "coloca uma opção no dropdown de 'minerar agora'"): a
@@ -452,6 +542,11 @@ class MineRunner:
                 return GATE_CHECK_S
             return await self._follow()
         if self._ours:
+            if self.state.live:
+                # Bilhete nosso sem fim confirmado e o herói fora da mina: a conexão caiu no meio
+                # dele (ou o keeper reiniciou nesse meio). O acompanhamento confere o resumo e
+                # entra de novo no mesmo bilhete; nunca sai de uma caçada achando que é a mina.
+                return await self._follow()
             # Viagem nossa e o herói fora da mina: um bilhete acabou; o próximo, ou a volta.
             if hud.in_hunt:
                 # Numa caçada entre dois bilhetes (o jogo ou alguém levou): com a chave ligada a
@@ -524,7 +619,31 @@ class MineRunner:
             # toogles devem ser isoladas").
             commons = tuple(p for p in PORTALS if self._enabled(p))
             entered = await self._mine.enter(portal, gold=gold, buy=gold, commons=commons)
+            held = ""
+            if entered.why == HELD_ELSEWHERE:
+                # Bilhete em uso no outro portal (a conexão caiu no meio dele): ele primeiro, sem
+                # gastar outro, se a chave dele está ligada (as chaves são isoladas, 17/12); com
+                # ela desligada, o jogo o guarda até a meia-noite e a viagem segue com um novo.
+                other = entered.detail[1] if len(entered.detail) > 1 else ""
+                held = (entered.detail[0] if entered.detail else "")[:120] or "?"
+                if other in PORTALS and other != portal and self._may_resume(other):
+                    back = await self._mine.enter(other, resume=True)
+                    if back.ok:
+                        entered, portal, held = back, other, ""
+                    else:
+                        held += f" (não entrei nele: {back.why})"
+                else:
+                    held += " (a chave daquele portal está desligada)"
+                if entered.why == HELD_ELSEWHERE:
+                    entered = await self._mine.enter(portal, gold=gold, buy=gold, commons=commons,
+                                                     aside=False)  # fmt: skip
             await self._mine.close_panel()
+        if held:
+            await self._event(f"Mina: bilhete em uso no outro portal: {held}; a viagem segue "
+                              "com um bilhete novo (o jogo guarda o outro até a "
+                              "meia-noite)")  # fmt: skip
+        name = PORTAL_NAMES[portal]
+        what = f"portal {name}" + (" com o dourado" if gold else "")
         bought = entered.detail[2] if gold and len(entered.detail) > 2 else "0"
         if bought not in ("", "0"):
             await self._event(f"Mina: comprei 1 bilhete dourado por {bought} diamantes")
@@ -555,6 +674,12 @@ class MineRunner:
                 return await self._skip(ticket, f"não entrei no {what} (Entrar sem efeito)")
             return GATE_CHECK_S
         return await self._follow()
+
+    def _may_resume(self, portal: str) -> bool:
+        """Entrar no bilhete em uso deste portal: com a chave dele ligada (ou a do dourado,
+        nele)."""
+        flags = self._flags.flags
+        return self._enabled(portal) or (flags.mine_gold and flags.mine_gold_portal == portal)
 
     @staticmethod
     def _gold_skip(entered: Result) -> str:
@@ -627,54 +752,113 @@ class MineRunner:
         if self._entering is not None:
             # O herói chegou com o bilhete que entrou (na hora ou depois da espera do Entrar).
             entered, self._entering = self._entering, None
-            s.ticket = self._entering_ticket or s.portal
             self._fails = 0
-            s.tickets += 1
-            s.used[s.ticket] = s.used.get(s.ticket, 0) + 1
-            left = entered.detail[1] if len(entered.detail) > 1 else "?"
-            kind = "dourado" if s.ticket == "gold" else "bilhete"
-            await self._event(f"Mina: entrei no portal {name}, {kind} {s.used[s.ticket]} "
-                              f"({entered.why}; havia {left})")  # fmt: skip
+            if entered.why == RESUMED:
+                # O bilhete em uso do portal (a conexão caiu no meio dele): o mesmo, sem contar.
+                if s.ticket not in TICKETS or (s.ticket != "gold" and s.ticket != s.portal):
+                    s.ticket = s.portal
+                held = entered.detail[1] if len(entered.detail) > 1 else ""
+                self._note_left(held)
+                extra = f" ({held[:120]})" if held else ""
+                await self._event(f"Mina: voltei para o bilhete em uso no portal {name}, sem "
+                                  f"gastar outro{extra}")  # fmt: skip
+            else:
+                s.ticket = self._entering_ticket or s.portal
+                s.tickets += 1
+                s.used[s.ticket] = s.used.get(s.ticket, 0) + 1
+                self._ticket_t0 = self._clock()
+                left = entered.detail[1] if len(entered.detail) > 1 else "?"
+                kind = "dourado" if s.ticket == "gold" else "bilhete"
+                await self._event(f"Mina: entrei no portal {name}, {kind} {s.used[s.ticket]} "
+                                  f"({entered.why}; havia {left})")  # fmt: skip
+            s.live = True
             await self._write()
         elif s.ticket not in TICKETS:
             # Keeper reiniciado no meio de um bilhete de antes do dourado: o do portal.
             s.ticket = s.portal
+        if here.in_mine and not s.live:
+            # Keeper reiniciado no meio de um bilhete (arquivo de antes do `live`).
+            s.live = True
+            await self._write()
         ticket = s.ticket
         red = s.portal == "red"
-        await self._set("rodando", "minerando na Praça" if red else "minerando no portal azul")
-        if red and self._enabled(ticket):
-            # Dono, 18/12: "não quero mais entrar hostil, vamos sempre pacífico. ou coloque toogle
-            # pra isso tbm": Pacífico, ou Hostil com a chave. O azul não tem modo.
-            war = self._flags.flags.mine_hostile
-            async with self._ui_lock:
-                stance = await self._mine.stance(war=war)
-            if not stance.ok:
-                mode = "Hostil" if war else "Pacífico"
-                await self._event(f"Mina: não consegui pôr o modo {mode} ({stance.why})")
-        started = self._clock()
+        if self._ticket_t0 is None:
+            self._ticket_t0 = self._clock()  # keeper reiniciado no meio: conta daqui
+        started = self._ticket_t0
         checked = 0.0  # a última olhada na bag (vermelho)
         fought = Fight()  # a Fornalha no passo anterior
         dropped = 0  # pedrinhas jogadas fora neste bilhete
         complained: set[str] = set()
+        landed = True  # herói (de novo) dentro: o modo da Praça e o estado do painel
+        relink = False  # a conexão caiu: a página pode ter recarregado (o gancho de novo)
+        out_since: float | None = None  # o herói fora da mina, sem o resumo, desde quando
         while True:
-            if not self._enabled(ticket):
-                # Desligada no meio: o herói fica na mina com o AUTO até o bilhete acabar.
+            phase = self._slot.phase
+            if phase is not Phase.JOGANDO:
+                if phase not in LINK_PHASES:
+                    # Keeper desligado, assumido em outro aparelho, login: o herói não é mais nosso
+                    # agora. O bilhete segue `live`: voltando a jogar, o keeper confere.
+                    self.active = False
+                    await self._set("parado", f"keeper não está jogando ({phase.value})")
+                    return GATE_CHECK_S
+                # Reconexão: nada de ler a tela (a classe da mina some) nem de clicar.
+                await self._set("rodando", WAIT_LINK)
+                relink, out_since = True, None
+                if self._clock() - started > MAX_TRIP_S:
+                    self.active = False
+                    await self._set("parado", "mais de 3 h na mina")
+                    return GATE_CHECK_S
+                await self._sleep(STEP_S)
+                continue
+            if relink:
+                relink = False
                 async with self._ui_lock:
-                    await self._mine.auto_on()
-                self.active = False
-                await self._set("parado", f"portal {name} desligado no painel: o herói fica com "
-                                "o AUTO até o bilhete acabar")  # fmt: skip
-                return GATE_CHECK_S
+                    hooked, why = await self._mine.hook()
+                if not hooked:
+                    logger.info("mine: hook failed after the link came back (%s)", why)
             prio = self._flags.flags.mine_prio
             focus, fill, near, crystal = plan(prio)
             async with self._ui_lock:
                 st = await self._mine.state()
-                if st.afk:
-                    self.active = False
-                    await self._set("parado", AFK)
-                    return GATE_CHECK_S
-                if not st.in_mine:
-                    break
+            if st.afk:
+                self.active = False
+                await self._set("parado", AFK)
+                return GATE_CHECK_S
+            if not self._enabled(ticket):
+                return await self._switched_off(name, started, dropped, inside=st.in_mine)
+            if not st.in_mine:
+                if out_since is None:
+                    # O fim de verdade: o jogo tira o herói e mostra o resumo.
+                    out_since = self._clock()
+                    async with self._ui_lock:
+                        summary = await self._mine.summary()
+                    if summary.ok:
+                        return await self._end(started, dropped, summary)
+                elif self._clock() - out_since >= SETTLE_S:
+                    back = await self._rejoin(name)
+                    if back == "end":
+                        return await self._end(started, dropped)
+                    if not isinstance(back, str):
+                        return back
+                    out_since, landed, relink = None, True, True
+                await self._sleep(STEP_S)
+                continue
+            out_since = None
+            self._note_left(st.plate)
+            if landed:
+                landed = False
+                where = "na Praça" if red else "no portal azul"
+                await self._set("rodando", f"minerando {where}")
+                if red:
+                    # Dono, 18/12: "não quero mais entrar hostil, vamos sempre pacífico. ou coloque
+                    # toogle pra isso tbm": Pacífico, ou Hostil com a chave. O azul não tem modo.
+                    war = self._flags.flags.mine_hostile
+                    async with self._ui_lock:
+                        stance = await self._mine.stance(war=war)
+                    if not stance.ok:
+                        mode = "Hostil" if war else "Pacífico"
+                        await self._event(f"Mina: não consegui pôr o modo {mode} ({stance.why})")
+            async with self._ui_lock:
                 if st.down:
                     s.downs += 1
                     # Quem derrubou costuma estar na mesma sala (08/12: 2 quedas seguidas para o
@@ -729,7 +913,109 @@ class MineRunner:
                 await self._set("parado", "mais de 3 h na mina")
                 return GATE_CHECK_S
             await self._sleep(STEP_S)
-        return await self._end(started, dropped)
+
+    async def _rejoin(self, name: str) -> str | float:
+        """O herói fora da mina no meio do bilhete, sem o resumo, há `SETTLE_S` com o jogo
+        conectado: a conexão caiu e o jogo tirou o herói, com o bilhete em uso no portal. Entra de
+        novo nele, sem gastar outro. "back": o herói está na mina de novo; "end": o portal não tem
+        bilhete em uso (o bilhete acabou sem o resumo, ou não deu para voltar a tempo); um número:
+        parar e esperar esse tempo."""
+        s = self.state
+        portal = s.portal if s.portal in PORTALS else "blue"
+        await self._event(f"Mina: o herói saiu da mina no meio do bilhete {s.tickets} sem o "
+                          "resumo do jogo (a conexão caiu?); entrando de novo no mesmo "
+                          "bilhete")  # fmt: skip
+        await self._set("rodando", f"voltando para o bilhete em uso no portal {name}")
+        deadline = self._clock() + REJOIN_S
+        why = ""
+        while self._clock() < deadline:
+            phase = self._slot.phase
+            if phase is not Phase.JOGANDO:
+                if phase not in LINK_PHASES:
+                    self.active = False
+                    await self._set("parado", f"keeper não está jogando ({phase.value})")
+                    return GATE_CHECK_S
+                await self._sleep(STEP_S)
+                continue
+            if not self._enabled(s.ticket):
+                # Chave do bilhete desligada nesse meio: não volta (a perda foi confirmada).
+                await self._event(f"Mina: portal {name} desligado no painel: não voltei para o "
+                                  "bilhete em uso")  # fmt: skip
+                return "end"
+            async with self._ui_lock:
+                hud = await self._hunt.state()
+                here = await self._mine.state()
+            if here.in_mine:
+                return "back"
+            if hud.afk or here.afk:
+                self.active = False
+                await self._set("parado", AFK)
+                return GATE_CHECK_S
+            if hud.in_hunt:
+                # O herói numa caçada (alguém levou): sai dela, como entre dois bilhetes. O
+                # `LEAVE_JS` não confirma a saída da mina, se a leitura estiver errada.
+                async with self._ui_lock:
+                    left = await self._hunt.leave()
+                if not left.ok:
+                    why = f"não saí da caçada: {left.why}"
+                    await self._sleep(REJOIN_EVERY_S)
+                    continue
+                await self._sleep(2.0)
+            async with self._ui_lock:
+                await self._mine.hook()
+                entered = await self._mine.enter(portal, resume=True)
+                await self._mine.close_panel()
+            if entered.ok:
+                if await self._wait_inside():
+                    held = entered.detail[1] if len(entered.detail) > 1 else ""
+                    self._note_left(held)
+                    await self._event(f"Mina: voltei para o bilhete {s.tickets} no portal {name}, "
+                                      "sem gastar outro"
+                                      + (f" ({held[:120]})" if held else ""))  # fmt: skip
+                    return "back"
+                why = "cliquei em Entrar e o herói não entrou"
+            elif entered.why == NO_HELD:
+                await self._event(f"Mina: o portal {name} não tem bilhete em uso: o bilhete "
+                                  f"{s.tickets} acabou sem o resumo do jogo")  # fmt: skip
+                return "end"
+            else:
+                why = entered.why + (f": {entered.detail[0]}" if entered.detail and
+                                     entered.detail[0] else "")  # fmt: skip
+            await self._sleep(REJOIN_EVERY_S)
+        await self._event(f"Mina: não voltei para o bilhete em uso no portal {name} em "
+                          f"{REJOIN_S / 60:.0f} min ({why}); a viagem segue")  # fmt: skip
+        return "end"
+
+    async def _switched_off(self, name: str, started: float, dropped: int, inside: bool) -> float:
+        """A chave do bilhete desligada no meio dele. Com a perda confirmada no painel: sai da
+        mina (o único caso em que o keeper sai) e o resto do bilhete se perde. Sem a confirmação
+        (o arquivo das chaves mexido, por exemplo): o herói fica com o AUTO até o bilhete acabar,
+        como antes. Fora da mina (a conexão caiu): não volta para o bilhete."""
+        confirmed = self._leave_asked()
+        if not inside:
+            if confirmed:
+                self._leave_until = None
+                await self._event(f"Mina: portal {name} desligado no painel: não voltei para o "
+                                  "bilhete em uso")  # fmt: skip
+            return await self._end(started, dropped)
+        if confirmed:
+            self._leave_until = None
+            lost = self._left_text()
+            async with self._ui_lock:
+                out = await self._mine.leave()
+            if not out.ok:
+                self.active = False
+                await self._set("erro", f"não consegui sair da mina ({out.why})")
+                return GATE_CHECK_S
+            await self._event(f"Mina: portal {name} desligado no painel, com a confirmação: saí da "
+                              "mina" + (f" e perdi {lost} do bilhete" if lost else ""))  # fmt: skip
+            return await self._end(started, dropped)
+        async with self._ui_lock:
+            await self._mine.auto_on()
+        self.active = False
+        await self._set("parado", f"portal {name} desligado no painel: o herói fica com o AUTO "
+                        "até o bilhete acabar")  # fmt: skip
+        return GATE_CHECK_S
 
     async def _fight_news(self, before: Fight, now: Fight) -> None:
         """Os marcos da Fornalha nos eventos (19/12): acordou, caiu (ou voltou a dormir) e os
@@ -758,13 +1044,23 @@ class MineRunner:
             await self._event(f"Mina: sacos da Fornalha: {bags} pegos; de volta aos veios")
 
     async def _after_off(self) -> float:
-        """Chave desligada com a viagem nossa pela metade. Na mina: espera o bilhete acabar sem
-        mexer. Fora: fecha o resumo e volta para a caçada sem entrar com outro bilhete, como as
-        masmorras ao desligar."""
+        """Chave desligada com a viagem nossa pela metade. Na mina: com a saída confirmada no
+        painel, sai e perde o resto do bilhete; sem ela, espera o bilhete acabar sem mexer. Fora:
+        fecha o resumo e volta para a caçada sem entrar com outro bilhete (nem no bilhete em uso
+        de uma conexão caída), como as masmorras ao desligar."""
         try:
             async with self._ui_lock:
                 hud = await self._hunt.state()
                 inside = await self._mine.state()
+            if inside.in_mine and self._leave_asked() and self.state.live:
+                name = PORTAL_NAMES.get(self.state.portal, "")
+                started = self._ticket_t0 if self._ticket_t0 is not None else self._clock()
+                delay = await self._switched_off(name, started, 0, inside=True)
+                if self._still_live():
+                    return delay  # não saiu: o motivo está no painel
+                async with self._ui_lock:
+                    hud = await self._hunt.state()
+                return await self._finish_day("mina desligada no painel", back=not hud.in_hunt)
             if inside.in_mine:
                 self.active = False
                 await self._set("parado", OFF_MID_TRIP)
@@ -783,12 +1079,17 @@ class MineRunner:
             await self._set("erro", f"tela interrompida ({type(exc).__name__})")
             return GATE_CHECK_S
 
-    async def _end(self, started: float | None, dropped: int = 0) -> float:
+    async def _end(
+        self, started: float | None, dropped: int = 0, summary: Result | None = None
+    ) -> float:
         """Um bilhete acabou (o jogo tira o herói e mostra o resumo): o que ficou na bag foi para a
-        mochila. O próximo bilhete é no próximo passo."""
+        mochila. O próximo bilhete é no próximo passo. `summary`: o resumo já lido."""
         s = self.state
-        async with self._ui_lock:
-            summary = await self._mine.summary()
+        if summary is None:
+            async with self._ui_lock:
+                summary = await self._mine.summary()
+        s.live, s.left_s = False, -1
+        self._ticket_t0 = self._left_ts = None
         for item, qty in s.bag.items():
             if item != "pedrinha-da-mina" and qty > 0:
                 s.kept[item] = s.kept.get(item, 0) + qty
@@ -916,7 +1217,8 @@ class MineRunner:
         s.empty = [p for p in TICKETS if p in done + tried]
         s.tickets, s.loads, s.downs, s.portal, s.ticket = 0, 0, 0, "", ""
         s.dropped, s.drops, s.games, s.games_trip = 0, 0, {}, {}
-        s.boss = {}
+        s.boss, s.live, s.left_s = {}, False, -1
+        self._ticket_t0 = self._left_ts = None
         self._enter_why = ""
         async with self._ui_lock:
             await self._mine.hook(reset="trip")
@@ -972,6 +1274,9 @@ class MineRunner:
                 ticket, dropped = progress.get("ticket"), progress.get("dropped")
                 self.state.ticket = ticket if ticket in TICKETS else ""
                 self.state.dropped = dropped if isinstance(dropped, int) else 0
+                portal = progress.get("portal")
+                self.state.portal = portal if portal in PORTALS else ""
+                self.state.live = progress.get("live") is True
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
@@ -999,6 +1304,7 @@ class MineRunner:
             s.trip_day, self._trip_account = "", ""
             s.rares, s.bag, s.kept = {}, {}, {}
             s.tickets, s.loads, s.downs = 0, 0, 0
+            s.live, s.left_s, self._ticket_t0 = False, -1, None
             self.active = False
             self._fails, self._entering = 0, None
             self._spot, s.return_to = None, ""
@@ -1015,6 +1321,7 @@ class MineRunner:
         self.state.last_day = day
         self.state.last_trip = trip
         self.state.trip_day = ""
+        self.state.live = False
         self._days[self.state.account] = {"last_day": day, "last_trip": trip}
         self._trip_account = ""
         self._fails, self._entering = 0, None
@@ -1031,7 +1338,8 @@ class MineRunner:
                 "accounts": self._days, "now_until": self._now_until,
                 "spot": asdict(self._spot) if self._spot else None,
                 "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs, "used": s.used,
-                         "empty": s.empty, "ticket": s.ticket, "dropped": s.dropped}}  # fmt: skip
+                         "empty": s.empty, "ticket": s.ticket, "dropped": s.dropped,
+                         "live": s.live, "portal": s.portal}}  # fmt: skip
         await asyncio.to_thread(write_json_atomic, self._day_path, data)
 
     async def _set(self, state: str, reason: str) -> None:
@@ -1051,6 +1359,9 @@ class MineRunner:
         out["active"] = self.active
         out["hour"] = self._flags.flags.mine_hour
         out["portals"] = [p for p in TICKETS if self._enabled(p)]
+        # Para o painel pedir a confirmação ao desligar a chave do bilhete em andamento.
+        out["ticket_flag"] = self.live_flag()
+        out["ticket_left_s"] = self.ticket_left()
         return out
 
 

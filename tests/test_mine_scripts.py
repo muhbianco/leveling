@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from app.routines import mine_ui
+from app.routines import dungeon_ui, mine_ui
 
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node não instalado")
@@ -100,9 +100,18 @@ const buy = tagged('button', 'pgTkBuy', 'Comprar dourado 10', {onclick: () => {
 const go = tagged('button', 'goGate', 'Entrar', {onclick: () => {
   log.push('entrar:' + st.gate + ':' + st.room + ':' + st.ticket);
   if (st.room < 2 && st.gate === 'pvp') st.modal = 'invadir';
-  else if (st.ticket === 'gold') st.modal = 'dourado';
+  else if (st.ticket === 'gold' && st.keep !== st.gate) st.modal = 'dourado';
   else st.entered = true;
 }});
+// 19/12 (painel do jogo): bilhete em uso num portal (`st.keep`, o gate dele). No próprio portal, no
+// lugar dos bilhetes, `.pgKeep` e o Entrar; no outro, `.pgAside` com o bilhete guardado.
+const keepEl = tagged('div', 'pgKeep b', 'Bilhete em uso: 1:10:00\\nSua conexão caiu: volte em '
+  + 'até 4:59 ou ele se perde.');
+const asideEl = tagged('div', 'pgAside', '');
+Object.defineProperty(asideEl, 'text', {get: () => (st.keep === 'pve' ? 'Bilhete azul' :
+  'Bilhete vermelho') + ' guardado: 1:10:00\\nEle fica guardado e continua quando você voltar.'});
+Object.defineProperty(asideEl, 'cls', {get: () => new Set(['pgAside',
+  st.keep === 'pve' ? 'b' : 'r'])});
 const dia = tagged('span', 'slMoney slMoneyDia', '');
 Object.defineProperty(dia, 'text', {get: () => String(st.dia)});
 const sync = () => {
@@ -115,7 +124,7 @@ const sync = () => {
       || count(k) < 1;
     b.kids[0].text = '\\u00d7' + count(k);
   }
-  go.text = st.ticket === 'gold' ? 'Entrar | 1h de mina'
+  go.text = st.goText ? st.goText : st.ticket === 'gold' ? 'Entrar | 1h de mina'
     : st.gate === 'pvp' ? (st.room < 2 ? 'Entrar | invadir · 10 min' : 'Entrar | 400+ · 1h')
       : 'Entrar | 2h de mina';
 };
@@ -130,7 +139,10 @@ const makeSection = () => {
   Object.defineProperty(sec, 'kids', {get: () => {
     if (frozen) return frozen;
     sync();
-    return [...(st.gate === 'pvp' ? rooms : []), ...Object.values(tickets), buy, go];
+    const rs = st.gate === 'pvp' ? rooms : [];
+    if (st.keep === st.gate) return [...rs, keepEl, go];
+    const held = st.keep ? [asideEl] : [];
+    return [...rs, ...Object.values(tickets), ...held, buy, go];
   }});
   return sec;
 };
@@ -196,9 +208,12 @@ def _enter(
     portal: str = "red",
     gold: bool = False,
     commons: tuple[str, ...] = ("red", "blue"),
+    resume: bool = False,
+    aside: bool = True,
 ) -> dict[str, Any]:
     arg = json.dumps({"benign": "CHAVE LIBERADA", "portal": portal, "gold": gold, "buy": gold,
-                      "maxPrice": mine_ui.GOLD_PRICE_MAX, "commons": list(commons)})  # fmt: skip
+                      "maxPrice": mine_ui.GOLD_PRICE_MAX, "commons": list(commons),
+                      "resume": resume, "aside": aside})  # fmt: skip
     return _run(tmp_path, _PANEL + setup + f"\n({mine_ui.ENTER_JS})({arg})"
                 ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
 
@@ -301,6 +316,44 @@ def test_gold_is_bought_with_diamonds_only_when_missing(tmp_path: Path) -> None:
                  gold=True)  # fmt: skip
     assert out["r"]["why"] == "preco_mudou" and out["log"][-1] == "cancelar"
     assert "COMPROU" not in out["log"] and out["st"]["dia"] == 500
+
+
+def test_a_ticket_in_use_is_entered_again_without_spending_another(tmp_path: Path) -> None:
+    # 19/12: com a conexão caída no meio do bilhete, o portal mostra "Bilhete em uso" no lugar dos
+    # bilhetes (às 14:05 o keeper leu "sem bilhete azul" com 1 azul na conta). O Entrar continua o
+    # mesmo, sem escolher bilhete nem comprar dourado.
+    out = _enter(tmp_path, "st.keep = 'pve'; st.blue = 1; st.ticket = '';", "blue")
+    assert out["log"] == ["dock", "menu", "aba:entrar", "entrar:pve:2:"]
+    assert out["r"]["ok"] is True and out["r"]["why"] == mine_ui.RESUMED
+    assert out["r"]["detail"][1].startswith("Bilhete em uso: 1:10:00 Sua conexão caiu")
+    assert out["st"]["entered"] is True and out["st"]["blue"] == 1
+    out = _enter(tmp_path, _NO_DAILY + "st.keep = 'pve'; st.gold = 0; st.ticket = '';", "blue",
+                 gold=True)  # fmt: skip
+    assert out["r"]["why"] == mine_ui.RESUMED
+    assert "comprar?" not in out["log"] and out["st"]["dia"] == 12
+    # Só voltar: sem bilhete em uso, não entra com um novo.
+    out = _enter(tmp_path, "", "blue", resume=True)
+    assert out["r"]["why"] == mine_ui.NO_HELD
+    assert not any(x.startswith(("entrar", "bilhete")) for x in out["log"])
+    # A Praça com espera para voltar ("Praça de novo em 0:45"): não clica.
+    out = _enter(tmp_path, "st.keep = 'pvp'; go.disabled = true; st.goText = 'Praça de novo em "
+                 "0:45';")  # fmt: skip
+    assert out["r"]["why"] == "entrar_desligado"
+    assert out["r"]["detail"][:2] == ["Praça de novo em 0:45",
+                                      "Bilhete em uso: 1:10:00 Sua conexão caiu: volte em até "
+                                      "4:59 ou ele se perde."]  # fmt: skip
+    assert not any(x.startswith("entrar") for x in out["log"])
+
+
+def test_a_ticket_in_use_in_the_other_portal_is_reported(tmp_path: Path) -> None:
+    out = _enter(tmp_path, "st.keep = 'pve';", "red")
+    assert out["r"]["ok"] is False and out["r"]["why"] == mine_ui.HELD_ELSEWHERE
+    assert out["r"]["detail"][1] == "blue"
+    assert out["r"]["detail"][0].startswith("Bilhete azul guardado: 1:10:00")
+    assert not any(x.startswith(("entrar", "bilhete")) for x in out["log"])
+    # Sem `aside` (a chave daquele portal desligada): bilhete novo aqui.
+    out = _enter(tmp_path, "st.keep = 'pve';", "red", aside=False)
+    assert out["r"]["ok"] is True and out["log"][-1] == "entrar:pvp:2:red"
 
 
 def test_an_unexpected_confirmation_is_cancelled(tmp_path: Path) -> None:
@@ -1448,3 +1501,61 @@ def test_the_step_leaves_the_fight_to_the_page_loop(tmp_path: Path) -> None:
     assert out["r"]["fight"]["fight"] is True and out["r"]["fight"]["stats"]["dodges"] == 3
     assert out["on"] is True and out["off"] is False
     assert out["r2"]["phase"] == "rubra pronta" and out["clicks"] == [[4100, 2970]]
+
+
+# O "Sair" do HUD na mina (19/12, no jogo): o mesmo botão da caçada; a pergunta é "SAIR DA MINA ·
+# Sair agora perde o resto do bilhete. ..." [Cancelar] [Sair da mina].
+_HUD = (
+    _EL
+    + """
+const st = {inMine: true, modal: false};
+const leave = tagged('button', 'slHudQbLeave', 'Sair',
+  {onclick: () => { log.push('sair'); st.modal = true; }});
+const cancel = tagged('button', '', 'Cancelar',
+  {onclick: () => { log.push('cancelar'); st.modal = false; }});
+const ok = tagged('button', '', 'SAIR DA MINA',
+  {onclick: () => { log.push('sair-da-mina'); st.modal = false; st.inMine = false; }});
+const ask = tagged('div', 'slModal', 'SAIR DA MINA\\nSair agora perde o resto do bilhete. A bag '
+  + 'vai para a mochila.', {kids: [cancel, ok]});
+globalThis.document = {
+  documentElement: {classList: {contains: (c) => c === 'slInMine' && st.inMine}},
+  querySelectorAll: (sel) => {
+    if (sel === '.slHudQbLeave') return [leave];
+    if (sel === '.slModal') return st.modal ? [ask] : [];
+    throw new Error('seletor inesperado: ' + sel);
+  },
+};
+globalThis.setTimeout = (f) => { f(); return 0; };
+"""
+)
+
+
+def _hud(tmp_path: Path, setup: str, script: str) -> dict[str, Any]:
+    return _run(tmp_path, _HUD + setup + f"\n({script})()"
+                ".then((r) => console.log(JSON.stringify({r, log, st})));\n")  # fmt: skip
+
+
+def test_the_hunt_leave_never_leaves_the_mine(tmp_path: Path) -> None:
+    # Dono, 19/12: "O keeper nunca sai de uma mineração".
+    out = _hud(tmp_path, "", dungeon_ui.LEAVE_JS)
+    assert out["r"] == {"ok": False, "why": "na_mina"} and out["log"] == []
+    # A classe da mina sumida por um instante (a reconexão): a pergunta do jogo ainda diz.
+    out = _hud(tmp_path, "st.inMine = false;", dungeon_ui.LEAVE_JS)
+    assert out["r"] == {"ok": False, "why": "na_mina"}
+    assert out["log"] == ["sair", "cancelar"] and out["st"]["modal"] is False
+
+
+def test_the_mine_is_left_only_by_its_own_script(tmp_path: Path) -> None:
+    out = _hud(tmp_path, "", mine_ui.LEAVE_MINE_JS)
+    assert out["r"] == {"ok": True, "why": "saiu"}
+    assert out["log"] == ["sair", "sair-da-mina"] and out["st"]["inMine"] is False
+    out = _hud(tmp_path, "st.inMine = false;", mine_ui.LEAVE_MINE_JS)
+    assert out["r"]["why"] == "fora_da_mina" and out["log"] == []
+
+
+def test_time_left_reads_the_plate_and_the_portal() -> None:
+    assert mine_ui.time_left("Tempo 22:28 | Bag 14/23 | AUTO Ligado") == 22 * 60 + 28
+    assert mine_ui.time_left("Tempo 1:58:10 | Bag 3/42") == 3600 + 58 * 60 + 10
+    assert mine_ui.time_left("Bilhete em uso: 1:10:00 Sua conexão caiu: volte em até 4:59") == 4200
+    assert mine_ui.time_left("Bag 14/23 | 0:21") is None
+    assert mine_ui.time_left("") is None

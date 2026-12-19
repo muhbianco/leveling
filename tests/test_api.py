@@ -30,7 +30,7 @@ from app.main import create_app
 from app.oidc import OidcClient
 from app.policy import BlockKind, Observation, Screen
 from app.routines.manager import KeeperOff, RoutineUnavailable
-from app.routines.mine import MineRefused
+from app.routines.mine import MineLeaveAsk, MineRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
     AccountStore,
@@ -911,6 +911,9 @@ class FakeMarket:
     keeper_off: bool = False  # keeper desligado: rotina não liga (02/12)
     mine_refusal: str | None = None  # motivo do "Minerar agora" recusado
     mined_now: int = 0
+    # A chave do bilhete que o herói está jogando (19/12): desligá-la pede a confirmação.
+    mine_live: str | None = None
+    leave_confirmed: int = 0
 
     def cpu_tier(self) -> str | None:
         return "rotina" if self.flags["market"] else None
@@ -938,7 +941,13 @@ class FakeMarket:
         mine_gold_portal: str | None = None,
         mine_hostile: bool | None = None,
         mine_boss: bool | None = None,
+        confirm_leave: bool = False,
     ) -> None:
+        offs = {"mine": mine, "mine_blue": mine_blue, "mine_gold": mine_gold}
+        if self.mine_live is not None and offs.get(self.mine_live) is False:
+            if not confirm_leave:
+                raise MineLeaveAsk("azul", 42)
+            self.leave_confirmed += 1
         if mine is not None:
             self.flags["mine"] = mine
         if mine_hour is not None:
@@ -1044,6 +1053,33 @@ def test_red_mine_switch_and_hour(client: TestClient, google: FakeGoogle, world:
     # Hora fora de 0 a 23: recusada antes de chegar na rotina.
     bad = client.post("/api/routines", json={"mine_hour": 24}, headers=write(csrf))
     assert bad.status_code == 422 and market.flags["mine_hour"] == 3
+
+
+def test_switching_off_the_ticket_in_progress_asks_first(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # Dono, 19/12: "O keeper nunca sai de uma mineração. Se a flag for desligada durante a
+    # mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de mineração".
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    market.flags["mine_blue"] = True
+    market.mine_live = "mine_blue"
+    runtime.market = market
+    res = client.post("/api/routines", json={"mine_blue": False}, headers=write(csrf))
+    assert res.status_code == 409
+    assert res.json() == {"detail": "mina_em_andamento", "portal": "azul", "minutes": 42}
+    assert market.flags["mine_blue"] is True and market.leave_confirmed == 0
+    # A outra chave da mina não é a do bilhete: desliga sem perguntar.
+    res = client.post("/api/routines", json={"mine": False}, headers=write(csrf))
+    assert res.status_code == 200
+    # Confirmado no painel.
+    res = client.post("/api/routines", json={"mine_blue": False, "confirm_leave": True},
+                      headers=write(csrf))  # fmt: skip
+    assert res.status_code == 200 and market.flags["mine_blue"] is False
+    assert market.leave_confirmed == 1
 
 
 def test_mine_now_from_the_hour_dropdown(

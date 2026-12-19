@@ -17,6 +17,7 @@ import app.routines.flags as flags_module
 from app.market.ledger import Ledger
 from app.routines.flags import Flags, FlagStore
 from app.routines.manager import KeeperOff, Routines, RoutineUnavailable
+from app.routines.mine import MineLeaveAsk
 from app.routines.turn import DungeonBusy, DungeonTurn
 from app.state import OffReason, StateStore
 
@@ -268,9 +269,20 @@ async def test_a_routine_being_switched_on_while_the_keeper_goes_off_ends_off(
 class FakeMine:
     active: bool = False
     asked: int = 0
+    live: str | None = None  # a chave do bilhete que o herói está jogando (19/12)
+    leaves: int = 0
 
     async def request_now(self) -> None:
         self.asked += 1
+
+    def live_flag(self) -> str | None:
+        return self.live
+
+    def leave_ask(self) -> MineLeaveAsk:
+        return MineLeaveAsk("azul", 37)
+
+    def allow_leave(self) -> None:
+        self.leaves += 1
 
     def status(self) -> dict[str, Any]:
         return {"state": "parado", "reason": ""}
@@ -304,6 +316,37 @@ async def test_the_blue_mine_and_the_ore_priority(tmp_path: Path) -> None:
             await routines.set_flags(None, None, mine_blue=True)
         await routines.set_flags(None, None, mine_prio=["rubra"])
         assert flags.flags.mine_prio == ("rubra",) and not flags.flags.mine_blue
+    finally:
+        ledger.close()
+
+
+async def test_the_ticket_flag_goes_off_only_with_the_loss_confirmed(tmp_path: Path) -> None:
+    # Dono, 19/12: "O keeper nunca sai de uma mineração. Se a flag for desligada durante a
+    # mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de mineração".
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    await store.set_power(True)
+    ledger = Ledger.open(tmp_path / "market.db")
+    try:
+        mine = FakeMine(live="mine_blue")
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=1,
+                            ledger=ledger, mine=cast(Any, mine))  # fmt: skip
+        await routines.set_flags(None, None, mine=True, mine_blue=True)
+        with pytest.raises(MineLeaveAsk) as ask:
+            await routines.set_flags(None, None, mine_blue=False)
+        assert (ask.value.portal, ask.value.minutes) == ("azul", 37)
+        assert flags.flags.mine_blue and mine.leaves == 0
+        # As outras chaves (a do vermelho, a hora) não perguntam.
+        await routines.set_flags(None, None, mine=False, mine_hour=5)
+        assert not flags.flags.mine and flags.flags.mine_hour == 5 and mine.leaves == 0
+        await routines.set_flags(None, None, mine_blue=False, confirm_leave=True)
+        assert not flags.flags.mine_blue and mine.leaves == 1
+        # Sem bilhete em andamento, nada a confirmar.
+        mine.live = None
+        await routines.set_flags(None, None, mine_blue=True)
+        await routines.set_flags(None, None, mine_blue=False)
+        assert not flags.flags.mine_blue and mine.leaves == 1
     finally:
         ledger.close()
 

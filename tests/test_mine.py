@@ -42,8 +42,21 @@ class Clock:
 
 @dataclass
 class FakeSlot:
-    phase: Phase = Phase.JOGANDO
     viewers: int = 0
+    clock: Clock | None = None
+    # A conexão caída (19/12): até este instante o keeper está em "Conexão com o jogo em dúvida".
+    down_until: float = 0.0
+    base: Phase = Phase.JOGANDO
+
+    @property
+    def phase(self) -> Phase:
+        if self.clock is not None and self.clock.now < self.down_until:
+            return Phase.RECONECTANDO
+        return self.base
+
+    @phase.setter
+    def phase(self, value: Phase) -> None:
+        self.base = value
 
 
 @dataclass
@@ -93,6 +106,17 @@ class Game:
     step_args: list[dict[str, Any]] = field(default_factory=list)
     # A Fornalha (19/12): o que o laço da página diz, por passo do bilhete (vale até o próximo).
     fights: dict[int, dict[str, Any]] = field(default_factory=dict)
+    # A conexão caindo no meio do bilhete (19/12, vaga 2): instantes desde a entrada. O jogo tira
+    # o herói sem o resumo e guarda o bilhete "em uso" (o tempo parado), que volta pelo Entrar do
+    # portal até `back_s` depois; o keeper fica `drop_s` em "Conexão com o jogo em dúvida".
+    drops: list[float] = field(default_factory=list)
+    drop_s: float = 15.0
+    back_s: float = 300.0
+    held: dict[str, Any] | None = None
+    # A classe da mina sumindo por 3 s sem a conexão cair (a reconexão do cliente), desde a entrada.
+    blinks: list[float] = field(default_factory=list)
+    slot: FakeSlot | None = None
+    over_unseen: bool = False  # o resumo do fim do bilhete na tela
 
     def inside(self) -> bool:
         if self.owner_inside:
@@ -101,9 +125,23 @@ class Game:
             return False
         if self.in_mine and self.clock.now - self.entered_at >= self.ticket_s:
             self.in_mine = False
+            self.over_unseen = True
             self.calls.append("ticket-over")
             if self.hunt_after_ticket:
                 self.hunting = self.hunt_after_ticket
+        if self.in_mine and self.drops and self.clock.now - self.entered_at >= self.drops[0]:
+            self.drops.pop(0)
+            self.in_mine = False
+            self.held = {"portal": "red" if self.pvp else "blue",
+                         "left": self.ticket_s - (self.clock.now - self.entered_at),
+                         "until": self.clock.now + self.back_s}  # fmt: skip
+            self.calls.append("drop")
+            if self.slot is not None:
+                self.slot.down_until = self.clock.now + self.drop_s
+            return False
+        here = self.clock.now - self.entered_at
+        if self.in_mine and any(b <= here < b + 3 for b in self.blinks):
+            return False
         if (self.in_mine and self.downs and self.fell_in != self.entries
                 and self.clock.now - self.entered_at >= self.downs[0]):  # fmt: skip
             self.downs.pop(0)
@@ -123,9 +161,19 @@ class Game:
         if script == dui.CLOSE_PANEL_JS:
             return {"ok": True}
         if script == dui.LEAVE_JS:
+            if self.in_mine:
+                # 19/12: o "Sair" do HUD na mina perde o bilhete; o script nunca confirma.
+                self.calls.append("leave-refused")
+                return {"ok": False, "why": "na_mina"}
             self.calls.append("leave-hunt")
             self.hunting = None
             return {"ok": True}
+        if script == mui.LEAVE_MINE_JS:
+            self.calls.append("leave-mine")
+            if not self.inside():
+                return {"ok": False, "why": "fora_da_mina"}
+            self.in_mine = False
+            return {"ok": True, "why": "saiu"}
         if script == dui.GROUP_HUNT_JS:
             self.calls.append("group-hunt")
             if self.party_hunt is None:
@@ -146,11 +194,33 @@ class Game:
             return {"ok": True, "why": "posto"}
         if script == mui.STATE_JS:
             mine = self.inside()
+            left = max(0, int(self.ticket_s - (self.clock.now - self.entered_at)))
+            plate = f"Tempo {left // 60}:{left % 60:02d} | Bag 3/28" if mine else ""
             return {"inMine": mine, "pvp": mine and self.pvp, "afk": self.afk, "modals": [],
-                    "plate": "", "card": "", "down": mine and self.is_down}  # fmt: skip
+                    "plate": plate, "card": "", "down": mine and self.is_down}  # fmt: skip
         if script == mui.ENTER_JS:
             red = arg["portal"] == "red"
             assert arg["maxPrice"] == 10 and arg["buy"] is arg["gold"]
+            if self.held is not None and self.clock.now > self.held["until"]:
+                self.held = None  # "volte em até {tempo} ou ele se perde"
+            if self.held is not None and self.held["portal"] == arg["portal"]:
+                # 19/12: o portal com o bilhete em uso só tem o Entrar, que continua o mesmo.
+                self.calls.append("resume-" + arg["portal"])
+                left, self.held = int(self.held["left"]), None
+                self.in_mine, self.pvp = True, red
+                self.entered_at = self.clock.now - (self.ticket_s - left)
+                text = (f"Bilhete em uso: {left // 3600}:{left % 3600 // 60:02d}:{left % 60:02d} "
+                        "Sua conexão caiu: volte em até 4:59 ou ele se perde.")  # fmt: skip
+                return {"ok": True, "why": "retomado", "detail": ["Entrar", text, "0"]}
+            if arg["resume"]:
+                self.calls.append("resume-none")
+                return {"ok": False, "why": "sem_bilhete_em_uso", "detail": ["", "", "0"]}
+            if self.held is not None and arg["aside"]:
+                self.calls.append("held-elsewhere")
+                where = "vermelho" if self.held["portal"] == "red" else "azul"
+                return {"ok": False, "why": "bilhete_no_outro_portal",
+                        "detail": [f"Bilhete {where} guardado: 1:00:00", self.held["portal"],
+                                   "0"]}  # fmt: skip
             if arg["gold"]:
                 # O dourado (17/12): sem nenhum, compra 1 se o saldo e o teto deixarem.
                 self.calls.append("enter-gold-" + arg["portal"])
@@ -229,6 +299,9 @@ class Game:
                     "loads": self.steps // 60, "games": self.games, "fight": fight}  # fmt: skip
         if script == mui.SUMMARY_JS:
             self.calls.append("summary")
+            if not self.over_unseen:
+                return {"ok": False, "why": "sem_resumo"}
+            self.over_unseen = False
             return {"ok": True, "detail": ["5.485 | Pedrinha da Mina", "3 | Pedra Rubra"]}
         if script == mui.AUTO_ON_JS:
             self.calls.append("auto-on")
@@ -259,7 +332,8 @@ def build(
     clock = Clock()
     feed = MarketFeed(clock)
     feed.view.hunter = "mear"
-    g = Game(clock, **game)
+    slot = FakeSlot(clock=clock)
+    g = Game(clock, slot=slot, **game)
     tmp_path.mkdir(parents=True, exist_ok=True)
     store = StateStore(tmp_path / "state.json")
     (tmp_path / "routines.json").write_text(flags, encoding="utf-8")
@@ -269,7 +343,7 @@ def build(
     async def sleep(seconds: float) -> None:
         clock.now += seconds
 
-    runner = MineRunner(settings, g, FakeSlot(), store, feed, store_flags, asyncio.Lock(),
+    runner = MineRunner(settings, g, slot, store, feed, store_flags, asyncio.Lock(),
                         clock=clock, sleep=sleep, day_path=tmp_path / "mine.json",
                         account=account)  # fmt: skip
     return World(runner, g, store_flags, store, clock, tmp_path)
@@ -468,6 +542,145 @@ async def test_turning_the_flag_off_mid_trip_leaves_the_auto_on(make: Any) -> No
     assert w.game.hunting == "op-7" and not w.runner.active
     assert w.runner.state.last_day == "2026-12-08" and w.runner.state.trip_day == ""
     assert w.runner.state.last_trip["tickets"] == 1
+
+
+BLUE = '{"mine": false, "mine_blue": true}'
+
+
+async def test_a_dropped_link_goes_back_to_the_same_ticket_without_spending_another(
+    make: Any,
+) -> None:
+    # 19/12, vaga 2 (Acais): os dois azuis do dia "acabaram" com 98 e 51 min, logo depois de
+    # "Conexão com o jogo em dúvida", sem o resumo do jogo. O jogo tinha tirado o herói e guardado o
+    # bilhete em uso. Dono: "Se ainda existe tempo na mesma mineração. O keeper precisa reentrar.
+    # Sem gastar ticket".
+    w = make(flags=BLUE, blue_tickets=2, ticket_s=7200.0, drops=[3000.0])
+    w.clock.now = FOUR_AM + 60
+    paused: list[bool] = []
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None) -> Any:
+        if script == mui.ENTER_JS:
+            paused.append(w.runner.pause_reason() is not None)
+        return await original(script, arg)
+
+    w.game.evaluate = spy
+    await run_trip(w)
+    calls = w.game.calls
+    # Voltou para o mesmo bilhete e jogou os dois inteiros; o 3º Entrar é o "sem bilhete".
+    assert calls.count("drop") == 1 and calls.count("resume-blue") == 1
+    assert calls.count("enter-blue") == 3 and w.game.blue_tickets == 0
+    assert calls.count("ticket-over") == 2 and "leave-refused" not in calls
+    trip = w.runner.state.last_trip
+    assert trip["tickets"] == 2 and trip["used"] == {"blue": 2}
+    msgs = events(w)
+    assert any("saiu da mina no meio do bilhete 1 sem o resumo" in m for m in msgs)
+    assert any("voltei para o bilhete 1 no portal azul, sem gastar outro" in m
+               and "Bilhete em uso: 1:10:00" in m for m in msgs)  # fmt: skip
+    # O 1º bilhete conta o tempo todo, com a queda no meio (120 min de jogo + a volta).
+    assert any(m.startswith("Mina: bilhete 1 acabou (121 min)") for m in msgs)
+    assert not any("bilhete 1 acabou (50 min)" in m for m in msgs)
+    # O mercado ficou pausado o tempo todo da volta.
+    assert paused and all(paused)
+
+
+async def test_a_blink_of_the_mine_class_is_not_the_end_of_the_ticket(make: Any) -> None:
+    # A classe da mina some por segundos na reconexão do cliente (sem o jogo tirar o herói): o
+    # bilhete segue, sem abrir o portal nem apertar "Sair".
+    w = make(flags=BLUE, blue_tickets=1, ticket_s=600.0, blinks=[200.0])
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    assert calls.count("enter-blue") == 2 and calls.count("ticket-over") == 1
+    assert not any(c.startswith("resume") for c in calls)
+    assert "leave-mine" not in calls and "leave-refused" not in calls
+    assert calls.count("summary") == 2  # na piscada (sem resumo) e no fim
+    assert w.runner.state.last_trip["tickets"] == 1
+    assert not any("sem o resumo" in m for m in events(w))
+
+
+async def test_keeper_restart_while_the_link_was_down_goes_back_to_the_held_ticket(
+    make: Any,
+) -> None:
+    # O keeper reiniciou com o herói fora da mina e o bilhete em uso: o próximo passo não é um
+    # bilhete novo (às 14:05 de 19/12 o Entrar leu "sem bilhete azul" com 1 azul na conta: o
+    # portal com bilhete em uso não mostra os bilhetes).
+    w = make(flags=BLUE, blue_tickets=1, ticket_s=600.0, hunting=None, party_hunt=None)
+    w.clock.now = FOUR_AM + 60
+    w.game.pvp = False
+    w.game.held = {"portal": "blue", "left": 300.0, "until": w.clock.now + 300}
+    (w.dir / "mine.json").write_text(
+        json.dumps({"last_day": "", "trip_day": "2026-12-08",
+                    "spot": {"op": "op-7", "dif": "d3", "name": "Arauto"},
+                    "trip": {"tickets": 1, "used": {"blue": 1}, "ticket": "blue",
+                             "portal": "blue", "live": True}}),
+        encoding="utf-8",
+    )  # fmt: skip
+    await run_trip(w)
+    calls = w.game.calls
+    assert calls.index("resume-blue") < calls.index("enter-blue")
+    assert calls.count("ticket-over") == 2 and w.game.blue_tickets == 0
+    assert w.runner.state.last_trip["used"] == {"blue": 2}
+
+
+async def test_a_held_ticket_in_the_other_portal_comes_first(make: Any) -> None:
+    w = make(flags='{"mine": true, "mine_blue": true}', red_tickets=1, blue_tickets=0,
+             ticket_s=600.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    w.game.held = {"portal": "blue", "left": 300.0, "until": w.clock.now + 3600}
+    await run_trip(w)
+    calls = w.game.calls
+    # O vermelho é o 1º da viagem, mas o azul em uso vem antes, sem gastar bilhete.
+    assert calls.index("held-elsewhere") < calls.index("resume-blue") < calls.index("enter-red")
+    assert w.game.red_tickets == 0 and calls.count("ticket-over") == 2
+    assert any("voltei para o bilhete em uso no portal azul, sem gastar outro" in m
+               for m in events(w))  # fmt: skip
+
+
+async def test_a_held_ticket_of_a_switched_off_portal_stays_with_the_game(make: Any) -> None:
+    # As chaves são isoladas (17/12): o azul desligado não entra, nem no bilhete em uso.
+    w = make(red_tickets=1, ticket_s=600.0)
+    w.clock.now = FOUR_AM + 60
+    w.game.held = {"portal": "blue", "left": 300.0, "until": w.clock.now + 3600}
+    await run_trip(w)
+    calls = w.game.calls
+    assert "resume-blue" not in calls and calls.count("ticket-over") == 1
+    assert w.game.held is not None and w.game.red_tickets == 0
+    assert any("bilhete em uso no outro portal: Bilhete azul guardado" in m
+               and "chave daquele portal está desligada" in m for m in events(w))  # fmt: skip
+
+
+async def test_switching_the_ticket_flag_off_with_the_loss_confirmed_leaves_the_mine(
+    make: Any,
+) -> None:
+    # Dono, 19/12: "O keeper nunca sai de uma mineração. Se a flag for desligada durante a
+    # mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de mineração".
+    w = make(red_tickets=2)
+    w.clock.now = FOUR_AM + 60
+    asked: list[tuple[str | None, int | None]] = []
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None) -> Any:
+        if script == mui.STEP_JS and w.game.steps == 600:
+            asked.append((w.runner.live_flag(), w.runner.ticket_left()))
+            ask = w.runner.leave_ask()
+            asked.append((ask.portal, ask.minutes))
+            w.runner.allow_leave()
+            await w.flags.set(mine=False)
+        return await original(script, arg)
+
+    w.game.evaluate = spy
+    await run_trip(w)
+    calls = w.game.calls
+    # ~10 min jogados de 60: o painel diria "perde 50 min".
+    assert asked[0][0] == "mine" and asked[0][1] is not None and 2900 < asked[0][1] < 3100
+    assert asked[1] == ("vermelho", 50)
+    assert calls.count("leave-mine") == 1 and "auto-on" not in calls
+    assert calls.count("enter-red") == 1 and w.game.red_tickets == 1
+    assert calls[-1] == "group-hunt" and w.game.hunting == "op-7"
+    assert any("desligado no painel, com a confirmação: saí da mina e perdi 50 min" in m
+               for m in events(w))  # fmt: skip
+    assert w.runner.live_flag() is None
 
 
 async def test_the_leader_goes_back_to_the_fenda_after_the_mine(make: Any) -> None:

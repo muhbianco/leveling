@@ -199,11 +199,17 @@ class Routines:
         mine_gold_portal: str | None = None,
         mine_hostile: bool | None = None,
         mine_boss: bool | None = None,
+        confirm_leave: bool = False,
     ) -> None:
         """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele, ou a mina sem a
-        rotina), `KeeperOff` (ligar rotina com o keeper desligado) ou `DungeonBusy` (masmorra com
-        a vez de outra vaga) sem mudar nada. Desligar rotina, escolher a moeda do lucro, a hora da
-        mina, os minérios, quantos dourados (e onde), o modo na Praça e a Fornalha valem sempre."""
+        rotina), `KeeperOff` (ligar rotina com o keeper desligado), `DungeonBusy` (masmorra com
+        a vez de outra vaga) ou `MineLeaveAsk` (desligar a chave do bilhete em andamento sem
+        `confirm_leave`) sem mudar nada. Desligar rotina, escolher a moeda do lucro, a hora da
+        mina, os minérios, quantos dourados (e onde), o modo na Praça e a Fornalha valem sempre.
+
+        Dono, 19/12: "O keeper nunca sai de uma mineração. Se a flag for desligada durante a
+        mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de mineração". Com
+        `confirm_leave`, a mina sai do bilhete e o resto dele se perde."""
         if self.market is None and any(
             v is not None for v in (market, gold_profit, brain, brain_auto)
         ):
@@ -216,6 +222,15 @@ class Routines:
                                                mine_blue, mine_gold))  # fmt: skip
         self._refuse_if_off(switching_on)
         before = self.flags.flags
+        live = self.mine.live_flag() if self.mine is not None else None
+        turning_off = {"mine": mine is False and before.mine,
+                       "mine_blue": mine_blue is False and before.mine_blue,
+                       "mine_gold": mine_gold is False and before.mine_gold}  # fmt: skip
+        if self.mine is not None and live is not None and turning_off.get(live):
+            if not confirm_leave:
+                raise self.mine.leave_ask()
+            # Antes da chave: a mina vê a chave desligada já com a saída confirmada.
+            self.mine.allow_leave()
         if dungeons and not before.dungeons:
             async with self._turn.claim(self.slot_id):
                 after = await self._set(market, dungeons, gold_profit, brain, brain_auto,
