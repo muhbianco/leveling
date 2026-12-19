@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from app.config import Settings
 from app.market.feed import MarketFeed
@@ -56,6 +57,8 @@ class Game:
     # Aba do atlas da caçada atual: `hunts` ou `rift` (a Fenda, 17/12).
     spot_tab: str = "hunts"
     return_args: list[dict[str, Any]] = field(default_factory=list)
+    # O laço da Fornalha (BOSS_JS) quebrando na página (19/12).
+    boss_error: bool = False
     red_tickets: int = 1
     blue_tickets: int = 0
     gold_tickets: int = 0
@@ -138,6 +141,8 @@ class Game:
             self.calls.append(f"hook:{arg['reset']}") if arg["reset"] else None
             return {"ok": True, "veins": 46}
         if script == mui.BOSS_JS:
+            if self.boss_error:
+                raise PlaywrightError("TypeError: x is undefined")
             return {"ok": True, "why": "posto"}
         if script == mui.STATE_JS:
             mine = self.inside()
@@ -479,6 +484,16 @@ async def test_the_leader_goes_back_to_the_fenda_after_the_mine(make: Any) -> No
     assert w.game.return_args == [{"op": "op-fenda", "dif": "d3", "tab": "rift"}]
     assert w.game.hunting == "op-fenda" and not w.runner.active
     assert any("voltei para a Fenda Arauto · op-fenda" in m for m in events(w))
+
+
+async def test_a_broken_fornalha_loop_does_not_stop_the_mine(make: Any) -> None:
+    # 19/12: o laço da Fornalha entrou no gancho da mina. Ele é opcional (a chave vem desligada):
+    # quebrando na página, o bilhete segue igual.
+    w = make(boss_error=True, ticket_s=120.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls.count("enter-red") == 2 and w.game.steps > 0
+    assert w.runner.state.last_trip["tickets"] == 1
 
 
 async def test_slow_entry_is_still_our_ticket(make: Any) -> None:

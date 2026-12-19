@@ -25,10 +25,15 @@ Regras do jogo vistas em 08/12 (portal azul):
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
+
+from playwright.async_api import Error as PlaywrightError
 
 from app.market.ui import BENIGN_MODALS, Page
 from app.routines.dungeon_ui import Result, _result
+
+logger = logging.getLogger(__name__)
 
 # Dono, 17/12: o dourado "custa 10 diamante". Preço maior no botão do jogo: não compra.
 GOLD_PRICE_MAX = 10
@@ -732,12 +737,16 @@ BOSS_JS = """async () => {
   const wrap = (world) => {
     const mine = world && world.mine;
     if (!mine || typeof mine.stamps !== 'function' || mine.__lvlRoom === V) return;
+    // O original é o do protótipo (sem empilhar o desvio de uma versão antiga); num cliente que
+    // ponha o `stamps` na própria instância, o dela: chamar um que não existe quebraria o
+    // desenho de cada quadro do jogo.
     const proto = Object.getPrototypeOf(mine);
+    const base = proto && typeof proto.stamps === 'function' ? proto.stamps : mine.stamps;
     mine.stamps = function (n, a, r) {
       M.room = n;
       M.roomNow = r;
       M.roomAt = performance.now();
-      return proto.stamps.call(this, n, a, r);
+      return base.call(this, n, a, r);
     };
     mine.__lvlRoom = V;
   };
@@ -1094,11 +1103,15 @@ class MineUI:
         if not isinstance(raw, dict):
             return False, "resposta_invalida"
         if raw.get("ok"):
-            # O laço da Fornalha (19/12) só age com a chave, que vem a cada passo.
-            boss = await self._page.evaluate(BOSS_JS)
+            # O laço da Fornalha (19/12) só age com a chave, que vem a cada passo. Sem ele a mina
+            # segue (a chave vem desligada): o gancho falho pararia o bilhete de todo mundo.
+            try:
+                boss = await self._page.evaluate(BOSS_JS)
+            except PlaywrightError as exc:
+                boss = {"ok": False, "why": type(exc).__name__}
             if not isinstance(boss, dict) or not boss.get("ok"):
                 why = boss.get("why") if isinstance(boss, dict) else "resposta_invalida"
-                return False, f"fornalha_{why}"
+                logger.warning("mine: Fornalha loop not set (%s)", why)
         return bool(raw.get("ok")), str(raw.get("why") or "")
 
     async def state(self) -> MineState:

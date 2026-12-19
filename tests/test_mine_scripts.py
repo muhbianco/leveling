@@ -1292,6 +1292,24 @@ def test_the_boss_loop_follows_the_banner_when_she_wakes(tmp_path: Path) -> None
     assert out["drawn"] is True
 
 
+def test_the_boss_loop_keeps_the_game_drawing_with_stamps_on_the_instance(tmp_path: Path) -> None:
+    # Um cliente com o `stamps` na própria instância (sem ele no protótipo): o desvio chama o da
+    # instância; chamar o do protótipo quebraria o desenho de cada quadro do jogo.
+    out = _boss(
+        tmp_path,
+        """
+  delete Mine.prototype.stamps;
+  mine.stamps = function (n) { this.drawn = n; };
+  const r = await boss();
+  frame(); now += 40; frame();
+  const F = window.__lvlMine.fight;
+  console.log(JSON.stringify({r, drawn: mine.drawn === room, fight: F.fight, clicks}));
+""",
+    )
+    assert out == {"r": {"ok": True, "why": "posto"}, "drawn": True, "fight": True,
+                   "clicks": ["banner"]}  # fmt: skip
+
+
 def test_the_boss_loop_walks_out_of_the_fire_and_rolls_only_when_walking_is_too_slow(
     tmp_path: Path,
 ) -> None:
