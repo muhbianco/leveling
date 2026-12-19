@@ -419,7 +419,9 @@ async def test_dawn_trip_plays_every_red_ticket_then_goes_back_to_the_group_hunt
     # Os dois bilhetes até o fim, cada um com o resumo; o terceiro não existe: volta para o grupo.
     assert calls.count("ticket-over") == 2 and calls.count("summary") == 2
     assert calls.count("enter-red") == 3 and calls.count("modo:pacifico") == 2
-    assert calls[-2:] == ["enter-red", "group-hunt"] and "enter-blue" not in calls
+    # Sem bilhete novo, o keeper ainda olha se há bilhete em uso (19/12) antes de voltar.
+    assert calls[-3:] == ["enter-red", "resume-none", "group-hunt"]
+    assert "enter-blue" not in calls
     assert w.game.hunting == "op-7" and not w.runner.active
     saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
     assert saved["last_day"] == "2026-12-08" and saved["trip_day"] == ""
@@ -592,7 +594,7 @@ async def test_a_blink_of_the_mine_class_is_not_the_end_of_the_ticket(make: Any)
     await run_trip(w)
     calls = w.game.calls
     assert calls.count("enter-blue") == 2 and calls.count("ticket-over") == 1
-    assert not any(c.startswith("resume") for c in calls)
+    assert "resume-blue" not in calls
     assert "leave-mine" not in calls and "leave-refused" not in calls
     assert calls.count("summary") == 2  # na piscada (sem resumo) e no fim
     assert w.runner.state.last_trip["tickets"] == 1
@@ -697,6 +699,67 @@ async def test_the_leader_goes_back_to_the_fenda_after_the_mine(make: Any) -> No
     assert w.game.return_args == [{"op": "op-fenda", "dif": "d3", "tab": "rift"}]
     assert w.game.hunting == "op-fenda" and not w.runner.active
     assert any("voltei para a Fenda Arauto · op-fenda" in m for m in events(w))
+    # A volta limpa a caçada guardada, mas a última conhecida fica (19/12).
+    saved = json.loads((w.dir / "mine.json").read_text(encoding="utf-8"))
+    assert saved["spot"] is None
+    assert saved["home"] == {"op": "op-fenda", "dif": "d3", "name": "Arauto · op-fenda",
+                             "tab": "rift", "account": ""}  # fmt: skip
+
+
+def _home_file(w: Any, account: str, home_account: str) -> None:
+    (w.dir / "mine.json").write_text(
+        json.dumps({"last_day": "", "trip_day": "", "account": account, "spot": None,
+                    "home": {"op": "op-7", "dif": "d3", "name": "Arauto · op-7", "tab": "hunts",
+                             "account": home_account}}),
+        encoding="utf-8",
+    )  # fmt: skip
+
+
+async def test_the_leader_starting_in_town_goes_back_to_the_last_hunt_seen(make: Any) -> None:
+    # 19/12, vaga 2: o Acais é o líder do grupo (nunca tem o botão). Uma volta falhou e o herói
+    # ficou na cidade; cada viagem seguinte começou ali, sem caçada guardada, e falhou de novo
+    # ("sem_botao_do_grupo"), o dia todo. Dono: "pode consertar agora. Antes do deploy".
+    w = make(hunting=None, party_hunt=None, ticket_s=120.0)
+    _home_file(w, "conta-a", "conta-a")
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    assert "spot" not in calls and "leave-hunt" not in calls  # começou na cidade
+    assert calls[-2:] == ["group-hunt", "return:op-7"] and w.game.hunting == "op-7"
+    assert any("voltei para a caçada Arauto · op-7 (a última em que o vi; a viagem começou fora "
+               "de caçada)" in m for m in events(w))  # fmt: skip
+
+
+async def test_the_last_hunt_of_another_account_is_not_used(make: Any) -> None:
+    w = make(hunting=None, party_hunt=None, ticket_s=120.0)
+    _home_file(w, "conta-a", "conta-b")
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls[-1] == "group-hunt" and w.game.hunting is None
+    assert any("não voltei para a caçada (sem_botao_do_grupo)" in m for m in events(w))
+
+
+async def test_a_held_gold_ticket_after_a_restart_is_played_without_another(make: Any) -> None:
+    # O deploy reinicia o keeper. Com o `mine.json` de antes do `live` (o do keeper de agora), o
+    # dourado do dia já contado não tem "próximo bilhete": a viagem acabava com ele em uso.
+    w = make(flags='{"mine": false, "mine_gold": true, "mine_gold_count": 1, '
+                   '"mine_gold_portal": "red"}', ticket_s=600.0, hunting=None)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    w.game.held = {"portal": "red", "left": 400.0, "until": w.clock.now + 300}
+    (w.dir / "mine.json").write_text(
+        json.dumps({"last_day": "", "trip_day": "2026-12-08", "spot": None,
+                    "trip": {"tickets": 1, "used": {"gold": 1}, "ticket": "gold"}}),
+        encoding="utf-8",
+    )  # fmt: skip
+    await run_trip(w)
+    calls = w.game.calls
+    assert calls.count("resume-red") == 1 and calls.count("ticket-over") == 1
+    assert not any(c.startswith("enter-gold") for c in calls) and w.game.gold_tickets == 0
+    assert calls[-2:] == ["resume-none", "group-hunt"] and w.game.hunting == "op-7"
+    trip = w.runner.state.last_trip
+    assert trip["used"] == {"gold": 1} and trip["tickets"] == 1
+    assert any("voltei para o bilhete em uso no portal vermelho, sem gastar outro" in m
+               for m in events(w))  # fmt: skip
 
 
 async def test_a_broken_fornalha_loop_does_not_stop_the_mine(make: Any) -> None:

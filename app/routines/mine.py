@@ -33,7 +33,11 @@ Uma viagem por dia, na hora escolhida no painel (padrão 04:00 de Brasília):
    bilhete "em uso" (o tempo parado), que volta pelo Entrar do mesmo portal até uns minutos
    depois. A rotina espera a conexão voltar e entra de novo no mesmo bilhete, sem gastar outro
    (dono: "Se ainda existe tempo na mesma mineração. O keeper precisa reentrar. Sem gastar
-   ticket"); bilhete em uso no outro portal vem antes do próximo bilhete novo.
+   ticket"); bilhete em uso no outro portal vem antes do próximo bilhete novo. Sem bilhete novo
+   (o dourado do dia já contado, o keeper reiniciado por um deploy), o bilhete em uso ainda entra.
+6. A volta sem o botão do grupo (o líder nunca o tem) é para a caçada guardada; com a viagem
+   começada na cidade, a última caçada em que a rotina viu o herói, daquela conta (19/12, vaga
+   2: cada viagem do dia começava na cidade e voltava para ela).
 
 O keeper nunca sai da mina sozinho (dono, 19/12): desligar no painel a chave do portal do bilhete
 em andamento pede a confirmação com os minutos que se perdem (`MineLeaveAsk`); só com ela a
@@ -326,6 +330,10 @@ class MineRunner:
         self._entering_ticket = ""
         self._enter_why = ""
         self._spot: HuntSpot | None = None
+        # A última caçada em que a rotina viu o herói, da conta dela (19/12): a volta do líder
+        # do grupo quando a viagem começou fora de caçada.
+        self._home: HuntSpot | None = None
+        self._home_account = ""
         self._trip_hour: int | None = None  # a hora da viagem em andamento (o `tried` grava ela)
         self._fight_mark: dict[str, int] = {}  # as contas da página no começo da luta
         self._ticket_t0: float | None = None  # quando o bilhete atual entrou (as voltas contam)
@@ -600,6 +608,9 @@ class MineRunner:
                        and (t != "gold" or self._gold_today() < flags.mine_gold_count)),
                       None)  # fmt: skip
         if ticket is None:
+            rejoined = await self._held_ticket()
+            if rejoined is not None:
+                return rejoined
             cause = "bilhetes acabaram" if s.tickets else (self._enter_why or "sem bilhete")
             return await self._finish_day(cause)
         gold = ticket == "gold"
@@ -674,6 +685,32 @@ class MineRunner:
                 return await self._skip(ticket, f"não entrei no {what} (Entrar sem efeito)")
             return GATE_CHECK_S
         return await self._follow()
+
+    async def _held_ticket(self) -> float | None:
+        """Sem bilhete novo para gastar: o bilhete em uso de um portal que pode voltar entra
+        sem gastar outro. É o caso do keeper reiniciado (um deploy) no meio de um bilhete com o
+        `mine.json` de antes do `live`, e o do dourado do dia já contado. None: nenhum."""
+        for portal in PORTALS:
+            if not self._may_resume(portal):
+                continue
+            async with self._ui_lock:
+                entered = await self._mine.enter(portal, resume=True)
+                await self._mine.close_panel()
+            if entered.why != RESUMED:
+                continue
+            self.active = True
+            self.state.portal = portal
+            self._entering = entered
+            if await self._wait_inside():
+                return await self._follow()
+            self._entering = None
+            self._fails += 1
+            await self._event(f"Mina: cliquei em Entrar no bilhete em uso do portal "
+                              f"{PORTAL_NAMES[portal]} e o herói não entrou em "
+                              f"{ENTER_CONFIRM_S:.0f} s")  # fmt: skip
+            if self._fails < MAX_ENTER_FAILS:
+                return GATE_CHECK_S
+        return None
 
     def _may_resume(self, portal: str) -> bool:
         """Entrar no bilhete em uso deste portal: com a chave dele ligada (ou a do dourado,
@@ -1151,20 +1188,26 @@ class MineRunner:
         return await self._go_back(cause)
 
     async def _go_back(self, cause: str) -> float:
-        """Volta para a caçada do grupo; sem grupo, a caçada guardada (o mesmo das masmorras)."""
+        """Volta para a caçada do grupo; sem grupo, a caçada guardada (o mesmo das masmorras) ou,
+        com a viagem começada fora de caçada, a última em que a rotina viu o herói."""
         await self._set("rodando", f"{cause}; voltando para a caçada")
         async with self._ui_lock:
             joined = await self._hunt.group_hunt()
         if joined.ok and await self._wait_hunt():
             return await self._back("caçada do grupo", cause)
         why = joined.why or "não entrou"
-        spot = self._spot
+        spot, last = self._spot, ""
+        if spot is None and self._home is not None and self._home_account == self.state.account:
+            # 19/12, vaga 2: o líder do grupo nunca tem o botão; com a viagem começada na
+            # cidade (depois de uma volta que falhou), não havia para onde voltar, e cada viagem
+            # seguinte começava na cidade também. A última caçada em que o vimos quebra a fila.
+            spot, last = self._home, " (a última em que o vi; a viagem começou fora de caçada)"
         if spot is not None and spot.op:
             async with self._ui_lock:
                 back = await self._hunt.return_to_hunt(spot)
                 await self._hunt.close_panel()
             if back.ok and await self._wait_hunt():
-                return await self._back(spot.where, cause)
+                return await self._back(spot.where + last, cause)
             why = back.why or "não entrou"
         self.active = False
         await self._save_spot(None)
@@ -1226,6 +1269,8 @@ class MineRunner:
 
     async def _save_spot(self, spot: HuntSpot | None) -> None:
         self._spot = spot
+        if spot is not None and spot.op:
+            self._home, self._home_account = spot, self.state.account
         self.state.return_to = spot.where if spot else ""
         await self._write()
 
@@ -1277,6 +1322,12 @@ class MineRunner:
                 portal = progress.get("portal")
                 self.state.portal = portal if portal in PORTALS else ""
                 self.state.live = progress.get("live") is True
+            home = raw.get("home")
+            if isinstance(home, dict) and isinstance(home.get("op"), str) and home["op"]:
+                self._home = HuntSpot(home["op"], str(home.get("dif") or ""),
+                                      str(home.get("name") or home["op"]),
+                                      spot_tab(home.get("tab")))  # fmt: skip
+                self._home_account = str(home.get("account") or "")
             spot = raw.get("spot")
             if isinstance(spot, dict) and isinstance(spot.get("op"), str):
                 self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
@@ -1337,6 +1388,8 @@ class MineRunner:
                 "account": s.account, "trip_account": self._trip_account,
                 "accounts": self._days, "now_until": self._now_until,
                 "spot": asdict(self._spot) if self._spot else None,
+                "home": ({**asdict(self._home), "account": self._home_account}
+                         if self._home else None),
                 "trip": {"tickets": s.tickets, "kept": s.kept, "downs": s.downs, "used": s.used,
                          "empty": s.empty, "ticket": s.ticket, "dropped": s.dropped,
                          "live": s.live, "portal": s.portal}}  # fmt: skip
