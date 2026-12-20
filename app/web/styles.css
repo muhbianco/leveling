@@ -157,6 +157,14 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .tk-game { color: var(--muted); font-size: 0.85rem; text-align: right; white-space: nowrap; }
 .tk-note { grid-column: 1 / -1; color: var(--muted); font-size: 0.85rem; }
 .tk.off { opacity: 0.55; }
+/* Cartas (20/12): a bolinha na cor da raridade da carta equipada. */
+.ck-r0 { --tk: #c9ccd3; }
+.ck-r1 { --tk: #4cc96f; }
+.ck-r2 { --tk: #4d9bf0; }
+.ck-r3 { --tk: #a45cf0; }
+.ck-r4 { --tk: #f0a13c; }
+.ck-r5 { --tk: #f0505e; }
+.ck-r6 { --tk: #3fd6d0; }
 .tk.live { border-color: var(--ok); box-shadow: inset 3px 0 0 var(--ok); }
 .warn-text { color: var(--warn); }
 details.how summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; margin-top: 12px; }

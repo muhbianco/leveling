@@ -450,3 +450,58 @@ async def test_the_fornalha_switch(tmp_path: Path) -> None:
         assert reloaded.flags.mine_boss is False
     finally:
         ledger.close()
+
+
+@dataclass
+class FakeCards:
+    woke: int = 0
+
+    def status(self) -> dict[str, Any]:
+        return {"state": "esperando", "reason": "", "shadows": []}
+
+    def wake(self) -> None:
+        self.woke += 1
+
+    async def run(self) -> None:
+        return None
+
+
+async def test_the_cards_switch_and_the_chosen_shadow(tmp_path: Path) -> None:
+    # Dono, 20/12: "uma toogle que faz o keeper a upar a carta de ataque mais 'proxima'" e "precisa
+    # ter uma caixa pra selecionar qual das sombras/cartas upar". A chave é rotina (só com o keeper
+    # ligado, desliga junto com ele); a escolha da sombra vale sempre.
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    ledger = Ledger.open(tmp_path / "market.db")
+    cards = FakeCards()
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=2,
+                            ledger=ledger, cards=cast(Any, cards))  # fmt: skip
+        status = routines.status()
+        assert status["flags"]["cards"] is False and status["flags"]["cards_target"] == ""
+        assert status["cards"]["state"] == "esperando"
+        with pytest.raises(KeeperOff):
+            await routines.set_flags(None, None, cards=True)
+        await routines.set_flags(None, None, cards_target="Formiga-Soldado")
+        assert flags.flags.cards_target == "Formiga-Soldado" and cards.woke == 1
+        assert store.events(1)[0].message == "Cartas: a sombra escolhida agora é Formiga-Soldado"
+        await store.set_power(True)
+        await routines.set_flags(None, None, cards=True)
+        assert flags.flags.cards and cards.woke == 2
+        assert store.events(1)[0].message == (
+            "Rotina de cartas ligada: sobe a carta de Formiga-Soldado"
+        )
+        await routines.set_flags(None, None, cards_target="")
+        assert store.events(1)[0].message == (
+            "Cartas: sem escolha, sobe a carta de ATK mais perto de subir"
+        )
+        await store.set_power(False)
+        assert not flags.flags.cards
+        assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: cartas"
+        bare = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=3, ledger=ledger)
+        assert bare.status()["cards"] is None
+        with pytest.raises(RoutineUnavailable):
+            await bare.set_flags(None, None, cards_target="Formiga-Soldado")
+    finally:
+        ledger.close()

@@ -1,4 +1,4 @@
-"""Chaves liga/desliga das rotinas do slot (mercado, masmorras, mina, lucro em ouro e o
+"""Chaves liga/desliga das rotinas do slot (mercado, masmorras, mina, cartas, lucro em ouro e o
 cérebro), gravadas em /data/slots/<n>/routines.json (600). Começam desligadas: ligar é sempre do
 dono, pelo painel."""
 
@@ -63,6 +63,12 @@ class Flags:
     # (segue o banner, desvia dos golpes, pega os sacos); desligada, os veios perto dela ficam de
     # lado, como antes.
     mine_boss: bool = False
+    # Cartas (20/12, dono: "nossa missao, eh dar upgrade no maximo de cartas de ataques equipadas
+    # possiveis" e "uma toogle que faz o keeper a upar a carta de ataque mais 'proxima'"): a chave
+    # da rotina e a sombra escolhida no painel ("precisa ter uma caixa pra selecionar qual das
+    # sombras/cartas upar"; vazio = a mais próxima de subir).
+    cards: bool = False
+    cards_target: str = ""
 
 
 GOLD_MAX = 10  # dourados por dia, no máximo (o seletor do painel)
@@ -97,6 +103,17 @@ def _old_ores(value: object) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
         return ORES
     return tuple(ore for ore in ORES if ore in value) or ORES
+
+
+CARDS_TARGET_MAX = 60  # o nome de uma espécie do jogo cabe com folga
+
+
+def _cards_target(value: object) -> str:
+    """O nome da sombra escolhida; outro valor (arquivo antigo, texto longo) é a mais próxima."""
+    if not isinstance(value, str):
+        return ""
+    name = " ".join(value.split())
+    return name if len(name) <= CARDS_TARGET_MAX else ""
 
 
 def _hour(value: object) -> int:
@@ -141,6 +158,8 @@ class FlagStore:
                 mine_gold_portal=_gold_portal(raw.get("mine_gold_portal")),
                 mine_hostile=raw.get("mine_hostile") is True,
                 mine_boss=raw.get("mine_boss") is True,
+                cards=raw.get("cards") is True,
+                cards_target=_cards_target(raw.get("cards_target")),
             )
 
     async def set(
@@ -159,6 +178,8 @@ class FlagStore:
         mine_gold_portal: str | None = None,
         mine_hostile: bool | None = None,
         mine_boss: bool | None = None,
+        cards: bool | None = None,
+        cards_target: str | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -182,6 +203,10 @@ class FlagStore:
                 else _gold_portal(mine_gold_portal),
                 mine_hostile=current.mine_hostile if mine_hostile is None else mine_hostile,
                 mine_boss=current.mine_boss if mine_boss is None else mine_boss,
+                cards=current.cards if cards is None else cards,
+                cards_target=current.cards_target
+                if cards_target is None
+                else _cards_target(cards_target),
             )
             if updated != current:
                 now = utcnow_iso()

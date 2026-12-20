@@ -157,6 +157,15 @@
             <span class="muted" id="mine-prio-title">Prioridade dos minérios</span>
             <ol class="ore-list" id="mine-prio"></ol>
           </div>
+          <!-- Cartas (20/12, dono: "uma toogle que faz o keeper a upar a carta de ataque mais
+               'proxima'" e "precisa ter uma caixa pra selecionar qual das sombras/cartas upar"). -->
+          <button type="button" id="routine-cards" class="toggle" aria-pressed="false"
+                  title="Funde as cartas livres para subir a carta equipada na sombra escolhida (ou a de ATK mais perto de subir) e equipa carta de ATK que cair numa sombra vazia">
+            <span class="knob"></span><span class="label">Cartas</span>
+          </button>
+          <label class="hour" for="cards-target">subir
+            <select id="cards-target" aria-label="Qual sombra tem a carta que sobe"></select>
+          </label>
           <!-- Não é rotina, é a moeda do lucro: a seta aponta para ela (dono, 02/12). -->
           <button type="button" id="routine-gold" class="toggle direction market-only">
             <span class="label">Lucro em</span>
@@ -227,6 +236,32 @@
             portais ligados (mesmo os que já foram hoje, se houver bilhete novo); sem bilhete,
             volta para a caçada. Portal sem bilhete na hora marcada só tenta de novo amanhã, com
             outra hora ou com o Minerar agora.</p>
+        </details>
+        <h2 class="section">Cartas <span class="badge" id="cards-state">…</span></h2>
+        <p class="reason" id="cards-reason"></p>
+        <h3 class="sub">Sombras e tentativas</h3>
+        <ul class="tickets-day" id="cards-list"></ul>
+        <dl>
+          <div><dt>Subindo agora</dt><dd id="cards-target-now">—</dd></div>
+          <div><dt>Próxima olhada</dt><dd id="cards-next">—</dd></div>
+          <div><dt>Fusões nesta sessão</dt><dd id="cards-done">—</dd></div>
+          <div class="wide"><dt>Última tentativa</dt><dd id="cards-last">—</dd></div>
+        </dl>
+        <details class="how">
+          <summary>Como as cartas funcionam</summary>
+          <p class="hint">A cada 30 minutos (e logo depois de ligar ou trocar a escolha) o keeper abre o
+            painel das cartas. Sombra sem carta com carta de ATK livre da espécie: equipa a melhor. Depois
+            sobe a carta da sombra escolhida em "subir" (na opção "a de ATK mais perto de subir", a carta
+            de ATK de raridade mais baixa; no empate, a da sombra de mais ATK): com 2 cartas livres da
+            mesma raridade e de área até 50 níveis abaixo da espécie da sombra, tira a carta da sombra,
+            funde e põe de volta a que saiu (a nova, se subiu; a mesma, se falhou). Sem esses 2
+            materiais, funde as cartas livres de raridade menor, três a três, até chegar neles. As cartas
+            livres de uma espécie que tem sombra nunca viram material. A animação da fusão é pulada. A
+            "tentativa N de 10" é a garantia do jogo, que é da passagem e não da carta (as falhas
+            seguidas de Épico → Lendário valem para todas as épicas; a 10ª seguida sai com 100%); o
+            keeper lê ao abrir o painel, quando há carta livre daquela raridade, e a cada fusão. As
+            tentativas do keeper contam as dele em cada sombra, na raridade de agora. A lista das sombras aparece depois da
+            primeira olhada. Com alguém na tela remota, a olhada espera.</p>
         </details>
         <p class="hint" id="dungeon-hint" hidden>Só com o keeper jogando. A rotina de masmorras
           gasta todas as chaves da bolsa (as de pedra primeiro), sai assim que o boss morre e

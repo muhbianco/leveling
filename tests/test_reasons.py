@@ -11,7 +11,8 @@ import pytest
 from app.reasons import TEXTS, explain, known, say
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = [ROOT / "app" / "routines" / "dungeon_ui.py", ROOT / "app" / "routines" / "mine_ui.py",
+ROUTINES = ROOT / "app" / "routines"
+SCRIPTS = [ROUTINES / "dungeon_ui.py", ROUTINES / "mine_ui.py", ROUTINES / "cards_ui.py",
            ROOT / "app" / "market" / "ui.py"]  # fmt: skip
 # As recusas: `{ok: false, why: '...'}`, `fail('...')`, `why = '...'` e os `Result(False, "...")`.
 FAILS = [

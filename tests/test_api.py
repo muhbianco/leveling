@@ -942,6 +942,8 @@ class FakeMarket:
         mine_hostile: bool | None = None,
         mine_boss: bool | None = None,
         confirm_leave: bool = False,
+        cards: bool | None = None,
+        cards_target: str | None = None,
     ) -> None:
         offs = {"mine": mine, "mine_blue": mine_blue, "mine_gold": mine_gold}
         if self.mine_live is not None and offs.get(self.mine_live) is False:
@@ -958,7 +960,8 @@ class FakeMarket:
             self.flags["mine_prio"] = mine_prio  # type: ignore[assignment]
         for key, value in (("mine_gold", mine_gold), ("mine_gold_count", mine_gold_count),
                            ("mine_gold_portal", mine_gold_portal),
-                           ("mine_hostile", mine_hostile), ("mine_boss", mine_boss)):  # fmt: skip
+                           ("mine_hostile", mine_hostile), ("mine_boss", mine_boss),
+                           ("cards", cards), ("cards_target", cards_target)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
@@ -1186,6 +1189,27 @@ def test_routines_switch_the_fornalha_fight(
     assert res.status_code == 200 and res.json()["flags"]["mine_boss"] is True
     bad = client.post("/api/routines", json={"mine_boss": "sim"}, headers=write(csrf))
     assert bad.status_code == 422 and market.flags["mine_boss"] is True
+
+
+def test_routines_switch_the_cards_and_choose_the_shadow(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    # Dono, 20/12: "uma toogle que faz o keeper a upar a carta de ataque mais 'proxima'" e "precisa
+    # ter uma caixa pra selecionar qual das sombras/cartas upar".
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    res = client.post("/api/routines", json={"cards": True, "cards_target": "Formiga-Soldado"},
+                      headers=write(csrf))  # fmt: skip
+    assert res.status_code == 200
+    assert market.flags["cards"] is True and market.flags["cards_target"] == "Formiga-Soldado"
+    res = client.post("/api/routines", json={"cards_target": ""}, headers=write(csrf))
+    assert res.status_code == 200 and market.flags["cards_target"] == ""
+    bad = client.post("/api/routines", json={"cards_target": "x" * 61}, headers=write(csrf))
+    assert bad.status_code == 422 and market.flags["cards_target"] == ""
 
 
 def test_routines_do_not_switch_on_with_the_keeper_off(

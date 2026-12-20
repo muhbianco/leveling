@@ -568,6 +568,7 @@ const ROUTINE_SWITCHES = [
   "routine-mine",
   "routine-mine-blue",
   "routine-mine-gold",
+  "routine-cards",
   "routine-brain",
   "routine-brain-auto",
 ];
@@ -667,6 +668,70 @@ function renderDungeons(d) {
   const done = Object.entries(d.done || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
   $("dungeon-done").textContent = done.length ? done.join(" · ") : "nenhuma";
   $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;
+}
+// Cartas (20/12, dono: "precisa ter uma caixa pra selecionar qual das sombras/cartas upar.
+// mostrar quantas tentativas ja tem cada selecao"): a caixa lista as sombras da última olhada,
+// com as tentativas do keeper; vazio = a de ATK mais perto de subir.
+const triesText = (n) => `${fmtInt(n)} ${n === 1 ? "tentativa" : "tentativas"}`;
+// A garantia do jogo é da passagem (Épico → Lendário vale para todas as épicas): "tentativa 5 de 10".
+const tryText = (s) =>
+  s.next_try ? (s.next_try >= s.of ? "a próxima é garantida" : `tentativa ${s.next_try} de ${s.of}`) : "garantia não lida";
+function renderCards(c, flags) {
+  const choice = (flags && flags.cards_target) || "";
+  const shadows = (c && c.shadows) || [];
+  const sel = $("cards-target");
+  const options = [["", "a de ATK mais perto de subir", false]];
+  for (const s of shadows) {
+    if (s.rank < 0) options.push([s.species, `${s.species} · sem carta`, true]);
+    else if (!s.passage) options.push([s.species, `${s.species} · ${s.rank_name} ${s.attr} (no topo)`, true]);
+    else options.push([s.species, `${s.species} · ${s.rank_name} ${s.attr} · ${tryText(s)}`, false]);
+  }
+  if (choice && !options.some(([v]) => v === choice)) options.push([choice, choice, false]);
+  const sig = JSON.stringify([options, choice]);
+  if (sel.dataset.sig !== sig && document.activeElement !== sel) {
+    sel.textContent = "";
+    for (const [value, label, disabled] of options) {
+      const opt = el("option", "", label);
+      opt.value = value;
+      opt.disabled = disabled && value !== choice;
+      sel.append(opt);
+    }
+    sel.value = choice;
+    sel.dataset.sig = sig;
+  }
+  const badge = $("cards-state");
+  const list = $("cards-list");
+  list.textContent = "";
+  if (!c) {
+    badge.textContent = "—";
+    badge.className = "badge off";
+    $("cards-reason").textContent = "";
+    return;
+  }
+  const [label, tone] = MARKET_STATES[c.state] || [c.state, "off"];
+  badge.textContent = label;
+  badge.className = `badge ${tone}`;
+  const off = !(flags && flags.cards);
+  $("cards-reason").textContent = c.reason || (off ? "chave Cartas desligada" : "");
+  for (const s of shadows) {
+    const picked = s.species === (c.target || "");
+    const li = el("li", `tk ck-r${s.rank}${picked ? " live" : ""}${s.rank < 0 ? " off" : ""}`);
+    const card = s.rank < 0 ? "sem carta" : `${s.rank_name} ${s.attr}`;
+    const keeper = `keeper: ${triesText(s.tries)}, ${fmtInt(s.ups)} subiu`;
+    const all = s.tries_all > s.tries ? ` (em todas as raridades: ${triesText(s.tries_all)})` : "";
+    const note = s.passage ? `${s.passage}: ${tryText(s)} · ${keeper}${all}` : "";
+    li.append(
+      el("span", "tk-name", s.species),
+      el("span", "tk-count", card),
+      el("span", "tk-game", s.atk ? `ATK ${fmtInt(s.atk)}` : ""),
+      el("span", "tk-note", note),
+    );
+    list.append(li);
+  }
+  $("cards-target-now").textContent = c.target ? `${c.target}${c.need ? ` · ${c.need}` : ""}` : "—";
+  $("cards-next").textContent = !off && c.next_at ? c.next_at : "—";
+  $("cards-done").textContent = `${fmtInt(c.fusions || 0)} (${fmtInt(c.ups || 0)} subiram)`;
+  $("cards-last").textContent = c.last || "—";
 }
 // Mina (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
 const RARE_NAMES = { "pedra-rubra": "rubra", "lagrima-lunar": "lunar", "ambar-profundo": "âmbar" };
@@ -1113,6 +1178,7 @@ async function refreshMarket() {
     setToggle("routine-mine-gold", !!current.routines.mine_gold);
     setToggle("mine-hostile", !!current.routines.mine_hostile);
     setToggle("mine-boss", !!current.routines.mine_boss);
+    setToggle("routine-cards", !!current.routines.cards);
     setMineGold(current.routines);
     setMineHour(current.routines.mine_hour);
     renderMinePrio();
@@ -1134,6 +1200,7 @@ async function refreshMarket() {
     turn.hidden = !holder;
     if (m.dungeons) renderDungeons(m.dungeons);
     if (m.mine) renderMine(m.mine);
+    renderCards(m.cards || null, current.routines);
     if (m.brain) renderBrain(m.brain);
     else $("brain").hidden = true;
     const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
@@ -1359,6 +1426,13 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-market").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.market);
     setRoutine("market", on);
+  });
+  $("routine-cards").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.cards);
+    setRoutine("cards", on);
+  });
+  $("cards-target").addEventListener("change", (event) => {
+    setRoutine("cards_target", event.target.value);
   });
   $("routine-dungeons").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.dungeons);

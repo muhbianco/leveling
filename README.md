@@ -212,6 +212,23 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     (`mine_hostile`; 18/12) põe o modo Hostil no portal vermelho, desligada é o Pacífico;
     **Lutar com a Fornalha** (`mine_boss`; 19/12) luta com a Fornalha Viva na Praça quando ela
     acorda (ver "Mina" abaixo).
+  - **Cartas** (`cards`, com a sombra em `cards_target`, vazio = a de ATK mais perto de subir;
+    20/12, dono: "uma toogle que faz o keeper a upar a carta de ataque mais 'proxima'" e "precisa
+    ter uma caixa pra selecionar qual das sombras/cartas upar. mostrar quantas tentativas ja tem
+    cada selecao"): a cada 30 min (e logo depois de ligar ou trocar a escolha) abre o painel das
+    cartas (dock CAÇADOR → Cartas). Sombra vazia com carta de ATK livre da espécie: equipa a
+    melhor. Com 2 cartas livres da raridade da carta-alvo, de área até 50 níveis abaixo da espécie
+    dela (a regra do jogo), tira a carta da sombra, funde (principal e os dois materiais escolhidos
+    pelo keeper, conferidos no altar; a animação é pulada) e põe de volta a que saiu; sem eles,
+    sobe as cartas livres de raridade menor, três a três, com a principal de área que ainda sirva
+    de material e os materiais de área mais baixa primeiro. Sem escolha, o alvo é a carta de ATK de
+    raridade mais baixa (no empate, a sombra de mais ATK). Cartas livres de espécie com sombra
+    nunca viram material. `cards.json` da vaga guarda o nível de área de cada espécie (lido na
+    busca do Álbum), as tentativas do keeper por sombra e raridade, a garantia de cada passagem
+    como o jogo mostrou (a 10ª tentativa seguida sai com 100%), as sombras da última olhada (a
+    caixa do painel) e a carta fora da sombra, que volta na olhada seguinte a um reinício no meio.
+    Até 30 fusões por olhada; segura a tela (o mercado pausa), espera a mina e as masmorras, e não
+    roda com alguém na tela remota.
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -222,7 +239,7 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     enchem.
 - **Keeper desligado, rotinas desligadas** (dono, 02/12: "quando eu desligar o jogo, tudo precisa
   desligar junto"): desligar o keeper (pelo painel, por erro ou porque a conta entrou em outro
-  aparelho) desliga mercado, masmorras, mina (vermelha e azul), cérebro e aplicar sozinho, com um
+  aparelho) desliga mercado, masmorras, mina (vermelha e azul), cartas, cérebro e aplicar sozinho, com um
   evento; a moeda do lucro, a hora da mina e os minérios ficam. Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
   travadas). No boot, um `routines.json` com rotina ligada e o keeper desligado também desliga.
 - **As duas não disputam a tela:** um lock único da página. Enquanto a rotina de masmorras gasta

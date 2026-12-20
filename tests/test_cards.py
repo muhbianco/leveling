@@ -1,0 +1,439 @@
+"""A rotina das cartas (20/12): o alvo, o plano das fusões e a sessão com um painel de mentira que
+segue as regras do jogo (3 cartas da mesma raridade, materiais de área até 50 abaixo da principal,
+a principal fica na falha; a carta equipada sai da sombra para fundir e volta)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.config import Settings
+from app.market.feed import MarketFeed
+from app.policy import Phase
+from app.routines.cards import (
+    CHECK_S,
+    MAX_FUSIONS,
+    CardRunner,
+    Fusion,
+    need_text,
+    pick_target,
+    plan,
+)
+from app.routines.cards_ui import Card, Fused, Read, Result, Screen, Shadow
+from app.routines.flags import FlagStore
+from app.state import StateStore
+
+# Os níveis de área lidos no Álbum em 20/12 (vaga 1).
+AREAS = {
+    "Aranha de Pedra": 40, "Rato Sombrio": 145, "Cavaleiro Demoníaco": 235, "Formiga-Soldado": 270,
+    "Demônio da Corte": 320, "Centopeia das Areias": 325, "Mastim de Magma": 380,
+    "Enguia da Aurora": 460, "Gárgula de Enxofre": 460, "Espectro da Nevasca": 465,
+    "Naga das Cinzas": 470, "Golem de Escória": 475, "Urso do Permafrost": 475,
+    "Cervo Astral": 485, "Guardião de Mármore": 490, "Relojoeiro Celeste": 495,
+    "Verme Ancestral": 500, "Oráculo Escamado": 505, "Serpe da Tempestade": 510,
+    "Tartaruga-Dragão": 515, "Draconato Guardião": 520, "Verdugo Acorrentado": 535,
+    "Colosso Oco": 540,
+}  # fmt: skip
+
+# As sombras da vaga 1 em 20/12 (ATK próprio de cada uma).
+SHADOWS = [
+    Shadow("Cavaleiro Demoníaco", 3, "ATK", 266797),
+    Shadow("Formiga-Soldado", 3, "ATK", 292855),
+    Shadow("Demônio da Corte", 2, "DEF", 136083),
+    Shadow("Centopeia das Areias", 3, "ATK", 180348),
+    Shadow("Mastim de Magma", 4, "ATK", 163453),
+    Shadow("Aranha de Pedra", -1, "", 203305),
+    Shadow("Cervo Astral", 3, "ATK", 105741),
+]
+
+
+def test_without_a_choice_the_lowest_attack_card_goes_first_the_strongest_shadow_on_a_tie() -> None:
+    # Quatro épicas de ATK: a Formiga tem mais ATK próprio (o mesmo % rende mais). O Demônio é
+    # raro, mas de DEF: fora da escolha automática.
+    target, why = pick_target(SHADOWS, "")
+    assert target is not None and target.species == "Formiga-Soldado" and why == ""
+    lower = [*SHADOWS, Shadow("Mastim de Magma", 1, "ATK", 10)]
+    assert pick_target(lower[-1:] + SHADOWS[:2], "")[0] == lower[-1]
+
+
+def test_the_chosen_shadow_wins_even_with_another_attribute() -> None:
+    assert pick_target(SHADOWS, "Demônio da Corte")[0] == SHADOWS[2]
+    assert pick_target(SHADOWS, "Mastim de Magma")[0] == SHADOWS[4]
+    assert pick_target(SHADOWS, "Aranha de Pedra") == (None, "Aranha de Pedra está sem carta na "
+                                                       "sombra")  # fmt: skip
+    none, why = pick_target(SHADOWS, "Rei da Ruína")
+    assert none is None and "não apareceu" in why
+    top = [Shadow("Formiga-Soldado", 6, "ATK", 1)]
+    assert pick_target(top, "Formiga-Soldado") == (None, "a carta de Formiga-Soldado já é Absoluto")
+    assert pick_target(top, "") == (None, "nenhuma carta de ATK equipada para subir")
+
+
+def test_two_free_cards_of_the_target_rarity_try_the_upgrade_with_the_lowest_areas() -> None:
+    free = [Card("Guardião de Mármore", 3, "ATK"), Card("Enguia da Aurora", 3, "DEF"),
+            Card("Colosso Oco", 3, "VIDA"), Card("Rato Sombrio", 3, "ATK"),
+            Card("Formiga-Soldado", 3, "VIDA")]  # fmt: skip
+    step = plan(SHADOWS[1], free, AREAS, SHADOWS)
+    # Rato Sombrio (145) fica abaixo da área 220 que a Formiga aceita; a Formiga livre é da sombra.
+    mats = (Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK"))
+    assert step == Fusion(Card("Formiga-Soldado", 3, "ATK"), mats, True)
+
+
+def test_without_the_two_materials_the_lower_cards_go_up_three_by_three() -> None:
+    free = [Card("Enguia da Aurora", 3, "ATK"), Card("Verdugo Acorrentado", 2, "DEF", qty=2),
+            Card("Rato Sombrio", 1, "VIDA"), Card("Colosso Oco", 1, "ATK"),
+            Card("Gárgula de Enxofre", 1, "DEF")]  # fmt: skip
+    # Só 2 raras: as incomuns sobem primeiro. A principal é a de área mais baixa que ainda serve
+    # para a Formiga (Gárgula 460; o Rato, 145, não serve). Os materiais aceitos pela Gárgula (área
+    # 410+): o Colosso, e o Rato fica de fora; só 2 cartas, nada a fundir na incomum.
+    assert plan(SHADOWS[1], free, AREAS, SHADOWS) is None
+    free.append(Card("Urso do Permafrost", 1, "ATK"))
+    step = plan(SHADOWS[1], free, AREAS, SHADOWS)
+    assert step == Fusion(Card("Gárgula de Enxofre", 1, "DEF"),
+                          (Card("Urso do Permafrost", 1, "ATK"), Card("Colosso Oco", 1, "ATK")),
+                          False)  # fmt: skip
+    # Pilha de 3 de uma carta só: principal e os dois materiais dela.
+    step = plan(SHADOWS[1], [Card("Serpe da Tempestade", 0, "ATK", qty=3)], AREAS, SHADOWS)
+    assert step is not None and not step.upgrade
+    assert step.materials == (Card("Serpe da Tempestade", 0, "ATK"),) * 2
+
+
+def test_the_cheap_target_takes_low_area_cards_and_the_panel_text() -> None:
+    aranha = Shadow("Aranha de Pedra", 0, "ATK", 203305)
+    free = [Card("Rato Sombrio", 0, "VIDA"), Card("Colosso Oco", 0, "DEF")]
+    shadows = [aranha, *SHADOWS[:2]]
+    # Aranha (área 40): tudo serve; o Rato vai primeiro (área mais baixa).
+    step = plan(aranha, free, AREAS, shadows)
+    assert step is not None and step.upgrade
+    assert step.materials == (Card("Rato Sombrio", 0, "VIDA"), Card("Colosso Oco", 0, "DEF"))
+    assert need_text(SHADOWS[1], free, AREAS, SHADOWS) == "0 de 2 épicas livres (área Nv 220+)"
+    assert need_text(aranha, free[:1], AREAS, shadows) == "1 de 2 comuns livres (área Nv 1+)"
+    # Espécie sem área lida: nada a planejar (o Álbum lê antes).
+    assert plan(SHADOWS[1], free, {}, SHADOWS) is None
+
+
+# --- a sessão ------------------------------------------------------------------------------------
+
+
+@dataclass
+class Clock:
+    now: float = 1_800_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class FakeSlot:
+    phase: Phase = Phase.JOGANDO
+    viewers: int = 0
+
+
+@dataclass
+class Panel:
+    """O painel de mentira: sombras, cartas livres, a garantia por passagem e o sorteio."""
+
+    shadows: dict[str, Shadow]
+    free: Counter[Card]
+    outcomes: list[bool] = field(default_factory=list)
+    passes: dict[int, int] = field(default_factory=dict)
+    screen_seq: list[Screen] = field(default_factory=list)
+    clear_closes: bool = True
+    equip_fails: int = 0
+    calls: list[str] = field(default_factory=list)
+    area_reads: list[list[str]] = field(default_factory=list)
+
+    async def screen(self) -> Screen:
+        return self.screen_seq.pop(0) if self.screen_seq else Screen()
+
+    async def clear(self) -> Result:
+        self.calls.append("clear")
+        if self.clear_closes:
+            self.screen_seq.clear()
+        return Result(True, "", ("fechou Jornal",))
+
+    async def read(self) -> Read:
+        self.calls.append("read")
+        free = [Card(c.species, c.rank, c.attr, n) for c, n in self.free.items() if n > 0]
+        # O painel mostra a garantia das passagens que têm carta livre (a principal de mentira).
+        seen = {c.rank: (self.passes.get(c.rank, 0), 10) for c in free}
+        return Read(Result(True), list(self.shadows.values()), free, seen)
+
+    async def areas(self, names: list[str]) -> tuple[Result, dict[str, int]]:
+        self.area_reads.append(names)
+        return Result(True), {n: AREAS[n] for n in names if n in AREAS}
+
+    async def fuse(self, principal: Card, materials: tuple[Card, Card]) -> Fused:
+        need = Counter([principal, *materials])
+        assert len({c.rank for c in need}) == 1, need
+        for c, n in need.items():
+            assert self.free[c] >= n, f"sem {c}"
+        for m in materials:
+            assert AREAS[m.species] >= AREAS[principal.species] - 50, m
+        rank = principal.rank
+        fails = self.passes.get(rank, 0)
+        up = self.outcomes.pop(0) if self.outcomes else True
+        up = up or fails + 1 >= 10
+        for m in materials:
+            self.free[m] -= 1
+        if up:
+            self.free[principal] -= 1
+            self.free[Card(principal.species, rank + 1, principal.attr)] += 1
+            self.passes[rank] = 0
+        else:
+            self.passes[rank] = fails + 1
+        self.calls.append(f"fuse:{principal.species}:{rank}:{'ok' if up else 'falha'}")
+        return Fused(True, "ok" if up else "falha", (80, 75, 70, 30, 20, 10)[rank], "", fails,
+                     fails + 1, 10)  # fmt: skip
+
+    async def unequip(self, species: str) -> Result:
+        s = self.shadows[species]
+        self.calls.append(f"remover:{species}")
+        if s.card:
+            self.free[Card(species, s.rank, s.attr)] += 1
+            self.shadows[species] = Shadow(species, -1, "", s.atk)
+        return Result(True)
+
+    async def equip(self, species: str, rank: int, attr: str) -> Result:
+        self.calls.append(f"equipar:{species}:{rank}:{attr}")
+        if self.equip_fails:
+            self.equip_fails -= 1
+            return Result(False, "nao_entrou")
+        c = Card(species, rank, attr)
+        if self.free[c] <= 0:
+            return Result(False, "sem_essa_carta")
+        self.free[c] -= 1
+        old = self.shadows[species]
+        self.shadows[species] = Shadow(species, rank, attr, old.atk)
+        return Result(True)
+
+    async def close(self) -> Result:
+        self.calls.append("fechar")
+        return Result(True)
+
+
+@dataclass
+class World:
+    runner: CardRunner
+    panel: Panel
+    flags: FlagStore
+    store: StateStore
+    clock: Clock
+    slot: FakeSlot
+    dir: Path
+    busy: list[str | None]
+
+
+def build(tmp_path: Path, free: list[Card], *, flags: str = '{"cards": true}',
+          shadows: list[Shadow] | None = None, **panel: Any) -> World:  # fmt: skip
+    settings = Settings(
+        market_emails="mear.mind@gmail.com", market_game_users="Mear", market_mode="live",
+        data_dir=tmp_path,
+    )  # fmt: skip
+    clock = Clock()
+    feed = MarketFeed(clock)
+    feed.view.hunter = "mear"
+    store = StateStore(tmp_path / "state.json")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "routines.json").write_text(flags, encoding="utf-8")
+    store_flags = FlagStore(tmp_path / "routines.json")
+    store_flags.load()
+    p = Panel({s.species: s for s in (shadows or SHADOWS)}, Counter(), **panel)
+    for c in free:
+        p.free[Card(c.species, c.rank, c.attr)] += c.qty
+    slot = FakeSlot()
+    busy: list[str | None] = [None]
+    runner = CardRunner(settings, None, slot, store, feed, store_flags, asyncio.Lock(),
+                        path=tmp_path / "cards.json", clock=clock, ui=p,
+                        busy_with=lambda: busy[0])  # fmt: skip
+    return World(runner, p, store_flags, store, clock, slot, tmp_path, busy)
+
+
+def events(w: World) -> list[str]:
+    return [e.message for e in reversed(w.store.events(100))]
+
+
+async def test_the_formiga_goes_up_and_comes_back_to_its_shadow(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")])
+    delay = await w.runner.tick()
+    assert w.panel.calls[:3] == ["read", "remover:Formiga-Soldado", "fuse:Formiga-Soldado:3:ok"]
+    assert w.panel.calls[3] == "equipar:Formiga-Soldado:4:ATK"
+    assert w.panel.calls[-1] == "fechar"
+    assert w.panel.shadows["Formiga-Soldado"].rank == 4
+    assert "Cartas: Formiga-Soldado subiu para Lendário (ATK, 30%)" in events(w)
+    # A próxima alvo é a Cavaleiro (épica de mais ATK depois da Formiga): sem materiais, espera.
+    st = w.runner.status()
+    assert st["state"] == "esperando" and st["target"] == "Cavaleiro Demoníaco"
+    assert st["need"] == "0 de 2 épicas livres (área Nv 185+)"
+    row = next(r for r in st["shadows"] if r["species"] == "Formiga-Soldado")
+    assert (row["rank_name"], row["tries"]) == ("Lendário", 0)
+    assert (row["tries_all"], row["ups_all"]) == (1, 1)
+    assert row["passage"] == "Lendário → Monarca"
+    saved = json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))
+    assert saved["tries"] == {"Formiga-Soldado": {"3": [1, 1]}} and saved["pending"] is None
+    assert saved["areas"]["Formiga-Soldado"] == 270 and len(saved["shadows"]) == 7
+    assert delay == 60.0 and st["next_at"]
+    # Nada novo: a olhada seguinte só depois de 30 min.
+    w.panel.calls.clear()
+    assert await w.runner.tick() == 60.0 and w.panel.calls == []
+    w.clock.now += CHECK_S
+    await w.runner.tick()
+    assert w.panel.calls[0] == "read"
+
+
+async def test_a_failed_try_puts_the_same_card_back_and_counts_the_guarantee(
+    tmp_path: Path,
+) -> None:
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Enguia da Aurora", 3, "ATK")],
+              outcomes=[False], passes={3: 3})  # fmt: skip
+    await w.runner.tick()
+    assert "equipar:Formiga-Soldado:3:ATK" in w.panel.calls
+    assert w.panel.shadows["Formiga-Soldado"].rank == 3
+    assert ("Cartas: Formiga-Soldado ficou no Épico (falhou com 30%; Épico → Lendário: próxima é "
+            "a tentativa 5 de 10)") in events(w)  # fmt: skip
+    row = next(r for r in w.runner.status()["shadows"] if r["species"] == "Formiga-Soldado")
+    assert (row["tries"], row["ups"]) == (1, 0)
+    assert row["guarantee"] == "próxima é a tentativa 5 de 10"
+    assert (row["next_try"], row["of"]) == (5, 10)
+    # As outras épicas mostram a mesma garantia: ela é da passagem, não da carta.
+    other = next(r for r in w.runner.status()["shadows"] if r["species"] == "Cervo Astral")
+    assert other["guarantee"] == "próxima é a tentativa 5 de 10" and other["tries"] == 0
+
+
+async def test_lower_cards_go_up_until_the_try_and_the_chosen_shadow_is_used(
+    tmp_path: Path,
+) -> None:
+    # Seis raras e a escolha no painel: Cervo Astral (área 485; materiais 435+). O Rato (145) não
+    # serve para o Cervo e fica.
+    free = [Card("Colosso Oco", 2, "DEF", qty=3), Card("Verme Ancestral", 2, "VIDA", qty=3),
+            Card("Rato Sombrio", 2, "ATK")]  # fmt: skip
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}',
+              outcomes=[True, True, False])  # fmt: skip
+    await w.runner.tick()
+    fuses = [c for c in w.panel.calls if c.startswith("fuse")]
+    assert fuses == ["fuse:Verme Ancestral:2:ok", "fuse:Colosso Oco:2:ok",
+                     "fuse:Cervo Astral:3:falha"]  # fmt: skip
+    assert w.panel.shadows["Cervo Astral"].rank == 3
+    assert w.panel.free[Card("Rato Sombrio", 2, "ATK")] == 1
+    assert "Cartas: 3 fusões nesta olhada (2 subiram): 2 de raras" in events(w)
+    assert w.runner.status()["fusions"] == 3 and w.runner.status()["ups"] == 2
+
+
+async def test_an_empty_shadow_gets_the_attack_card_that_dropped(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Aranha de Pedra", 0, "VIDA"), Card("Aranha de Pedra", 0, "ATK")])
+    await w.runner.tick()
+    assert w.panel.calls[:2] == ["read", "equipar:Aranha de Pedra:0:ATK"]
+    assert w.panel.shadows["Aranha de Pedra"] == Shadow("Aranha de Pedra", 0, "ATK", 203305)
+    assert "Cartas: carta Comum de ATK equipada na sombra Aranha de Pedra" in events(w)
+    # Agora ela é a mais perto de subir; a Aranha VIDA livre é da sombra e não vira material.
+    assert w.runner.status()["target"] == "Aranha de Pedra"
+    assert w.runner.status()["need"] == "0 de 2 comuns livres (área Nv 1+)"
+
+
+async def test_a_card_left_out_of_its_shadow_goes_back_on_the_next_look(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")],
+              outcomes=[False], equip_fails=1)  # fmt: skip
+    await w.runner.tick()
+    assert w.panel.shadows["Formiga-Soldado"].rank == -1
+    assert any("ficou fora da sombra" in e for e in events(w))
+    saved = json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))
+    assert saved["pending"] == {"species": "Formiga-Soldado", "attr": "ATK"}
+    # Reinício do keeper: a rotina nova lê o arquivo e põe a carta de volta antes de tudo.
+    again = build(tmp_path, [], shadows=list(w.panel.shadows.values()))
+    again.panel.free = w.panel.free
+    await again.runner.tick()
+    assert again.panel.calls[:2] == ["read", "equipar:Formiga-Soldado:3:ATK"]
+    assert again.panel.shadows["Formiga-Soldado"].rank == 3
+    assert "Cartas: a carta Épico de Formiga-Soldado voltou para a sombra" in events(again)
+    assert json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))["pending"] is None
+    # As áreas já lidas não voltam ao Álbum.
+    assert again.panel.area_reads == []
+
+
+async def test_the_session_waits_for_the_screen_and_never_answers_afk(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")])
+    w.slot.viewers = 1
+    await w.runner.tick()
+    assert w.panel.calls == [] and w.runner.status()["state"] == "esperando"
+    assert w.runner.status()["reason"] == "alguém na tela remota; as cartas esperam"
+    w.slot.viewers = 0
+    w.busy[0] = "o herói está na mina"
+    await w.runner.tick()
+    assert w.panel.calls == []
+    assert w.runner.status()["reason"] == "o herói está na mina; as cartas esperam"
+    w.busy[0] = None
+    w.panel.screen_seq = [Screen(afk=True)]
+    await w.runner.tick()
+    assert w.panel.calls == [] and w.runner.status()["state"] == "parado"  # nem abre o painel
+    # Janela que não fecha: espera sem fundir.
+    w.clock.now += 400
+    w.panel.calls.clear()
+    w.panel.clear_closes = False
+    w.panel.screen_seq = [Screen(windows=("INVENTÁRIO",)), Screen(windows=("INVENTÁRIO",))]
+    await w.runner.tick()
+    assert w.panel.calls == ["clear"]
+    assert w.runner.status()["reason"].startswith("janela aberta no jogo (INVENTÁRIO)")
+    # A janela que fecha: segue a olhada.
+    w.clock.now += 400
+    w.panel.calls.clear()
+    w.panel.clear_closes = True
+    w.panel.screen_seq = [Screen(windows=("JORNAL",))]
+    await w.runner.tick()
+    assert w.panel.calls[:2] == ["clear", "read"]
+    assert "Cartas: janelas do jogo: fechou Jornal" in events(w)
+
+
+async def test_switching_off_stops_and_switching_on_or_choosing_looks_right_away(
+    tmp_path: Path,
+) -> None:
+    w = build(tmp_path, [], flags="{}")
+    await w.runner.tick()
+    assert w.panel.calls == [] and w.runner.status()["state"] == "parado"
+    assert w.runner.status()["reason"] == "chave Cartas desligada no painel"
+    await w.flags.set(cards=True)
+    await w.runner.tick()
+    assert w.panel.calls[0] == "read"
+    w.panel.calls.clear()
+    await w.runner.tick()
+    assert w.panel.calls == []  # dentro dos 30 min
+    await w.flags.set(cards_target="Mastim de Magma")
+    await w.runner.tick()
+    assert w.panel.calls[0] == "read" and w.runner.status()["target"] == "Mastim de Magma"
+
+
+async def test_a_long_look_stops_at_the_ceiling_and_comes_back_soon(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Colosso Oco", 0, "DEF", qty=3 * (MAX_FUSIONS + 5))],
+              shadows=[Shadow("Formiga-Soldado", 3, "ATK", 1)])  # fmt: skip
+    delay = await w.runner.tick()
+    assert sum(c.startswith("fuse") for c in w.panel.calls) == MAX_FUSIONS
+    assert w.runner.status()["reason"] == "pausa no teto da olhada; continua em 1 min"
+    assert delay == 60.0
+    w.clock.now += 61
+    await w.runner.tick()
+    assert sum(c.startswith("fuse") for c in w.panel.calls) > MAX_FUSIONS
+
+
+@pytest.mark.parametrize("raw", ['{"cards_target": 3}', '{"cards_target": "' + "x" * 61 + '"}'])
+def test_an_odd_choice_in_the_file_means_the_closest(tmp_path: Path, raw: str) -> None:
+    path = tmp_path / "routines.json"
+    path.write_text(raw, encoding="utf-8")
+    store = FlagStore(path)
+    store.load()
+    assert store.flags.cards_target == "" and store.flags.cards is False
+
+
+async def test_the_cards_switch_and_choice_survive_a_restart(tmp_path: Path) -> None:
+    path = tmp_path / "routines.json"
+    store = FlagStore(path)
+    store.load()
+    after = await store.set(cards=True, cards_target="  Formiga-Soldado ")
+    assert after.cards and after.cards_target == "Formiga-Soldado"
+    again = FlagStore(path)
+    again.load()
+    assert again.flags.cards and again.flags.cards_target == "Formiga-Soldado"
+    assert (await again.set(cards_target="")).cards_target == ""

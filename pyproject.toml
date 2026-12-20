@@ -26,6 +26,7 @@ known-first-party = ["app", "tests"]
 # JS embutido (funções que rodam na página do jogo): linhas longas dentro das strings.
 "app/market/ui.py" = ["E501"]
 "app/routines/dungeon_ui.py" = ["E501"]
+"app/routines/cards_ui.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"
