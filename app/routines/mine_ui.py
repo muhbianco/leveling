@@ -666,7 +666,13 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
       .find((b) => /^USAR DOURADO$/i.test(text(b)));
     if (use) {
       use.click();
-      await sl(1500);
+      // 20/12 (vaga 2: o dourado comprado e 4 Entrar sem entrar): desde 19/12 o Entrar do jogo
+      // anima e só pede a entrada 1,7 s depois do clique, e só com o painel aberto (o `onClose`
+      // do painel desliga o pedido). O keeper esperava 1,5 s e fechava o painel: a entrada nunca
+      // saía. Agora espera o jogo fechar o painel (entrou), outra confirmação ou 5 s.
+      const other = () => asks().filter((m) => !/BILHETE DOURADO/i.test(m.innerText));
+      await sl(500);
+      for (let i = 0; i < 18 && vis(panel()) && !other().length; i += 1) await sl(250);
       ask = asks();
     }
   }

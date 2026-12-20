@@ -298,6 +298,56 @@ def test_gold_ticket_is_used_only_when_asked(tmp_path: Path) -> None:
     assert out["log"][-3:] == ["bilhete:gold", "entrar:pvp:2:gold", "usar-dourado"]
 
 
+# 20/12: desde 19/12 o Entrar do jogo anima e só pede a entrada 1,7 s depois do clique, e só com o
+# painel aberto (o `onClose` do painel desliga o pedido); o keeper fecha o painel quando o script
+# volta. Relógio de mentira: os `sl` do script e o tempo do jogo andam juntos.
+_CLOCK = """
+let now = 0;
+let seq = 0;
+const timers = [];
+globalThis.setTimeout = (f, ms) => { timers.push({at: now + (ms || 0), seq: seq++, f}); return 0; };
+const pump = () => new Promise((done) => {
+  const step = () => {
+    if (!timers.length) { done(); return; }
+    timers.sort((a, b) => a.at - b.at || a.seq - b.seq);
+    const t = timers.shift();
+    now = t.at;
+    t.f();
+    setImmediate(step);
+  };
+  setImmediate(step);
+});
+use.onclick = () => {
+  log.push('usar-dourado');
+  st.modal = null;
+  setTimeout(() => {
+    if (!st.panelOpen) { log.push('jogo:painel-fechado'); return; }
+    st.gold -= 1;
+    st.entered = true;
+    st.panelOpen = false;
+    log.push('jogo:entrou');
+  }, 1700);
+};
+"""
+
+
+def test_gold_waits_for_the_game_to_send_the_entry(tmp_path: Path) -> None:
+    # 20/12, vaga 2: o dourado comprado e 4 Entrar sem entrar. O keeper fechava o painel 1,5 s
+    # depois do "USAR DOURADO", antes de o jogo pedir a entrada.
+    arg = json.dumps({"benign": "CHAVE LIBERADA", "portal": "red", "gold": True, "buy": True,
+                      "maxPrice": mine_ui.GOLD_PRICE_MAX, "commons": ["red"],
+                      "resume": False, "aside": True})  # fmt: skip
+    driver = (
+        f"let r = null;\n({mine_ui.ENTER_JS})({arg})"
+        ".then((x) => { r = x; log.push('keeper:fecha'); st.panelOpen = false; });\n"
+        "pump().then(() => console.log(JSON.stringify({r, log, st})));\n"
+    )
+    out = _run(tmp_path, _PANEL + _NO_DAILY + _CLOCK + driver)
+    assert out["r"]["ok"] is True
+    assert out["log"][-3:] == ["usar-dourado", "jogo:entrou", "keeper:fecha"]
+    assert out["st"]["entered"] is True and out["st"]["gold"] == 1
+
+
 def test_gold_is_bought_with_diamonds_only_when_missing(tmp_path: Path) -> None:
     out = _enter(tmp_path, _NO_DAILY + "st.panelOpen = true; st.gold = 0;", "blue", gold=True)
     assert out["log"] == ["aba:entrar", "comprar?", "COMPROU", "bilhete:gold",

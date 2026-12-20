@@ -760,6 +760,11 @@ class MineRunner:
         if entered.why == "sem_compra":
             # O jogo não deixa comprar (botão desligado ou sumido): nada a tentar hoje.
             return "sem dourado e o jogo não deixou comprar"
+        if entered.why == "compra_falhou":
+            # Cliquei em COMPRAR e o dourado não apareceu no painel: tentar de novo compraria outro
+            # (19/12, vaga 3: 3 compras seguidas, uma por tentativa). O comprado, se chegar, é
+            # usado na próxima viagem sem compra.
+            return "comprei o dourado e ele não apareceu no painel; não compro outro nesta viagem"
         return ""
 
     def _gold_today(self) -> int:

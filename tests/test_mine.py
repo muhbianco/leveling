@@ -80,6 +80,8 @@ class Game:
     discard_calls: list[tuple[bool, dict[str, Any]]] = field(default_factory=list)
     diamonds: int = 0
     gold_price: int = 10
+    # COMPRAR clicado e o Dourado não sobe no painel (19/12, vaga 3): os diamantes saem igual.
+    gold_lost: bool = False
     ticket_s: float = 3600.0
     downs: list[float] = field(default_factory=list)
     afk: bool = False
@@ -237,6 +239,11 @@ class Game:
                         return {"ok": False, "why": "preco_mudou", "detail": money}
                     if self.diamonds < self.gold_price:
                         return {"ok": False, "why": "sem_diamante", "detail": money}
+                    if self.gold_lost:
+                        self.diamonds -= self.gold_price
+                        self.calls.append("buy-gold")
+                        paid = [str(self.diamonds), str(self.gold_price), str(self.gold_price)]
+                        return {"ok": False, "why": "compra_falhou", "detail": paid}
                     self.diamonds -= self.gold_price
                     self.gold_tickets += 1
                     bought = self.gold_price
@@ -1408,6 +1415,19 @@ async def test_gold_without_diamonds_is_skipped(make: Any) -> None:
     trip = w.runner.state.last_trip
     assert trip["used"] == {"red": 1} and trip["tried"] == {"gold": 4}
     assert w.game.hunting == "op-7"
+
+
+async def test_a_gold_bought_that_does_not_show_is_not_bought_again(make: Any) -> None:
+    # 19/12, vaga 3: "comprei 1 bilhete dourado por 10 diamantes" + compra_falhou três vezes, uma
+    # compra por tentativa.
+    w = make(flags='{"mine_gold": true}', red_tickets=0, diamonds=50, gold_lost=True,
+             ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls.count("buy-gold") == 1 and w.game.diamonds == 40
+    assert "Mina: comprei 1 bilhete dourado por 10 diamantes" in events(w)
+    assert ("Mina: comprei o dourado e ele não apareceu no painel; não compro outro nesta "
+            "viagem") in events(w)  # fmt: skip
 
 
 async def test_gold_price_above_ten_is_not_bought(make: Any) -> None:

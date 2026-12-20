@@ -288,6 +288,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     com o saldo de diamante do HUD cobrindo o preço e o preço até 10 (mais caro: não compra). O
     Entrar com ele pede "USAR O BILHETE DOURADO?": a rotina confirma "USAR DOURADO" só quando foi
     ela que escolheu o dourado. Sem diamante, o dourado fica para amanhã e a viagem volta.
+    Depois do "USAR DOURADO" a rotina espera o jogo fechar o painel (até 5 s): desde 19/12 o
+    Entrar do jogo só pede a entrada 1,7 s depois do clique e só com o painel aberto (20/12, vaga
+    2: fechado em 1,5 s, o dourado comprado não entrou). Comprado e sem aparecer no painel
+    (`compra_falhou`), não compra outro na mesma viagem (19/12, vaga 3: 3 compras seguidas).
     Dono, 17/12: "enquanto houver tickets comuns, o keeper nao consome nem compra dourado" e
     "as toogles devem ser isoladas": com bilhete do dia sobrando num portal de chave ligada
     (um que não entrou), o dourado fica guardado e a viagem volta; o aviso do próprio jogo
