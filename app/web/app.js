@@ -621,6 +621,38 @@ function mineLive() {
   return { flag: n.ticket_flag, portal: PORTAL_NAMES[n.portal] || "", minutes };
 }
 
+// O erro de uma chave aparece logo abaixo dela e entra na tela (20/12, dono: "não houve feedback
+// nenhum. o erro fica escondido no console"): no fim da lista, longe da chave, ficava fora da tela.
+const ROUTINE_ANCHORS = {
+  market: "routine-market",
+  materials: "routine-materials",
+  dungeons: "dungeon-turn",
+  mine: "routine-mine",
+  mine_blue: "routine-mine-blue",
+  mine_hostile: "mine-hostile",
+  mine_boss: "mine-boss",
+  mine_gold: "routine-mine-gold",
+  mine_gold_count: "mine-gold-count",
+  mine_gold_portal: "mine-gold-count",
+  mine_hour: "mine-hour",
+  mine_prio: "mine-prio",
+  cards: "routine-cards",
+  cards_target: "cards-target",
+  gold_profit: "routine-gold",
+  brain: "routine-brain",
+  brain_auto: "routine-brain-auto",
+};
+
+function showRoutineError(key, message) {
+  const el = $("routines-error");
+  const target = ROUTINE_ANCHORS[key] ? $(ROUTINE_ANCHORS[key]) : null;
+  // Os seletores ficam dentro de um rótulo (ou da lista de minérios): o erro vem depois dele.
+  const anchor = target ? target.closest(".actions > *") : null;
+  if (anchor && el.previousElementSibling !== anchor) anchor.after(el);
+  showError("routines-error", message);
+  if (message) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 async function setRoutine(key, on, confirmLeave = false) {
   showError("routines-error", "");
   const live = mineLive();
@@ -648,26 +680,28 @@ async function setRoutine(key, on, confirmLeave = false) {
     }
     if (body.detail === "cartas_ocupado") {
       // Cartas (20/12, dono: "não funciona se o heroi estiver fazendo masmorra ou mina").
-      showError("routines-error", `As cartas não começaram: ${body.reason || "o herói está ocupado"}.`);
+      showRoutineError(key, `As cartas não começaram: ${body.reason || "o herói está ocupado"}.`);
     } else if (body.detail === "keeper_desligado") {
       // Desligou o keeper, tudo desligou junto (02/12): rotina só liga com ele ligado.
-      showError("routines-error", "Ligue o keeper primeiro: com ele desligado as rotinas ficam desligadas.");
-    } else {
+      showRoutineError(key, "Ligue o keeper primeiro: com ele desligado as rotinas ficam desligadas.");
+    } else if (body.detail === "masmorra_em_uso") {
       // Só uma instância faz masmorra por vez: a que ligou primeiro tem a vez.
       const instance = body.instance || null;
-      showError(
-        "routines-error",
+      showRoutineError(
+        key,
         instance
-          ? `A masmorra está ligada na instância ${instance}. Só uma por vez: espere ela desligar.`
-          : "A masmorra está ligada em outra instância. Só uma por vez.",
+          ? `Não ligou: a masmorra está ligada na instância ${instance}. Só uma por vez: espere ela desligar.`
+          : "Não ligou: a masmorra está ligada em outra instância. Só uma por vez.",
       );
+    } else {
+      showRoutineError(key, "Não foi possível mudar a rotina. Tente de novo.");
     }
     marketSig = "";
     await refreshMarket();
     return;
   }
   if (!res.ok) {
-    showError("routines-error", "Não foi possível mudar a rotina. Tente de novo.");
+    showRoutineError(key, "Não foi possível mudar a rotina. Tente de novo.");
     return;
   }
   marketSig = "";
@@ -819,7 +853,7 @@ function changeMinePrio(ore, act) {
   else if (act === "down" && i >= 0 && i < prio.length - 1) [next[i], next[i + 1]] = [next[i + 1], next[i]];
   else return;
   if (!next.length) {
-    showError("routines-error", "Deixe pelo menos um minério ligado.");
+    showRoutineError("mine_prio", "Deixe pelo menos um minério ligado.");
     return;
   }
   setRoutine("mine_prio", next);
@@ -860,11 +894,11 @@ async function mineNow() {
       body = {};
     }
     if (body.detail === "mina_agora_recusada" && body.reason) {
-      showError("routines-error", `Não deu para minerar agora: ${body.reason}.`);
+      showRoutineError("mine_hour", `Não deu para minerar agora: ${body.reason}.`);
     } else if (body.detail === "keeper_desligado") {
-      showError("routines-error", "Ligue o keeper primeiro: com ele desligado a mina não sai.");
+      showRoutineError("mine_hour", "Ligue o keeper primeiro: com ele desligado a mina não sai.");
     } else {
-      showError("routines-error", "Não foi possível pedir a mina agora. Tente de novo.");
+      showRoutineError("mine_hour", "Não foi possível pedir a mina agora. Tente de novo.");
     }
   }
   marketSig = "";
@@ -1220,9 +1254,12 @@ async function refreshMarket() {
     $("dungeon-hint").hidden = hasMarket;
     const holder = m.dungeon_turn && m.dungeon_turn.blocked_by;
     const turn = $("dungeon-turn");
-    turn.textContent = holder
-      ? `Masmorra ligada na instância ${holder}: só uma por vez. Esta espera a vez.`
-      : "";
+    // Com a chave desta ligada, ela espera; desligada, só liga quando a outra desligar.
+    turn.textContent = !holder
+      ? ""
+      : current.routines.dungeons
+        ? `Masmorra ligada na instância ${holder}: só uma por vez. Esta espera a vez.`
+        : `A vez das masmorras é da instância ${holder}: esta só liga quando ela desligar.`;
     turn.hidden = !holder;
     if (m.dungeons) renderDungeons(m.dungeons);
     if (m.mine) renderMine(m.mine);

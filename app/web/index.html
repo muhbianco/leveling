@@ -122,6 +122,8 @@
           <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
             <span class="knob"></span><span class="label">Masmorras</span>
           </button>
+          <!-- De quem é a vez, logo abaixo da chave (20/12: no fim da lista ninguém via). -->
+          <p class="reason" id="dungeon-turn" hidden></p>
           <button type="button" id="routine-mine" class="toggle" aria-pressed="false"
                   title="Na viagem do dia, todos os bilhetes vermelhos da mina">
             <span class="knob"></span><span class="label">Mina vermelha</span>
@@ -192,8 +194,8 @@
         </div>
         <p class="hint" id="routines-off" hidden>Keeper desligado: as rotinas desligaram junto e
           voltam como estavam quando ele religar.</p>
-        <p class="error" id="routines-error" hidden></p>
-        <p class="reason" id="dungeon-turn" hidden></p>
+        <!-- O app.js põe o erro logo abaixo da chave que o causou. -->
+        <p class="error" id="routines-error" role="alert" hidden></p>
         <h2 class="section">Masmorras <span class="badge" id="dungeon-state">…</span></h2>
         <p class="reason" id="dungeon-reason"></p>
         <dl>
