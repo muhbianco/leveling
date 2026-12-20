@@ -1,6 +1,8 @@
 """O altar das cartas no node com um painel de mentira (como visto em 20/12): a principal pedida, os
 materiais que o jogo preenche sozinho trocados pelos escolhidos, a conferência antes do FUNDIR e a
-animação pulada."""
+animação pulada. A carta como o jogo a desenha (`W` do painel): o nome em `.ctCardNome`, o atributo
+no fim de `.ctCardStat` e o `title` que muda com o lugar (no altar, "Tirar do altar"; na folha de
+equipar, nenhum)."""
 
 from __future__ import annotations
 
@@ -28,7 +30,13 @@ globalThis.PointerEvent = class { constructor(type) { this.type = type; } };
 const used = (st) => (game.p === st ? 1 : 0) + game.m.filter((x) => x === st).length;
 const cardEl = (st, where) => ({
   className: 'ctCard ctR' + st.rank + ' ctEst-livre' + (where === 'slot' ? ' ctSlotCarta' : ''),
-  title: RANKS[st.rank][0] + RANKS[st.rank].slice(1).toLowerCase() + ' · +9% ' + st.attr,
+  title: where === 'slot' ? 'Tirar do altar'
+    : RANKS[st.rank][0] + RANKS[st.rank].slice(1).toLowerCase() + ' · +9% ' + st.attr,
+  querySelector: (sel) => {
+    if (sel === '.ctCardNome') return {textContent: st.species};
+    if (sel === '.ctCardStat') return {lastElementChild: {textContent: st.attr}};
+    throw new Error('seletor na carta: ' + sel);
+  },
   get innerText() {
     return RANKS[st.rank] + '\n' + st.species + '\n+9%\n' + st.attr
       + (where === 'pick' && st.qty > 1 ? '\n\u00d7' + st.qty : '');
@@ -301,3 +309,70 @@ def test_the_read_takes_rarity_attribute_and_attack_of_each_shadow(tmp_path: Pat
     ]
     assert out["r"]["free"] == [{"species": "Verdugo Acorrentado", "rank": 1, "attr": "DEF",
                                  "qty": 3}]  # fmt: skip
+
+
+# A folha "Equipar carta" de uma sombra vazia: as cartas livres da espécie, sem `title` (20/12).
+_EQUIP_DOM = r"""
+const log = [];
+const box = (on) => ({width: on ? 100 : 0});
+let equipped = null;
+let open = false;
+const shadow = {
+  get className() { return 'ctSombra' + (equipped ? ' ctSombraCom ctB' + equipped : ''); },
+  classList: {contains: (c) => shadow.className.split(' ').includes(c)},
+  get innerText() {
+    return 'Aranha de Pedra\nGENERAL\nNv 553\n' + (equipped ? 'Trocar' : 'Equipar carta');
+  },
+  querySelectorAll: () => [{innerText: 'Equipar carta', disabled: false,
+    click: () => { log.push('Equipar carta'); open = true; }}],
+};
+const sheetCard = (rank, attr) => ({
+  className: 'ctCard ctR' + rank + ' ctEst-livre', title: '',
+  innerText: 'INCOMUM\nAranha de Pedra\n+4,5%\n' + attr + '\nCaverna de Pedra',
+  classList: {contains: () => false},
+  querySelector: (sel) => {
+    if (sel === '.ctCardNome') return {textContent: 'Aranha de Pedra'};
+    if (sel === '.ctCardStat') return {lastElementChild: {textContent: attr}};
+    throw new Error('seletor na carta: ' + sel);
+  },
+  click: () => { log.push('escolheu:' + rank + ':' + attr); equipped = rank; open = false; },
+});
+const cards = [sheetCard(1, 'DEF'), sheetCard(1, 'ATK')];
+const sheet = {
+  getBoundingClientRect: () => box(true),
+  querySelector: (sel) => (sel === '.ctEscolhaGrade' ? {} : null),
+  querySelectorAll: (sel) => (sel === 'button.ctCard' ? cards : [...cards]),
+};
+const sombras = {innerText: 'SOMBRAS',
+  classList: {contains: (c) => c === 'ctAbaBtn' || c === 'on'}};
+const win = {
+  querySelectorAll: (sel) => {
+    if (sel === 'button.ctAbaBtn') return [sombras];
+    if (sel === '.ctSombra') return [shadow];
+    throw new Error('seletor na janela: ' + sel);
+  },
+};
+globalThis.document = {
+  querySelector: (sel) => (sel === '.slWin.slPanel-cartas' ? win : null),
+  querySelectorAll: (sel) => (sel === '.slModal' && open ? [sheet] : []),
+};
+"""
+
+
+def test_the_equip_sheet_finds_the_card_without_a_title(tmp_path: Path) -> None:
+    assert NODE is not None
+    source = tmp_path / "equip.js"
+    arg = {"species": "Aranha de Pedra", "rank": 1, "attr": "ATK"}
+    source.write_text(
+        _EQUIP_DOM + f"\n({cards_ui.EQUIP_JS})({json.dumps(arg)}).then((r) => console.log("
+        "JSON.stringify({r, log})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-1200:]
+    out = json.loads(result.stdout.strip().splitlines()[-1])
+    # A de ATK, não a primeira da folha (a de DEF).
+    assert out["log"] == ["Equipar carta", "escolheu:1:ATK"]
+    assert out["r"] == {"ok": True, "rank": 1}

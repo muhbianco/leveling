@@ -39,12 +39,23 @@ _COMMON = r"""
   const flat = (e) => (e.innerText || '').replace(/\s+/g, ' ').trim();
   const num = (re, cls) => { const m = (cls || '').match(re); return m ? Number(m[1]) : -1; };
   const cardRank = (c) => num(/\bctR(\d)\b/, c.className);
-  const card = (c) => ({
-    species: lines(c)[1] || '',
-    rank: cardRank(c),
-    attr: (c.title || '').trim().split(/\s+/).pop() || '',
-    qty: Math.max(1, num(/\u00d7\s*(\d+)/, c.innerText || '')),
-  });
+  // O nome e o atributo vêm da própria carta (`.ctCardNome`; `.ctCardStat` termina no rótulo ATK,
+  // DEF ou VIDA): o jogo desenha a mesma carta no seletor, no altar e na folha de equipar, mas o
+  // `title` muda (no altar é o "tirar"; na folha não há). 20/12: lido pelo title, a principal no
+  // altar nunca batia ("o altar não ficou com a carta principal pedida").
+  const cardTxt = (e) => ((e && (e.textContent || e.innerText)) || '').trim();
+  const cardPart = (c, sel) => (c.querySelector ? c.querySelector(sel) : null);
+  const card = (c) => {
+    const nome = cardPart(c, '.ctCardNome');
+    const stat = cardPart(c, '.ctCardStat');
+    return {
+      species: nome ? cardTxt(nome) : (lines(c)[1] || ''),
+      rank: cardRank(c),
+      attr: stat ? cardTxt(stat.lastElementChild)
+        : ((c.title || '').trim().split(/\s+/).pop() || ''),
+      qty: Math.max(1, num(/\u00d7\s*(\d+)/, c.innerText || '')),
+    };
+  };
   const same = (c, want) => {
     if (!c || !want) return false;
     const k = card(c);
