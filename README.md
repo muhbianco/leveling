@@ -32,13 +32,20 @@ para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores lib
 
 ## Acesso à tela remota de outro jogador (`app/access.py`)
 
-Os admins (`ADMIN_EMAILS`) veem, no painel, o card "Instâncias dos outros jogadores". Quem está
-só em `PLAYER_EMAILS` vê só a própria instância. Há dois modos, e os dois pedem **tempo** (1 h,
-4 h, 12 h ou sempre aberto) e **motivo**.
+Papéis (dono, 20/12/2026):
+
+- **Dono** (o primeiro de `ADMIN_EMAILS`, vaga 1): é admin e o único com mercado e cérebro.
+- **Admin** (`ADMIN_EMAILS`, vagas 2 e 3): vê o card "Instâncias dos outros jogadores", pede acesso
+  e entra pelos dois modos abaixo.
+- **Jogador** (`PLAYER_EMAILS`, vaga 4): vê o mesmo card e pede acesso como o admin, mas **só
+  entra pelo pedido que o dono aceitou**. "Abrir minha instância" nunca o cobre, nem "para todos":
+  ele não vê esse acesso, não é avisado e não aparece em "Para quem".
+
+Há dois modos, e os dois pedem **tempo** (1 h, 4 h, 12 h ou sempre aberto) e **motivo**.
 
 **Pedir acesso** (quem quer ver):
 
-1. **Pedido.** O admin clica em "Pedir acesso", escolhe o tempo e escreve o motivo. O keeper manda
+1. **Pedido.** O admin ou o jogador clica em "Pedir acesso", escolhe o tempo e escreve o motivo. O keeper manda
    ao WhatsApp do dono da instância (`PLAYER_PHONES`) um convite
    `https://leveling.muhbianco.com.br/acesso/<token>`, que vale **4 h**.
    - O envio é pela WuzAPI, na sessão do MegaPromoOz (a mesma do sesi-vagas).
@@ -53,9 +60,10 @@ só em `PLAYER_EMAILS` vê só a própria instância. Há dois modos, e os dois 
 
 **Abrir minha instância** (o dono, por conta própria):
 
-- No card "Acesso à sua instância", o dono escolhe para quem (um jogador ou **todos**), o tempo e o
+- No card "Acesso à sua instância", o dono escolhe para quem (um admin ou **todos**), o tempo e o
   motivo. Quem recebe é avisado no WhatsApp.
-- "Todos os jogadores" vale para qualquer admin, inclusive quem entrar depois.
+- "Todos os jogadores" vale para qualquer admin, inclusive quem entrar depois. Para o jogador, não:
+  o pedido pendente dele continua com o dono.
 - Abrir de novo para o mesmo destino troca o tempo e o motivo.
 
 **Fim.** O acesso cai quando:
@@ -226,7 +234,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   remota, com chave sobrando, desliga a chave das masmorras.
 - **Masmorras nas outras vagas (01/12):** toda vaga tem a chave "Masmorras" no próprio painel,
   ligada pelo jogador da vaga (sem a lista `MARKET_GAME_USERS`); mercado, lucro em ouro e cérebro
-  seguem só nos slots de `MARKET_EMAILS`. Só uma vaga faz masmorra por vez (dono: "a chave que
+  seguem só na vaga do dono (o primeiro de `ADMIN_EMAILS`, que também precisa estar em
+  `MARKET_EMAILS`; outro e-mail na lista é ignorado com aviso no log, 20/12). Só uma vaga faz masmorra por vez (dono: "a chave que
   ligar primeiro, bloqueia o outro slot", `app/routines/turn.py`): ligar com a vez de outra vaga dá
   409 `masmorra_em_uso` com a instância, e a rotina confere a vez antes de clicar. A vez volta quando
   a chave desliga (no painel ou sozinha, no fim das chaves).

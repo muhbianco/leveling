@@ -82,7 +82,7 @@ SLOT_ERROR_STATUS = {
 }
 # Idem para o acesso à tela remota de outra instância (AccessError.code).
 ACCESS_ERROR_STATUS = {
-    "nao_admin": status.HTTP_403_FORBIDDEN,
+    "sem_permissao": status.HTTP_403_FORBIDDEN,
     "outra_conta": status.HTTP_403_FORBIDDEN,
     "acesso_negado": status.HTTP_403_FORBIDDEN,
     "slot_nao_encontrado": status.HTTP_404_NOT_FOUND,

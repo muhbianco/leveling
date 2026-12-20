@@ -72,3 +72,25 @@ def test_brain_key_comes_from_the_secrets_file_not_settings(tmp_path: Path) -> N
     assert secrets.anthropic_api_key == "sk-ant-teste"
     assert "sk-ant" not in repr(secrets)
     assert "anthropic_api_key" not in Settings.model_fields
+
+
+def test_market_and_brain_only_in_the_owner_slot(caplog: pytest.LogCaptureFixture) -> None:
+    """Dono, 20/12: mercado e cérebro só na vaga 1 (a dele). Outro e-mail em MARKET_EMAILS não
+    liga nada e só deixa um aviso no log (o boot não cai)."""
+    with caplog.at_level("WARNING", logger="app.config"):
+        s = Settings(
+            admin_emails="mear.mind@gmail.com, pug@x.com",
+            player_emails="josue@x.com",
+            market_emails="pug@x.com, josue@x.com, mear.mind@gmail.com",
+            market_mode="live",
+        )
+    assert s.market_enabled_for("mear.mind@gmail.com")
+    assert not s.market_enabled_for("pug@x.com")
+    assert not s.market_enabled_for("josue@x.com")
+    assert "2 e-mail(s) ignorado(s)" in caplog.text
+    # O dono fora de MARKET_EMAILS (ou o mercado desligado) também não tem mercado.
+    assert not Settings(admin_emails="mear.mind@gmail.com", market_mode="live").market_enabled_for(
+        "mear.mind@gmail.com"
+    )
+    off = Settings(admin_emails="mear.mind@gmail.com", market_emails="mear.mind@gmail.com")
+    assert not off.market_enabled_for("mear.mind@gmail.com")

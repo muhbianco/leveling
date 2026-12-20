@@ -38,7 +38,7 @@ const ERRORS = {
   conta_do_servidor: "Essa conta vem do arquivo de segredos do servidor e não sai pelo painel.",
   conta_nao_encontrada: "Conta não encontrada. Atualize a página.",
   troca_falhou: "Não deu para limpar o navegador do servidor. Tente trocar de novo.",
-  nao_admin: "Só admin pede acesso à instância de outro jogador.",
+  sem_permissao: "Esta conta não pede acesso à instância de outro jogador.",
   proprio_slot: "Essa instância é a sua.",
   slot_nao_encontrado: "Essa instância não está mais no ar. Atualize a página.",
   ja_liberado: "Você já tem acesso a essa instância.",
@@ -235,7 +235,8 @@ function durationText(key) {
   return DURATIONS[key] || key;
 }
 
-// Instâncias dos outros (só admin): pedir, acompanhar o pedido e abrir a tela liberada.
+// Instâncias dos outros (admin e jogador): pedir, acompanhar o pedido e abrir a tela liberada.
+// O jogador só vê o acesso que pediu: o "aberta para todos" não chega para ele.
 function renderShared(access) {
   const box = $("shared");
   const list = access && access.shared;

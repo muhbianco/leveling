@@ -42,6 +42,7 @@ ERUDHIR = "erudhir@example.com"
 PLAYER = "player@example.com"  # liberado, mas não admin
 ACAIS_PHONE = "5512988887777"
 ERUDHIR_PHONE = "553491234567"
+PLAYER_PHONE = "555384448983"  # sem o nono dígito, como o da vaga 4
 LINK = re.compile(r"https://leveling\.test/acesso/([A-Za-z0-9_-]{20,64})")
 
 
@@ -58,7 +59,9 @@ def settings(tmp_path: Path) -> Settings:
         public_url=ORIGIN,
         admin_emails=f"{OWNER},{ACAIS},{ERUDHIR}",
         player_emails=PLAYER,
-        player_phones=f"{ACAIS}=+55 12 98888-7777, {ERUDHIR}=+55 34 9123-4567",
+        player_phones=(
+            f"{ACAIS}=+55 12 98888-7777, {ERUDHIR}=+55 34 9123-4567, {PLAYER}=53 8444-8983"
+        ),
         max_slots=4,
         egress_proxy="socks5://172.17.0.1:1080",
         egress_proxy_main="socks5://172.17.0.1:1081",
@@ -205,20 +208,20 @@ def test_request_sends_link_to_owner_whatsapp(scene: Scene, world: World) -> Non
     assert any("pediu acesso" in e["message"] for e in events)
 
 
-def test_shared_panel_is_admin_only(
+def test_shared_panel_for_admin_and_player(
     world: World, google: FakeGoogle, scene: Scene, third: TestClient
 ) -> None:
     assert status(scene.asker)["access"]["admin"] is True
+    assert status(scene.asker)["access"]["role"] == "admin"
     assert [e["slot_id"] for e in status(scene.asker)["access"]["shared"]] == [scene.slot_id]
     # A própria instância não aparece na lista dos outros.
     assert status(scene.owner)["access"]["shared"] == []
-    csrf = login(third, google, PLAYER)
+    # O jogador (dono, 20/12) vê a mesma lista e pede como o admin.
+    login(third, google, PLAYER)
     body = status(third)
-    assert body["access"]["admin"] is False
-    assert body["access"]["shared"] is None
-    res = ask(third, csrf, scene.slot_id)
-    assert (res.status_code, res.json()["detail"]) == (403, "nao_admin")
-    assert world.messenger.sent == []
+    assert (body["access"]["admin"], body["access"]["role"]) == (False, "jogador")
+    assert [e["slot_id"] for e in body["access"]["shared"]] == [scene.slot_id]
+    assert shared_entry(third, scene.slot_id)["access"]["state"] == "nenhum"
 
 
 def test_request_refusals(scene: Scene) -> None:
@@ -515,6 +518,43 @@ def test_non_admin_never_gets_in_through_everyone(
 ) -> None:
     open_to(scene.owner, scene.owner_csrf, "*", "sempre")
     login(third, google, PLAYER)
+    assert third.get("/api/remote", params={"slot": scene.slot_id}).status_code == 403
+
+
+def test_player_gets_in_only_by_an_accepted_request(
+    scene: Scene, world: World, google: FakeGoogle, third: TestClient
+) -> None:
+    """Dono, 20/12: o jogador só entra pelo pedido. Mesmo aberta para todos, ele não vê nem entra;
+    o pedido dele segue com o dono, e o aceite libera só para ele."""
+    open_to(scene.owner, scene.owner_csrf, "*", "sempre", "à vista dos admins")
+    wait_sent(world, 1)  # o aviso do "para todos" vai ao Erudhir, nunca ao jogador
+    csrf = login(third, google, PLAYER)
+    assert shared_entry(third, scene.slot_id)["access"] == {"state": "nenhum"}
+    assert third.get("/api/remote", params={"slot": scene.slot_id}).status_code == 403
+
+    res = ask(third, csrf, scene.slot_id, "4h", "ver o equipamento")
+    assert res.status_code == 200, res.text
+    access = wait_notified(third, scene.slot_id)
+    assert access["state"] == "pendente"
+    phone, text = world.messenger.sent[-1]
+    assert phone == ACAIS_PHONE and PLAYER in text
+    # Abrir de novo para todos não resolve (nem apaga) o pedido do jogador.
+    open_to(scene.owner, scene.owner_csrf, "*", "1h", "outra olhada")
+    wait_sent(world, 3)  # o 2º aviso do "para todos" (ao Erudhir) antes de contar
+    [incoming] = status(scene.owner)["access"]["incoming"]
+    assert incoming["email"] == PLAYER
+
+    sent_before = len(world.messenger.sent)
+    assert scene.approve(incoming["id"]).status_code == 200
+    phone, text = wait_sent(world, sent_before + 1)[-1]
+    assert phone == PLAYER_PHONE and "aceitou seu pedido" in text
+    granted = shared_entry(third, scene.slot_id)["access"]
+    assert (granted["state"], granted["scope"], granted["duration"]) == ("liberado", "voce", "4h")
+    assert third.get("/api/remote", params={"slot": scene.slot_id}).status_code == 200
+    # O prazo do pedido vale, mesmo com o "para todos" de 1h vencendo antes.
+    world.clock.now += 3 * 3600
+    assert third.get("/api/remote", params={"slot": scene.slot_id}).status_code == 200
+    world.clock.now += 3600 + 1
     assert third.get("/api/remote", params={"slot": scene.slot_id}).status_code == 403
 
 

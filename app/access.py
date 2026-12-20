@@ -1,20 +1,23 @@
 """Acesso à tela remota da instância de outro jogador. Dois modos:
 
-- **Pedir acesso.** O admin pede a instância de outro jogador, com tempo (DURATIONS) e motivo. O
-  keeper manda ao WhatsApp do dono um convite `/acesso/<token>` que vale INVITE_TTL_S. O dono abre
-  logado com a conta Google dele e aceita (vale o tempo pedido, contado a partir do aceite) ou
+- **Pedir acesso.** Admin ou jogador pede a instância de outro, com tempo (DURATIONS) e motivo.
+  O keeper manda ao WhatsApp do dono um convite `/acesso/<token>` que vale INVITE_TTL_S. O dono
+  abre logado com a conta Google dele e aceita (vale o tempo pedido, contado a partir do aceite) ou
   recusa.
-- **Abrir minha instância.** O próprio dono abre a instância dele para um jogador ou para todos
+- **Abrir minha instância.** O próprio dono abre a instância dele para um admin ou para todos
   (EVERYONE), com tempo e motivo. Quem recebe é avisado no WhatsApp.
 
-Regras (negado por padrão):
-- Só admin (ADMIN_EMAILS) vê as outras instâncias, pede e recebe acesso. Ninguém pede a própria.
+Papéis (dono, 20/12/2026; negado por padrão):
+- **Admin** (ADMIN_EMAILS): vê as outras instâncias, pede acesso e recebe os dois modos.
+- **Jogador** (PLAYER_EMAILS): vê as outras instâncias e pede acesso como o admin, mas só entra
+  pelo pedido que o dono aceitou. "Abrir minha instância" nunca o cobre, nem "para todos": ele não
+  vê esse acesso, não é avisado e não é destino do abrir. Ninguém pede a própria instância.
 - O token do convite só localiza o pedido: quem decide é a sessão do dono (o e-mail da sessão tem
   de ser o dono do slot naquele momento). No disco fica só o hash do token.
 - Um pedido por par (quem pede, dono) de cada vez. O recusado segura um pedido novo até o convite
   expirar, para o WhatsApp do dono não virar alvo de insistência.
 - Um acesso por (dono, destino): abrir de novo para o mesmo destino troca tempo e motivo. "Para
-  todos" vale para qualquer admin, inclusive quem entrar depois.
+  todos" vale para qualquer admin, inclusive quem entrar depois (nunca para jogador).
 - O acesso cai quando o prazo vence ("sempre aberto" não vence), quando o dono fecha, quando quem
   recebeu abre mão (só o acesso pessoal), quando o dono apaga a instância ou quando alguém sai da
   lista de e-mails.
@@ -236,8 +239,8 @@ class AccessService:
     async def request(
         self, requester: str, slot_id: int, duration: str, reason: str
     ) -> AccessRequest:
-        if requester not in self._settings.admin_email_set:
-            raise AccessError("nao_admin")
+        if requester not in self._settings.allowed_email_set:
+            raise AccessError("sem_permissao")
         _check_duration(duration)
         reason = _reason(reason)
         runtime = self._slots.for_id(slot_id)
@@ -341,7 +344,8 @@ class AccessService:
     # --- modo "abrir minha instância" ---------------------------------------------------------
 
     async def open(self, owner: str, audience: str, duration: str, reason: str) -> AccessGrant:
-        """O dono abre a própria instância para um jogador (e-mail de admin) ou para todos."""
+        """O dono abre a própria instância para um admin ou para todos (jogador só entra por
+        pedido aceito)."""
         _check_duration(duration)
         reason = _reason(reason)
         runtime = self._slots.for_email(owner)
@@ -357,11 +361,14 @@ class AccessService:
             grant = self._put_grant(
                 owner, runtime.record.id, audience, ORIGIN_OPEN, duration, reason
             )
-            # Quem acabou de ganhar acesso não precisa mais do pedido pendente.
+            # Quem acabou de ganhar acesso não precisa mais do pedido pendente. O jogador não
+            # ganha nada com o "para todos": o pedido dele continua com o dono.
             self._requests = [
                 r
                 for r in self._requests
-                if not (r.owner == owner and r.status == PENDING and grant.covers(r.requester))
+                if not (
+                    r.owner == owner and r.status == PENDING and self._reaches(grant, r.requester)
+                )
             ]
             await self._save()
         self._fire(grant.slot_id)
@@ -460,6 +467,7 @@ class AccessService:
         own = self._slots.for_email(email)
         payload: dict[str, Any] = {
             "admin": is_admin,
+            "role": "admin" if is_admin else "jogador",
             "shared": None,
             "incoming": [],
             "granted": [],
@@ -498,7 +506,8 @@ class AccessService:
                 for other in self._settings.admin_email_list
                 if other != email
             ]
-        if is_admin:
+        # Admin e jogador veem as outras instâncias (o jogador só com o acesso que pediu).
+        if email in self._settings.allowed_email_set:
             payload["shared"] = [
                 self._shared_entry(email, runtime)
                 for runtime in self._slots.running()
@@ -598,26 +607,35 @@ class AccessService:
             for slot_id in {g.slot_id for g in expired}:
                 self._fire(slot_id)
 
+    def _reaches(self, grant: AccessGrant, email: str) -> bool:
+        """Este acesso deixa esta pessoa entrar (pelo papel de hoje; nunca o próprio dono).
+        Admin: o pessoal e o "para todos". Jogador: só o pessoal que veio de pedido aceito."""
+        if email == grant.owner:
+            return False
+        if email in self._settings.admin_email_set:
+            return grant.covers(email)
+        if email in self._settings.allowed_email_set:
+            return grant.audience == email and grant.origin == ORIGIN_REQUEST
+        return False
+
     def _live(self, grant: AccessGrant) -> bool:
         """O acesso ainda vale: no prazo, slot ainda do mesmo dono (liberado na lista) e, se for
-        pessoal, quem recebeu ainda é admin."""
+        pessoal, quem recebeu ainda pode recebê-lo (admin; jogador só pelo pedido)."""
         runtime = self._slots.for_id(grant.slot_id)
         if runtime is None or runtime.record.email != grant.owner:
             return False
         if grant.owner not in self._settings.allowed_email_set:
             return False
-        if grant.audience != EVERYONE and grant.audience not in self._settings.admin_email_set:
+        if grant.audience != EVERYONE and not self._reaches(grant, grant.audience):
             return False
         return grant.live_at(self._clock())
 
     def _best_grant(self, email: str, slot_id: int) -> AccessGrant | None:
-        """O acesso de prazo mais longo que cobre esta pessoa no slot (nunca o próprio dono)."""
-        if email not in self._settings.admin_email_set:
-            return None
+        """O acesso de prazo mais longo que deixa esta pessoa entrar no slot."""
         found = [
             g
             for g in self._grants
-            if g.slot_id == slot_id and g.owner != email and g.covers(email) and self._live(g)
+            if g.slot_id == slot_id and self._reaches(g, email) and self._live(g)
         ]
         if not found:
             return None

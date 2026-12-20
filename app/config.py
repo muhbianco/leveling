@@ -44,8 +44,8 @@ class Settings(BaseSettings):
     # herda a instância de antes dos slots e é o único que usa o usuário/senha do arquivo de
     # segredos.
     admin_emails: str = ""
-    # Outros jogadores liberados: cada um cadastra o próprio caçador pelo painel e só vê a própria
-    # instância.
+    # Outros jogadores liberados: cada um cadastra o próprio caçador pelo painel. Vê as outras
+    # instâncias e pede acesso como o admin, mas só entra pelo pedido aceito (app/access.py).
     player_emails: str = ""
     # WhatsApp de cada jogador, para o pedido de acesso (`email=telefone`, vírgula). Fica no Env da
     # stack, fora do git. Sem telefone, o pedido aparece só no painel do dono.
@@ -151,7 +151,13 @@ class Settings(BaseSettings):
         return frozenset(u.strip().casefold() for u in self.market_friends.split(",") if u.strip())
 
     def market_enabled_for(self, email: str) -> bool:
-        return self.market_mode != "off" and email in self.market_email_set
+        """Mercado e cérebro: só na vaga do dono (dono, 20/12: "somente na vaga 1, meu owner"),
+        e só se ele está em MARKET_EMAILS. Outro e-mail na lista não liga nada."""
+        return (
+            self.market_mode != "off"
+            and email == self.owner_email
+            and email in self.market_email_set
+        )
 
     @cached_property
     def admin_email_list(self) -> tuple[str, ...]:
@@ -203,6 +209,17 @@ class Settings(BaseSettings):
 
     def vnc_port_for(self, slot_id: int) -> int:
         return self.vnc_port_base + slot_id - 1
+
+    @model_validator(mode="after")
+    def _market_only_for_the_owner(self) -> Settings:
+        others = self.market_email_set - {self.owner_email}
+        if others:
+            # Aviso, não erro: um Env errado não pode derrubar o boot (rollback silencioso).
+            logger.warning(
+                "MARKET_EMAILS: mercado e cérebro só na vaga do dono; %d e-mail(s) ignorado(s)",
+                len(others),
+            )
+        return self
 
     @model_validator(mode="after")
     def _egress_covers_extra_slots(self) -> Settings:
