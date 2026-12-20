@@ -25,6 +25,7 @@ import contextlib
 import enum
 import functools
 import logging
+import math
 import sqlite3
 import statistics
 import time
@@ -140,6 +141,8 @@ class RunnerState:
     last_done: list[str] = field(default_factory=list)
     untracked: list[dict[str, Any]] = field(default_factory=list)
     materials_notes: list[str] = field(default_factory=list)
+    # Chaves e pedras (20/12): as referências da última olhada (preços, teto, piso, ouro guardado).
+    materials_info: dict[str, Any] = field(default_factory=dict)
     # Hora (epoch) da última leitura da vitrine de Pedra e chaves; a revisão diária do cérebro
     # espera uma leitura feita depois das 09:00 (01/12: sem ela, a revisão saiu sem os materiais).
     materials_read_at: float | None = None
@@ -234,6 +237,9 @@ class MarketRunner:
         self._orders_canceled: set[int] = set()
         self._bought: list[Bought] = []
         self._key_ids: dict[str, str] = {}
+        # Chaves primeiro (20/12): o ouro que ainda falta para as 400 chaves, da última olhada de
+        # materiais; o câmbio não abre compra nova com ele.
+        self._key_hold = 0
 
     @property
     def live(self) -> bool:
@@ -319,8 +325,14 @@ class MarketRunner:
         await self._adopt()
         await self._reconcile()
         await self._decide(self._clock())
-        if self.live and not self._acted:
+        # Chaves e pedras (20/12): na sua chave, a cada 30 min, também nas olhadas em que o câmbio
+        # agiu (chaves primeiro: antes, o câmbio ativo segurava as chaves por horas).
+        if self.live and self._flags.flags.materials:
             await self._materials(self._clock())
+        elif not self._flags.flags.materials:
+            self._key_hold = 0
+            self.state.materials_notes = [MATERIALS_OFF]
+            self.state.materials_info = {}
         if self.live and self._probe_path is not None and not self._probe_path.exists():
             await self._probe_forms(self._probe_path)
         # Regra 15: carta no correio ou ordem nova no book = movimento, volta a 2 min; senão dobra.
@@ -775,6 +787,7 @@ class MarketRunner:
             takes_last_hour=await asyncio.to_thread(self.ledger.takes_since, now - HOUR_S),
             takes_today=await asyncio.to_thread(self.ledger.takes_since, now - DAY_S),
             knobs=bk.exchange,
+            held_gold=self._key_hold if self._flags.flags.materials else 0,
         )
         proposed = engine.plan(snap)
         allowed, refused = guard.check(proposed, snap)
@@ -1070,9 +1083,9 @@ class MarketRunner:
     # --- materiais: Pedra e chaves (30/11) -------------------------------------------------------
 
     async def _materials(self, now: float) -> None:
-        """Lê a vitrine da Pedra, os pedidos de chave de todo mundo e os meus pedidos; planeja
-        (`materials.plan`), passa na trava (`materials.check`) e age. Só ao vivo e só nas olhadas
-        em que o câmbio não agiu (o ouro dele vem primeiro)."""
+        """Lê a vitrine da Pedra e das chaves em "Menor preço", os pedidos de chave de todo mundo,
+        os meus pedidos e o histórico de vendas; planeja (`materials.plan`), passa na trava
+        (`materials.check`) e age. Só ao vivo, com a chave Chaves e pedras, a cada 30 min."""
         view = self.feed.view
         wallet = view.wallet
         stones = view.materials.get(model.STONE, 0) if view.materials_at else None
@@ -1093,11 +1106,9 @@ class MarketRunner:
             allowed, refused = materials.check(proposed, snap)
             for refusal in refused:
                 logger.info("materials refused %s: %s", refusal.code, refusal.detail)
-            notes = list(proposed.notes)
-            if proposed.stone_price is not None and not proposed.fixed:  # a regra fixa já tem nota
-                notes.append(f"Pedra a {_br(proposed.stone_price)}; teto da chave "
-                             f"{_br(proposed.key_ceiling or 0)}")  # fmt: skip
-            self.state.materials_notes = notes
+            self._key_hold = proposed.hold_gold
+            self.state.materials_notes = list(proposed.notes)
+            self.state.materials_info = _materials_info(proposed, snap)
             self.state.materials_read_at = now
             done = await self._materials_execute(allowed, snap) if allowed else []
         finally:
@@ -1115,10 +1126,12 @@ class MarketRunner:
             offers = tuple(materials.Offer(x.unit_price, x.quantity, x.seller)
                            for x in stone_page if x.def_id == model.STONE)  # fmt: skip
         key_offers: dict[str, tuple[materials.KeyOffer, ...]] = {}
+        looked: set[str] = set()  # chaves com a vitrine em "Menor preço" lida nesta olhada
         for name in model.STONE_KEYS.values():
             page = await self._vitrine(name)
             if page is None:
                 continue
+            looked.add(name)
             for x in page:
                 self._key_ids[name] = x.def_id
             if page:
@@ -1136,7 +1149,9 @@ class MarketRunner:
                 if o.name != name or not o.def_id:
                     continue
                 self._key_ids[name] = o.def_id
-                if o.open and not o.mine and o.currency == model.GOLD:
+                # Pedido de outro jogador com menos de 5 chaves não é seguido (isca, 20/12).
+                if (o.open and not o.mine and o.currency == model.GOLD
+                        and o.remaining >= materials.MIN_REQUEST):  # fmt: skip
                     bids[o.def_id] = max(bids.get(o.def_id, 0), o.unit_price)
         asked = self._clock()
         step = await self._do("meus pedidos", self._ui.my_orders)
@@ -1147,31 +1162,25 @@ class MarketRunner:
         requests = await self._robot_requests(now, mine_ok)
         listings = await self._robot_listings()
         lots = await asyncio.to_thread(self.ledger.lots)
-        # Ouro de sobra: o da carteira (sem base desde 03/12; com `MARKET_BASE_GOLD`, o que passa
-        # dela), fora das recompras que ainda esperam e do crédito dos lotes (seção 3 do motor).
-        reserved = engine.reserved_gold(lots)
+        # Chaves primeiro (dono, 20/12): o ouro da carteira (sem base desde 03/12; com
+        # `MARKET_BASE_GOLD`, o que passa dela) é das chaves, fora o que a venda rendeu às
+        # recompras que ainda esperam (o capital do câmbio). O crédito dos lotes não segura mais:
+        # com o lucro em ouro ele não é gasto, e segurava as chaves para sempre.
+        proceeds, _credit = engine.reserve_parts(lots)
         assert view.wallet is not None
-        working = view.wallet.gold - self._settings.market_base_gold
-        budget = working - reserved
-        # O câmbio vem primeiro: ouro que falta às recompras esperando, e vaga de compra do câmbio
-        # sem ouro nem para um lote de 5 no topo acessível.
-        robot = await asyncio.to_thread(self.ledger.open_orders)
-        bids_open = sum(1 for o in robot if o.side == Side.BID.value)
-        market = [o for o in view.book if o.active and not o.mine]
-        top_bid = engine.best(market, Side.BID)
-        smallest = min(engine.SIZES) * int(top_bid or 0)
-        # Com lucro em ouro o câmbio não abre compra nova: vaga de compra não pede o ouro das chaves
-        # (senão o pedido saía, o ouro ficava parado e o pedido voltava na olhada seguinte).
-        exchange_short = (
-            not self._flags.flags.gold_profit
-            and bool(top_bid)
-            and bids_open < engine.MAX_PER_SIDE
-            and budget < smallest
-        )
+        budget = view.wallet.gold - self._settings.market_base_gold - proceeds
+        # O cérebro pode limitar o ouro das chaves a uma fração do ouro total (livre + compras do
+        # câmbio + pedidos de chave).
+        engaged = sum(m.unit * m.quantity for m in requests)
+        if bk.key_gold_share < 1.0:
+            robot = await asyncio.to_thread(self.ledger.open_orders)
+            bid_gold = sum(o.gold for o in robot if o.side == Side.BID.value)
+            cap = math.floor((view.wallet.gold + bid_gold + engaged) * bk.key_gold_share)
+            budget = min(budget, cap - engaged)
         key_names = {def_id: name for name, def_id in self._key_ids.items()}
         keys = {d: view.materials.get(d, 0) for d in key_names} if view.materials_at else None
         # Chave de Pedra sem o id confirmado nesta sessão do robô (a busca dela falhou, ou ninguém
-        # tem anúncio nem pedido dela): não é comprada, mas a da bolsa conta para as 200 pelo id
+        # tem anúncio nem pedido dela): não é comprada, mas a da bolsa conta para as 400 pelo id
         # conhecido. Sem isso, depois de um reinício ela valia 0 e o robô pedia chave a mais.
         unconfirmed = sum(
             view.materials.get(def_id, 0)
@@ -1194,12 +1203,29 @@ class MarketRunner:
             listing_headroom=max(0, view.listing_limit - view.listing_active),
             order_headroom=max(0, limit - open_orders) if mine_ok else 0,
             key_offers=key_offers,
-            rebuy_shortfall=max(0, reserved - max(0, working)),
-            exchange_short=exchange_short,
+            history=await self._history(now),
             ceiling_share=bk.key_ceiling_share,
+            fish_share=bk.key_fish_share,
             keys_unconfirmed=unconfirmed,
             requests_fresh=mine_ok,
+            key_seen=frozenset(self._key_ids[n] for n in looked if n in self._key_ids),
         )
+
+    async def _history(self, now: float) -> materials.History:
+        """As vendas em ouro de Pedra e das 4 chaves dos últimos 7 dias (o estudo grava o histórico
+        do jogo a cada olhada). Sem o estudo, ou com ele falhando, não há preço de referência."""
+        if self._study is None:
+            return materials.History()
+        since = int((now - materials.HISTORY_DAYS * DAY_S) * 1000)
+        ids = (model.STONE, *model.STONE_KEYS)
+        try:
+            rows = await asyncio.to_thread(self._study.item_trades, ids, since)
+        except sqlite3.Error as exc:
+            logger.warning("market study read failed: %s", type(exc).__name__)
+            return materials.History()
+        stone = tuple(materials.Trade(u, q, ms / 1000) for d, u, q, ms in rows if d == model.STONE)
+        keys = tuple(materials.Trade(u, q, ms / 1000) for d, u, q, ms in rows if d != model.STONE)
+        return materials.History(stone, keys)
 
     async def _vitrine(self, name: str) -> tuple[model.Listing, ...] | None:
         """Busca `name` na vitrine em "Menor preço" e devolve os anúncios em ouro de outros
@@ -1548,6 +1574,7 @@ class MarketRunner:
             "uncertain": [_describe_attempt(a) for a in self._uncertain],
             "materials": {k: v for k, v in view.materials.items() if k in self._shown()},
             "materials_notes": s.materials_notes,
+            "materials_info": s.materials_info,
             # Painel lateral de moedas (08/12): só leitura do feed.
             "currencies": currencies.snapshot(view, self._clock(), self._owned),
             "feed": {
@@ -1666,6 +1693,25 @@ def _br(value: int) -> str:
 
 def _key_name(good: Good) -> str:
     return model.STONE_KEYS.get(good.def_id, good.def_id)
+
+
+MATERIALS_OFF = "chave Chaves e pedras desligada"
+
+
+def _materials_info(plan: materials.Plan, snap: materials.Snapshot) -> dict[str, Any]:
+    """O que o painel e o cérebro veem da última olhada de chaves e pedras."""
+    p = plan.prices
+    return {
+        "stone_ref": p.stone_ref, "stone_floor": p.stone_floor, "stone_low": p.stone_low,
+        "stone_sell": p.stone_sell, "key_ref": p.key_ref, "key_ceiling": p.key_ceiling,
+        "key_floor": p.key_floor, "key_target": materials.KEY_TARGET,
+        "keys": materials.keys_owned(snap),
+        "keys_coming": sum(m.quantity for m in snap.requests),
+        "stones": snap.stones, "stones_listed": sum(m.quantity for m in snap.listings),
+        "stones_sellable": materials.stones_sellable(snap),
+        "key_bids": dict(plan.key_bids), "gold_for_keys": snap.gold_budget,
+        "hold_gold": plan.hold_gold,
+    }  # fmt: skip
 
 
 def _describe_material(a: materials.Action) -> str:

@@ -1,6 +1,7 @@
-"""Chaves liga/desliga das rotinas do slot (mercado, masmorras, mina, cartas, lucro em ouro e o
-cérebro), gravadas em /data/slots/<n>/routines.json (600). Começam desligadas: ligar é sempre do
-dono, pelo painel."""
+"""Chaves liga/desliga das rotinas do slot (mercado, chaves e pedras, masmorras, mina, cartas,
+lucro em ouro e o cérebro), gravadas em /data/slots/<n>/routines.json (600). Começam desligadas:
+ligar é sempre do dono, pelo painel. `resume` guarda as que o keeper desligado desligou junto, para
+religar como estavam quando ele volta (dono, 20/12)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,9 @@ logger = logging.getLogger(__name__)
 # Os minérios da mina na prioridade padrão: as raras da mais valiosa para a menos e o cristal por
 # último (enche as esperas).
 ORES = ("rubra", "lunar", "ambar", "cristal")
+# As chaves que o keeper desligado desliga junto e que voltam como estavam quando ele religa.
+RESUMABLE = ("market", "materials", "dungeons", "mine", "mine_blue", "mine_gold", "cards", "brain",
+             "brain_auto")  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +73,19 @@ class Flags:
     # sombras/cartas upar"; vazio = a mais próxima de subir).
     cards: bool = False
     cards_target: str = ""
+    # Chaves e pedras (20/12, dono: "quero que o keeper volte a dar atenção pras compras de chaves
+    # e venda de pedras" e "sub rotina do mercado, com toogle nova"): só na vaga do mercado, e só
+    # roda com a chave Mercado ligada.
+    materials: bool = False
+    # O que estava ligado quando o keeper desligou (dono, 20/12: "quando a gente religar a flag
+    # central. é faça as flags religarem como estavam antes de desligar"): nomes de `RESUMABLE`.
+    resume: tuple[str, ...] = ()
+
+
+def _resume(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(dict.fromkeys(v for v in value if v in RESUMABLE))
 
 
 GOLD_MAX = 10  # dourados por dia, no máximo (o seletor do painel)
@@ -160,6 +177,8 @@ class FlagStore:
                 mine_boss=raw.get("mine_boss") is True,
                 cards=raw.get("cards") is True,
                 cards_target=_cards_target(raw.get("cards_target")),
+                materials=raw.get("materials") is True,
+                resume=_resume(raw.get("resume")),
             )
 
     async def set(
@@ -180,6 +199,8 @@ class FlagStore:
         mine_boss: bool | None = None,
         cards: bool | None = None,
         cards_target: str | None = None,
+        materials: bool | None = None,
+        resume: Sequence[str] | None = None,
     ) -> Flags:
         async with self._lock:
             current = self.flags
@@ -207,6 +228,8 @@ class FlagStore:
                 cards_target=current.cards_target
                 if cards_target is None
                 else _cards_target(cards_target),
+                materials=current.materials if materials is None else materials,
+                resume=current.resume if resume is None else _resume(resume),
             )
             if updated != current:
                 now = utcnow_iso()

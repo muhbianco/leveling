@@ -113,6 +113,12 @@
           <button type="button" id="routine-market" class="toggle market-only" aria-pressed="false">
             <span class="knob"></span><span class="label">Mercado</span>
           </button>
+          <!-- Chaves e pedras (20/12, dono: "sub rotina do mercado, com toogle nova"): roda com a
+               chave Mercado ligada. -->
+          <button type="button" id="routine-materials" class="toggle market-only" aria-pressed="false"
+                  title="Com o Mercado ligado: compra as 4 chaves de Pedra até 400 (bolsa + pedidos) e vende a Pedra deixando 30% na bolsa, com preços pelo histórico de vendas">
+            <span class="knob"></span><span class="label">Chaves e pedras</span>
+          </button>
           <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
             <span class="knob"></span><span class="label">Masmorras</span>
           </button>
@@ -160,8 +166,8 @@
           <!-- Cartas (20/12, dono: "uma toogle que faz o keeper a upar a carta de ataque mais
                'proxima'" e "precisa ter uma caixa pra selecionar qual das sombras/cartas upar"). -->
           <button type="button" id="routine-cards" class="toggle" aria-pressed="false"
-                  title="Funde as cartas livres para subir a carta equipada na sombra escolhida (ou a de ATK mais perto de subir) e equipa carta de ATK que cair numa sombra vazia">
-            <span class="knob"></span><span class="label">Cartas</span>
+                  title="Começa agora: funde as cartas livres para subir a carta equipada na sombra escolhida (ou a de ATK mais perto de subir) e desliga sozinha quando não houver mais o que fundir. Não começa com o herói na mina ou numa masmorra">
+            <span class="knob"></span><span class="label">Subir cartas</span>
           </button>
           <label class="hour" for="cards-target">subir
             <select id="cards-target" aria-label="Qual sombra tem a carta que sobe"></select>
@@ -184,8 +190,8 @@
             <span class="knob"></span><span class="label">Aplicar sozinho</span>
           </button>
         </div>
-        <p class="hint" id="routines-off" hidden>Keeper desligado: as rotinas desligaram junto.
-          Ligue o keeper para ligar de novo as que quiser.</p>
+        <p class="hint" id="routines-off" hidden>Keeper desligado: as rotinas desligaram junto e
+          voltam como estavam quando ele religar.</p>
         <p class="error" id="routines-error" hidden></p>
         <p class="reason" id="dungeon-turn" hidden></p>
         <h2 class="section">Masmorras <span class="badge" id="dungeon-state">…</span></h2>
@@ -243,13 +249,16 @@
         <ul class="tickets-day" id="cards-list"></ul>
         <dl>
           <div><dt>Subindo agora</dt><dd id="cards-target-now">—</dd></div>
-          <div><dt>Próxima olhada</dt><dd id="cards-next">—</dd></div>
+          <div><dt>Continua às</dt><dd id="cards-next">—</dd></div>
           <div><dt>Fusões nesta sessão</dt><dd id="cards-done">—</dd></div>
           <div class="wide"><dt>Última tentativa</dt><dd id="cards-last">—</dd></div>
         </dl>
         <details class="how">
           <summary>Como as cartas funcionam</summary>
-          <p class="hint">A cada 30 minutos (e logo depois de ligar ou trocar a escolha) o keeper abre o
+          <p class="hint">A chave "Subir cartas" começa o processo na hora e desliga sozinha quando não há
+            mais o que fundir (o motivo fica aqui). Não começa com o herói na mina, na hora da mina ou numa
+            masmorra, e para se o herói entrar numa delas; enquanto roda, o mercado pausa e a mina e as
+            masmorras esperam. O keeper abre o
             painel das cartas. Sombra sem carta com carta de ATK livre da espécie: equipa a melhor. Depois
             sobe a carta da sombra escolhida em "subir" (na opção "a de ATK mais perto de subir", a carta
             de ATK de raridade mais baixa; no empate, a da sombra de mais ATK): com 2 cartas livres da
@@ -261,7 +270,7 @@
             seguidas de Épico → Lendário valem para todas as épicas; a 10ª seguida sai com 100%); o
             keeper lê ao abrir o painel, quando há carta livre daquela raridade, e a cada fusão. As
             tentativas do keeper contam as dele em cada sombra, na raridade de agora. A lista das sombras aparece depois da
-            primeira olhada. Com alguém na tela remota, a olhada espera.</p>
+            primeira vez. Com alguém na tela remota, o processo espera; três esperas ou erros seguidos o param.</p>
         </details>
         <p class="hint" id="dungeon-hint" hidden>Só com o keeper jogando. A rotina de masmorras
           gasta todas as chaves da bolsa (as de pedra primeiro), sai assim que o boss morre e
@@ -276,6 +285,7 @@
           <div><dt>Câmbio (venda / compra)</dt><dd id="market-book">—</dd></div>
           <div><dt>Preço do 💎 (3 dias)</dt><dd id="market-trend">—</dd></div>
           <div><dt>Pedras e chaves</dt><dd id="market-materials">—</dd></div>
+          <div class="wide"><dt>Chaves e pedras</dt><dd id="market-mat-notes">—</dd></div>
           <div><dt>Lucro (ciclos fechados)</dt><dd id="market-profit">—</dd></div>
           <div><dt>Câmbio fora do livro</dt><dd id="market-untracked">—</dd></div>
         </dl>

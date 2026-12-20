@@ -29,7 +29,7 @@ from app.config import Settings
 from app.main import create_app
 from app.oidc import OidcClient
 from app.policy import BlockKind, Observation, Screen
-from app.routines.manager import KeeperOff, RoutineUnavailable
+from app.routines.manager import CardsBusy, KeeperOff, RoutineUnavailable
 from app.routines.mine import MineLeaveAsk, MineRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
@@ -914,6 +914,8 @@ class FakeMarket:
     # A chave do bilhete que o herói está jogando (19/12): desligá-la pede a confirmação.
     mine_live: str | None = None
     leave_confirmed: int = 0
+    # Cartas com o herói na mina ou numa masmorra (20/12): o motivo da recusa.
+    cards_refusal: str | None = None
 
     def cpu_tier(self) -> str | None:
         return "rotina" if self.flags["market"] else None
@@ -944,7 +946,10 @@ class FakeMarket:
         confirm_leave: bool = False,
         cards: bool | None = None,
         cards_target: str | None = None,
+        materials: bool | None = None,
     ) -> None:
+        if cards is True and self.cards_refusal is not None:
+            raise CardsBusy(self.cards_refusal)
         offs = {"mine": mine, "mine_blue": mine_blue, "mine_gold": mine_gold}
         if self.mine_live is not None and offs.get(self.mine_live) is False:
             if not confirm_leave:
@@ -965,7 +970,7 @@ class FakeMarket:
             if value is not None:
                 self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
-            v is not None for v in (market, gold_profit, brain, brain_auto)
+            v is not None for v in (market, gold_profit, brain, brain_auto, materials)
         ):
             raise RoutineUnavailable
         if self.keeper_off and any(v is True for v in (market, dungeons, brain, brain_auto)):
@@ -974,7 +979,7 @@ class FakeMarket:
             raise DungeonBusy(self.busy)
         for key, value in (("market", market), ("dungeons", dungeons),
                            ("gold_profit", gold_profit), ("brain", brain),
-                           ("brain_auto", brain_auto)):  # fmt: skip
+                           ("brain_auto", brain_auto), ("materials", materials)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value
 
@@ -1041,6 +1046,29 @@ def test_routine_flags_are_set_by_the_owner_only(
     res = other.post("/api/routines", json={"market": False}, headers=write(other_csrf))
     assert res.status_code == 404
     assert market.flags["market"] is True
+
+
+def test_keys_and_stones_switch_and_cards_refused_with_the_hero_busy(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    res = client.post("/api/routines", json={"materials": True}, headers=write(csrf))
+    assert res.status_code == 200 and res.json()["flags"]["materials"] is True
+    # Cartas com o herói na mina (20/12): 409 com o motivo, nada muda.
+    market.cards_refusal = "o herói está na mina"
+    res = client.post("/api/routines", json={"cards": True}, headers=write(csrf))
+    assert res.status_code == 409
+    assert res.json() == {"detail": "cartas_ocupado", "reason": "o herói está na mina"}
+    assert "cards" not in market.flags
+    # Vaga sem mercado: a chave de chaves e pedras não existe lá.
+    market.has_market = False
+    res = client.post("/api/routines", json={"materials": False}, headers=write(csrf))
+    assert res.status_code == 404
 
 
 def test_red_mine_switch_and_hour(client: TestClient, google: FakeGoogle, world: World) -> None:

@@ -24,9 +24,18 @@ mais). Cada olhada (a cada 30 min, e logo depois de ligar ou trocar a escolha):
   baixa primeiro (os que menos servem).
 Nunca entram como material as cartas livres de uma espécie que tem sombra (são da sombra: equipar,
 trocar). A carta que saiu da sombra fica anotada no arquivo da vaga até voltar: um reinício no meio
-a põe de volta na olhada seguinte. Fundir não usa o herói, mas usa a tela: a sessão segura a tela
-(o mercado pausa) e espera a mina e as masmorras; com alguém na tela remota, janela ou modal
-aberto no jogo, a olhada espera (nunca fecha janela do jogador). Anti-AFK: para sem clicar.
+a põe de volta na olhada seguinte. Anti-AFK: para sem clicar.
+
+A chave é de começar o processo (dono, 20/12: "é pra todos os clientes tbm. isso é conveniencia,
+nao envolve cerebro nem profit. terá flag de iniciar o processo. a flag vai desligar sozinha quando
+o bot acabar. isso precisa pausar o mercado (pro owner) e não funciona se o heroi estiver fazendo
+masmorra ou mina"): ligada, funde até não ter mais o que fundir para o alvo e desliga sozinha, com
+o motivo no painel. Ligar com o herói na mina, na hora da mina ou numa masmorra é recusado
+(`start_refusal`); o herói entrando numa delas no meio (o dono pela tela remota, o bilhete que
+volta depois de uma queda) para o processo. Enquanto a chave está ligada o mercado pausa e a mina
+e as masmorras esperam (`busy_reason`), não só no meio de uma fusão. Com alguém na tela remota ou
+janela aberta a sessão espera; três esperas ou erros seguidos param o processo. Luta do Coliseu
+(a liga automática) espera um minuto e segue.
 """
 
 from __future__ import annotations
@@ -60,12 +69,18 @@ RANKS = ("Comum", "Incomum", "Raro", "Épico", "Lendário", "Monarca", "Absoluto
 RANK_CARDS = ("comuns", "incomuns", "raras", "épicas", "lendárias", "monarcas", "absolutas")
 TOP = len(RANKS) - 1
 MARGIN = 50  # materiais de área até 50 níveis abaixo da principal (fusaoMargemNivel)
-CHECK_S = 1800.0  # uma olhada a cada 30 min
+CHECK_S = 1800.0  # o que a sessão devolve quando acabou (a chave já desligou)
 GATE_CHECK_S = 60.0
-BUSY_RETRY_S = 300.0  # janela, modal ou alguém na tela: tenta de novo em 5 min
-MAX_FUSIONS = 30  # por sessão (~4 s cada): depois a tela volta para as outras rotinas
+BUSY_RETRY_S = 300.0  # janela, modal ou erro: tenta de novo em 5 min
+MAX_FUSIONS = 30  # por sessão (~4 s cada): depois a tela respira um minuto
 MORE_S = 60.0  # ainda há o que fundir depois do teto da sessão
+FIGHT_WAIT_S = 60.0  # luta do Coliseu: espera e segue
+STOP_AFTER = 3  # esperas ou erros seguidos que param o processo
 FLAG_OFF = "chave Cartas desligada no painel"
+AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
+BUSY = "o keeper está fundindo cartas"
+# O lugar da luta que a tela mostra -> como o painel fala.
+FIGHTS = {"mina": "na mina", "masmorra": "numa masmorra"}
 BRT = timezone(timedelta(hours=-3))
 
 
@@ -182,6 +197,8 @@ class CardState:
     ups: int = 0
     last: str = ""
     next_at: str = ""
+    # Como o último processo terminou ("acabou 14:32: ..."), mostrado com a chave desligada.
+    ended: str = ""
 
 
 class CardRunner:
@@ -198,6 +215,8 @@ class CardRunner:
         path: Path | None = None,
         listed_hunter: bool = True,
         busy_with: Callable[[], str | None] = lambda: None,
+        wait_with: Callable[[], str | None] = lambda: None,
+        refuse_with: Callable[[], str | None] | None = None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rules: ModalRules | None = None,
@@ -213,7 +232,12 @@ class CardRunner:
         self._ui_lock = ui_lock
         self._path = path
         self._listed_hunter = listed_hunter
+        # O herói na mina agora (para o processo), as masmorras terminando a viagem que estava no
+        # meio quando ele ligou (espera) e o que recusa o começo (o herói na mina, a hora dela, o
+        # "Minerar agora" pedido ou uma masmorra em andamento).
         self._busy_with = busy_with
+        self._wait_with = wait_with
+        self._refuse_with = refuse_with or busy_with
         self._clock = clock
         self._sleep = sleep
         self.state = CardState()
@@ -227,14 +251,27 @@ class CardRunner:
         self._next = 0.0
         self._seen: tuple[bool, str] | None = None
         self._wake = asyncio.Event()
+        # O fim do processo decidido na sessão: (acabou, motivo). A chave desliga depois dela.
+        self._end: tuple[bool, str] | None = None
+        self._misses = 0
 
     # --- o que as outras rotinas e o painel veem ------------------------------------------------
 
+    @property
+    def running(self) -> bool:
+        """O processo ligado e o keeper jogando: a tela é das cartas até ele acabar."""
+        return self.active or (self._flags.flags.cards and self._base_gate() is None)
+
     def pause_reason(self) -> str | None:
-        return "pausado: o keeper está fundindo cartas" if self.active else None
+        return f"pausado: {BUSY}" if self.running else None
 
     def busy_reason(self) -> str | None:
-        return "o keeper está fundindo cartas" if self.active else None
+        """Para a mina e as masmorras: esperam o processo inteiro (entre duas sessões também)."""
+        return BUSY if self.running else None
+
+    def start_refusal(self) -> str | None:
+        """Por que o processo não começa agora (o herói na mina, na hora dela ou numa masmorra)."""
+        return self._refuse_with()
 
     def wait_for(self, busy_with: Callable[[], str | None]) -> None:
         self._busy_with = busy_with
@@ -249,7 +286,7 @@ class CardRunner:
         return {"state": s.state, "reason": s.reason, "since": s.since, "active": self.active,
                 "target": s.target, "need": s.need, "shadows": s.shadows, "passes": s.passes,
                 "fusions": s.fusions, "ups": s.ups, "last": s.last,
-                "next_at": s.next_at}  # fmt: skip
+                "next_at": s.next_at, "ended": s.ended}  # fmt: skip
 
     # --- laço --------------------------------------------------------------------------------
 
@@ -262,18 +299,36 @@ class CardRunner:
 
     async def tick(self) -> float:
         await self._load()
-        reason = self._gate()
-        if reason is not None:
+        base = self._base_gate()
+        if base is not None:
             self.active = False
-            if reason == FLAG_OFF:
-                self._seen = None  # religar faz a olhada na hora
-            waiting = reason != FLAG_OFF and self._base_gate() is None
-            await self._set("esperando" if waiting else "parado", reason)
+            await self._set("parado", base)
+            return GATE_CHECK_S
+        if not self._flags.flags.cards:
+            self.active = False
+            self._seen = None  # religar começa na hora
+            self._misses = 0
+            self.state.next_at = ""
+            await self._set("parado", self.state.ended or FLAG_OFF)
+            await self._put_back()
+            return GATE_CHECK_S
+        hero = self._busy_with()
+        if hero is not None:
+            await self._stop(False, f"{hero}; as cartas não funcionam com o herói lá")
+            return GATE_CHECK_S
+        waiting = self._wait_with()
+        if waiting is not None:
+            await self._set("esperando", f"{waiting}; as cartas esperam")
+            return GATE_CHECK_S
+        if self._slot.viewers > 0:
+            await self._set("esperando", "alguém na tela remota; as cartas esperam")
             return GATE_CHECK_S
         flags = self._flags.flags
         seen = (flags.cards, flags.cards_target)
         if seen != self._seen:
             self._next = 0.0  # ligou agora ou trocou a sombra escolhida
+            if self._seen is None:
+                self.state.ended = ""
         now = self._clock()
         if self._next > now:
             return min(self._next - now, GATE_CHECK_S)
@@ -284,9 +339,53 @@ class CardRunner:
             await self._set("erro", f"tela interrompida: {explain(type(exc).__name__)}")
             delay = BUSY_RETRY_S
         self._seen = seen
+        end, self._end = self._end, None
+        if end is None and delay == BUSY_RETRY_S:
+            self._misses += 1
+            if self._misses >= STOP_AFTER:
+                end = (False, f"{self.state.reason} ({STOP_AFTER} vezes seguidas)")
+        elif delay != FIGHT_WAIT_S:
+            self._misses = 0
+        if end is not None:
+            await self._stop(*end)
+            return GATE_CHECK_S
         self._next = self._clock() + delay
         self.state.next_at = datetime.fromtimestamp(self._next, BRT).strftime("%H:%M")
         return min(delay, GATE_CHECK_S)
+
+    async def _put_back(self) -> None:
+        """Chave desligada com a carta de uma tentativa fora da sombra (o fim que não conseguiu pôr
+        de volta, ou um reinício no meio): só põe a carta de volta, a cada 5 min, com a tela livre
+        e o herói fora da mina e das masmorras."""
+        now = self._clock()
+        if self._pending is None or self._next > now or self._slot.viewers > 0:
+            return
+        if self._busy_with() is not None or self._wait_with() is not None:
+            return
+        self._next = now + BUSY_RETRY_S
+        try:
+            await self._session(restore_only=True)
+        except (PlaywrightError, TimeoutError) as exc:
+            self.active = False
+            logger.warning("cards put back interrupted: %s", type(exc).__name__)
+        self._end = None
+
+    async def _stop(self, done: bool, why: str) -> None:
+        """Fim do processo: a chave desliga sozinha e o motivo fica no painel."""
+        self.active = False
+        self._misses = 0
+        self._seen = None
+        self.state.next_at = ""
+        stamp = datetime.fromtimestamp(self._clock(), BRT).strftime("%H:%M")
+        word = "acabou" if done else "parou"
+        self.state.ended = f"{word} às {stamp}: {why}"
+        try:
+            await self._flags.set(cards=False)
+        except OSError as exc:
+            # Sem gravar, a chave segue ligada na memória: a próxima olhada tenta de novo.
+            logger.warning("cards switch not turned off: %s", type(exc).__name__)
+        await self._event(f"Cartas: {word} ({why}); chave desligada sozinha")
+        await self._set("parado", self.state.ended)
 
     def _base_gate(self) -> str | None:
         if self._settings.market_mode == "off":
@@ -302,27 +401,21 @@ class CardRunner:
             return f"o caçador {hunter} não está liberado"
         return None
 
-    def _gate(self) -> str | None:
-        base = self._base_gate()
-        if base is not None:
-            return base
-        if not self._flags.flags.cards:
-            return FLAG_OFF
-        busy = self._busy_with()
-        if busy is not None:
-            return f"{busy}; as cartas esperam"
-        if self._slot.viewers > 0:
-            return "alguém na tela remota; as cartas esperam"
-        return None
-
     # --- a sessão ----------------------------------------------------------------------------
 
-    async def _session(self) -> float:
+    async def _session(self, restore_only: bool = False) -> float:
         async with self._ui_lock:
             screen = await self._ui.screen()
             if screen.afk:
-                await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
+                self._end = (False, AFK)
                 return BUSY_RETRY_S
+            if screen.fight in FIGHTS:
+                self._end = (False, f"o herói está {FIGHTS[screen.fight]}; as cartas não "
+                                    "funcionam com o herói lá")  # fmt: skip
+                return BUSY_RETRY_S
+            if screen.fight:
+                await self._set("esperando", "luta do Coliseu; as cartas esperam")
+                return FIGHT_WAIT_S
             if screen.modals or screen.windows:
                 # Ninguém na tela remota (o portão confere): fecha o que sobrou, como as masmorras.
                 cleared = await self._ui.clear()
@@ -330,7 +423,7 @@ class CardRunner:
                     await self._event(f"Cartas: janelas do jogo: {'; '.join(cleared.detail)}")
                 screen = await self._ui.screen()
             if screen.afk:
-                await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
+                self._end = (False, AFK)
                 return BUSY_RETRY_S
             if screen.modals or screen.windows:
                 shown = "; ".join((*screen.modals, *screen.windows))[:120]
@@ -338,12 +431,19 @@ class CardRunner:
                 return BUSY_RETRY_S
             self.active = True
             try:
-                return await self._work()
+                return await (self._restore_now() if restore_only else self._work())
             finally:
                 self.active = False
                 closed = await self._ui.close()
                 if not closed.ok:
                     logger.warning("cards panel not closed: %s", closed.why)
+
+    async def _restore_now(self) -> float:
+        shadows, free = await self._read()
+        if shadows is None or free is None:
+            return BUSY_RETRY_S
+        back, _ = await self._restore(shadows, free)
+        return BUSY_RETRY_S if back is None else CHECK_S
 
     async def _work(self) -> float:
         await self._set("rodando", "lendo as sombras e as cartas")
@@ -360,19 +460,24 @@ class CardRunner:
         done = ups = 0
         built: dict[int, int] = {}
         while True:
+            if not self._flags.flags.cards:
+                # Desligou no painel no meio: a carta da tentativa já voltou (cada fusão termina).
+                await self._finish(done, ups, built, FLAG_OFF)
+                return CHECK_S
             target, why = pick_target(shadows, self._flags.flags.cards_target)
             self._show(shadows, target)
             if target is None:
                 self.state.need = ""
                 await self._finish(done, ups, built, why)
-                return CHECK_S
+                return await self._done(shadows, free, why)
             if not await self._know_areas(target, free):
                 return BUSY_RETRY_S
             step = plan(target, free, self._areas, shadows)
             if step is None:
                 self.state.need = need_text(target, free, self._areas, shadows)
-                await self._finish(done, ups, built, f"{target.species}: {self.state.need}")
-                return CHECK_S
+                why = f"{target.species}: {self.state.need}"
+                await self._finish(done, ups, built, why)
+                return await self._done(shadows, free, why)
             if done >= MAX_FUSIONS:
                 await self._finish(done, ups, built, "pausa no teto da olhada; continua em 1 min")
                 return MORE_S
@@ -386,6 +491,17 @@ class CardRunner:
             shadows, free = await self._read()
             if shadows is None or free is None:
                 return BUSY_RETRY_S
+
+    async def _done(self, shadows: list[Shadow], free: list[Card], why: str) -> float:
+        """Nada mais a fundir: a carta que ficou fora da sombra numa tentativa volta antes de a
+        chave desligar (desligada, ninguém mais olharia por ela)."""
+        if self._pending is not None:
+            back, _ = await self._restore(shadows, free)
+            if back is None:
+                self._end = (False, f"{self.state.reason}; tente ligar de novo")
+                return BUSY_RETRY_S
+        self._end = (True, why)
+        return CHECK_S
 
     async def _read(self) -> tuple[list[Shadow] | None, list[Card] | None]:
         read = await self._ui.read()

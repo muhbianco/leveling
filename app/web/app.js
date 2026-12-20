@@ -562,8 +562,29 @@ function setProfitSide(gold) {
     : "A recompra gasta todo o ouro da venda: a sobra de cada volta fica em diamante";
 }
 
+// Chaves e pedras (20/12): o resumo da última olhada (preços do histórico, teto e piso, pedidos e
+// o ouro das chaves), e as notas do plano.
+function materialsText(info, notes) {
+  const n = notes || [];
+  if (!info || !Object.keys(info).length) return n.length ? n.join(" · ") : "—";
+  const parts = [];
+  if (info.stone_ref) {
+    parts.push(`Pedra vendida a ${fmtInt(info.stone_ref)} (piso ${fmtInt(info.stone_floor || 0)})`);
+  }
+  if (info.key_ceiling) {
+    const ref = info.key_ref ? `chave vendida a ${fmtInt(info.key_ref)}, ` : "";
+    parts.push(`${ref}pedido a partir de ${fmtInt(info.key_floor || 0)}, teto ${fmtInt(info.key_ceiling)}`);
+  }
+  if (info.keys !== null && info.keys !== undefined) {
+    parts.push(`${fmtInt(info.keys)} chaves + ${fmtInt(info.keys_coming || 0)} pedidas de ${fmtInt(info.key_target)}`);
+  }
+  if (info.hold_gold) parts.push(`${fmtInt(info.hold_gold)} de ouro guardado para as chaves`);
+  return parts.join(" · ") || n.join(" · ") || "—";
+}
+
 const ROUTINE_SWITCHES = [
   "routine-market",
+  "routine-materials",
   "routine-dungeons",
   "routine-mine",
   "routine-mine-blue",
@@ -625,7 +646,10 @@ async function setRoutine(key, on, confirmLeave = false) {
       }
       return;
     }
-    if (body.detail === "keeper_desligado") {
+    if (body.detail === "cartas_ocupado") {
+      // Cartas (20/12, dono: "não funciona se o heroi estiver fazendo masmorra ou mina").
+      showError("routines-error", `As cartas não começaram: ${body.reason || "o herói está ocupado"}.`);
+    } else if (body.detail === "keeper_desligado") {
       // Desligou o keeper, tudo desligou junto (02/12): rotina só liga com ele ligado.
       showError("routines-error", "Ligue o keeper primeiro: com ele desligado as rotinas ficam desligadas.");
     } else {
@@ -712,7 +736,8 @@ function renderCards(c, flags) {
   badge.textContent = label;
   badge.className = `badge ${tone}`;
   const off = !(flags && flags.cards);
-  $("cards-reason").textContent = c.reason || (off ? "chave Cartas desligada" : "");
+  // Desligada sozinha no fim (20/12): o motivo do fim fica na linha.
+  $("cards-reason").textContent = c.reason || (off ? c.ended || "chave Subir cartas desligada" : "");
   for (const s of shadows) {
     const picked = s.species === (c.target || "");
     const li = el("li", `tk ck-r${s.rank}${picked ? " live" : ""}${s.rank < 0 ? " off" : ""}`);
@@ -1172,6 +1197,7 @@ async function refreshMarket() {
     current.routines = m.flags || { market: false, dungeons: false, gold_profit: false };
     lastMine = m.mine || null;
     setToggle("routine-market", current.routines.market);
+    setToggle("routine-materials", !!current.routines.materials);
     setToggle("routine-dungeons", current.routines.dungeons);
     setToggle("routine-mine", !!current.routines.mine);
     setToggle("routine-mine-blue", !!current.routines.mine_blue);
@@ -1224,6 +1250,7 @@ async function refreshMarket() {
       ([k, v]) => `${MATERIAL_NAMES[k] || k} ${fmtInt(v)}`,
     );
     $("market-materials").textContent = mats.length ? mats.join(" · ") : "—";
+    $("market-mat-notes").textContent = materialsText(m.materials_info, m.materials_notes);
     $("market-profit").textContent = m.profit
       ? `${fmtInt(m.profit.gold)} ouro em ${fmtInt(m.profit.cycles)} ciclos`
       : "—";
@@ -1426,6 +1453,10 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-market").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.market);
     setRoutine("market", on);
+  });
+  $("routine-materials").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.materials);
+    setRoutine("materials", on);
   });
   $("routine-cards").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.cards);

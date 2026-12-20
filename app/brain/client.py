@@ -41,7 +41,24 @@ PRICES: dict[str, tuple[float, float, float, float]] = {
     "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
 }
-SCHEMA: dict[str, Any] = transform_schema(Advice.model_json_schema())
+
+
+def _schema() -> dict[str, Any]:
+    """O esquema da resposta, com todo campo de `Chaves` obrigatório (o padrão de `ouro_fracao`
+    é só para ler os conselhos gravados antes dele)."""
+    schema = transform_schema(Advice.model_json_schema())
+    chaves = schema.get("$defs", {}).get("Chaves")
+    if isinstance(chaves, dict) and isinstance(chaves.get("properties"), dict):
+        chaves["required"] = list(chaves["properties"])
+        for prop in chaves["properties"].values():
+            if isinstance(prop, dict) and "default" in str(prop.get("description", "")):
+                prop.pop("description", None)
+            if isinstance(prop, dict):
+                prop.pop("default", None)
+    return schema
+
+
+SCHEMA: dict[str, Any] = _schema()
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,81 +1,94 @@
-"""Materiais (dono, 29-30/11): chaves das 4 masmorras de Pedra e venda das Pedras.
+"""Chaves e pedras (dono, 29-30/11; refeito em 20/12): chaves das 4 masmorras de Pedra e venda das
+Pedras, na chave "Chaves e pedras" do painel (sub-rotina do mercado, só na vaga do dono).
 
-- **Chaves:** alvo de 200 no total, as 4 somadas (na bolsa + o que ainda falta chegar dos pedidos do
-  robô). Compra por pedido de compra NO TETO pelo lucro da Pedra, o mesmo para as 4 chaves (piso
-  garantido, 1 Pedra por chave): 0,9 * Pedra (taxa da vitrine) ÷ 1,1 (10% de margem) = 0,818 *
-  Pedra. Dono, 01/12: "nossa busca por chave segue o valor de lucro, não o valor das chaves" (e
-  "não tem pq tentar comprar chave a 100k"): sem pesca abaixo do teto nem "1 acima do rival".
-  Pedido aberto mais de 2% abaixo do teto sobe para o teto (um por olhada, com 1 h de pedido no
-  book e ouro para a diferença). A falta é dividida entre as chaves, da que temos menos para a que
-  temos mais. Só com o ouro que sobra: o ciclo só olha materiais quando o câmbio não agiu, e as
-  recompras que esperam ficam de fora (`gold_budget`).
-- **Chave anunciada na vitrine** (a única compra de anúncio alheio que o robô faz, G6): até o teto,
-  do mais barato para o mais caro, dentro da falta para 200 e do ouro que sobra. Anúncio mais
-  barato que o nosso pedido da mesma chave tira o pedido (a falta volta para a compra).
-- **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio sem ouro para as compras
-  dele, o pedido de chave que mais segura ouro sai (um por olhada) e nada de chave é comprado.
-- **A Pedra não vai mais à venda** (dono, 10/12: "Vamos parar de vender pedra de encantamento").
-  As pedras ficam na bolsa, e os anúncios de Pedra que o robô ainda tem na vitrine saem, do mais
-  antigo para o mais novo, até o teto de ações da olhada; as pedras voltam pelo correio. Antes
-  (06 a 09/12) ia tudo à vitrine em ouro, a 1 abaixo do menor anúncio de outro jogador; de 04 a
-  06/12, a 1💎. O preço da Pedra na vitrine segue lido: é ele que dá o teto da chave (1 abaixo do
-  menor anúncio em ouro de outro jogador, sem o isolado mais de 10% abaixo da mediana dos 5 mais
-  baratos, piso de 150k).
-- **Regra fixa (dono, 01/12):** vitrine lida nesta olhada e sem anúncio de Pedra em ouro de outro
-  jogador para dar o preço: chave a 180.000 (no lugar de 0,818 x Pedra; o resto igual: pedido no
-  teto, anúncio até o teto). Vale só sem preço de referência: o anúncio de outro jogador
-  voltando, volta a regra pela Pedra. Busca que não voltou (não se sabe se há referência) não usa
-  a regra fixa: nada de chave.
-- Chave cujo id na bolsa ainda não foi confirmado pelo protocolo (nome e id juntos num pedido ou
-  anúncio) não é comprada: com o id errado a bolsa leria 0 e o robô compraria sem parar.
-- **As 200 são teto de verdade** (dono, 03/12, ao tirar a base: "pedidos de chaves de no máximo
-  200 chaves, contando o que já tem em estoque"). Com a carteira inteira no giro, o ouro deixou de
-  ser o que segura as chaves; quem segura é a conta:
-  - as chaves de Pedra na bolsa sem o id confirmado contam também (`keys_unconfirmed`, lidas pelo
-    id conhecido): numa olhada com a busca de uma chave falhando, a bolsa dela valia 0;
-  - bolsa + pedidos acima de 200 (chave que chegou por fora do robô): um pedido encolhe por
-    olhada, o menor que cobre o excesso (ou o maior, inteiro, se nenhum cobre);
-  - o runner confere o total de novo antes de cada pedido ou compra, com os cancelamentos que
-    aconteceram de fato (`keys_total`).
+Dono, 20/12: "quero que o keeper volte a dar atenção pras compras de chaves e venda de pedras.
+deixa 30% das pedras na bag, pois agora o repair automatico do jogo, gasta pedra de encantamento";
+"teto de 400 chaves no total. se eu gastar 50. tu compra mais 50"; "olhe o 'menor preço' antes de
+comprar chave e/ou vender pedra"; "nao precisa reposcionar pedra, a gente esperar 1 dia vencer e a
+rotina cuida de por de novo"; e, sobre o preço, "vai ter que ser algo mais sofisticado. o valor da
+pedra ta oscilando bastante, podendo cair até 90k ou quem sabe até menos. temos definir tetos e
+pisos mais inteligentes, com base no historico. tbm não podemos cair em iscas".
 
-Função pura, como `engine.py`; `check` é a trava (G4/G5 do plano) e confere tudo de novo.
+**Preços pelo histórico** (as vendas do jogo que o estudo grava, `study.tape`), com peso pela
+quantidade, sem as vendas fora de metade a dobro da mediana por venda (o despejo de 98 chaves a
+10.000 num pedido, em 11/12, é uma venda só e não puxa nada):
+- Pedra: mediana das vendas das últimas 72 h (7 dias se forem poucas). O piso da venda é o 1º
+  quartil dessas vendas, nunca abaixo de `STONE_FLOOR_MIN`: o preço segue o mercado quando ele cai
+  por dias, mas não um anúncio isolado.
+- Chaves (as 4 juntas): mediana das vendas dos últimos 7 dias.
+
+**Pedra à venda:** fica 30% das pedras (bolsa + anunciadas pelo robô) na bolsa; o resto vai à
+vitrine em ouro, num anúncio, a 1 abaixo do menor anúncio de outro jogador (lido em "Menor preço")
+que não esteja isolado bem abaixo dos outros (mais de 10% abaixo da mediana dos 5 mais baratos: a
+isca de 1 pedra). Abaixo do piso, nada vai à venda e a pedra espera. Sem anúncio de outro jogador, o
+anúncio sai na mediana do histórico. Anúncio do robô não é reposicionado: vence em 1 dia, as
+pedras voltam pelo correio e saem de novo no preço do dia.
+
+**Chaves:** alvo de 400 no total, as 4 somadas (bolsa + o que falta chegar dos pedidos do robô).
+- Teto (o máximo que o robô paga): 0,818 x Pedra (1 Pedra garantida por chave, menos a taxa de 10%
+  e 10% de margem), com a Pedra pelo histórico, sem passar de 10% acima do menor anúncio de agora,
+  e nunca mais que 10% acima do preço das chaves. O cérebro só baixa a fração.
+- Piso do pedido: 90% do preço das chaves (o cérebro mexe, `pesca_fracao`). O pedido sai no piso,
+  ou 1 acima do maior pedido de outro jogador (com 5 chaves ou mais: o pedido de 1 chave lá em
+  cima é isca) até o teto, e sempre abaixo do menor anúncio da mesma chave.
+- Chave anunciada na vitrine até o teto: comprada antes de pedir, da mais barata para a mais cara.
+  Anúncio mais barato que o nosso pedido da mesma chave tira o pedido. Só pede a chave cuja
+  vitrine voltou nesta olhada, e nada de chave sem a vitrine da Pedra.
+- Pedido aberto acima do teto sai; abaixo do preço de agora mais de 2%, com 1 h no book, sobe
+  (um por olhada).
+- **Chaves primeiro** (dono, 20/12): o ouro da carteira, fora o das recompras que esperam, é das
+  chaves até as 400; o câmbio não abre compra nova com o ouro que ainda falta para elas
+  (`Plan.hold_gold`). O cérebro pode limitar o ouro das chaves a uma fração do ouro total.
+
+Chave cujo id na bolsa ainda não foi confirmado pelo protocolo não é comprada (com o id errado a
+bolsa leria 0 e o robô compraria sem parar), mas conta para as 400. Bolsa + pedidos acima de 400:
+um pedido encolhe por olhada.
+
+Função pura, como `engine.py`; `check` é a trava e confere tudo de novo.
 """
 
 from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from app.market.model import GOLD, STONE
 
-KEY_TARGET = 200
+KEY_TARGET = 400
 KEY_CEILING_SHARE = 0.818
-# Sem efeito desde 01/12 (pedido sempre no teto); fica como padrão da `pesca_fracao` do cérebro,
-# que continua no esquema da resposta para os conselhos já gravados no livro.
-KEY_FISH_SHARE = 0.70
-STONE_FLOOR = 150_000
-# Pedido aberto mais de 2% abaixo do teto sobe para o teto (o teto anda com a Pedra a cada olhada).
+# Piso do pedido de chave: fração do preço das chaves pelo histórico (cérebro: `pesca_fracao`).
+KEY_FISH_SHARE = 0.90
+# O teto não passa de 10% acima do preço das chaves.
+KEY_HISTORY_MARGIN = 1.10
+# A Pedra pelo histórico não passa de 10% acima do menor anúncio de agora.
+VITRINE_STRETCH = 1.10
+STONE_KEEP_SHARE = 0.30
+STONE_FLOOR_MIN = 50_000
+STONE_HOURS = 72
+HISTORY_DAYS = 7
+MIN_TRADES = 5
+# Venda fora de [metade, dobro] da mediana não entra no preço (despejo ou isca).
+TRADE_BAND = (0.5, 2.0)
+# Pedido aberto mais de 2% abaixo do preço de agora sobe.
 REQUEST_GAP_SHARE = 0.02
-# Regra fixa do dono (01/12), só sem anúncio de Pedra em ouro de outro jogador na vitrine lida.
-FIXED_KEY_CEILING = 180_000
-FIXED_STONE_PRICE = 350_000
 # Taxa da vitrine (10%, arredondada para cima por anúncio, `ceil(total * 0,10)`: lido no formulário
 # em 04/12). Só o anúncio em 💎 confere o líquido no formulário (`ui.sell_item`).
 MARKET_FEE_PERCENT = 10
-# Anúncio de Pedra mais de 10% abaixo da mediana dos 5 mais baratos não dá o preço (30/11): um
-# anúncio isolado barato (despejo ou isca, mesmo de 1 pedra) puxaria a bolsa inteira para baixo, e
-# a retirada depois de 6 h seguiria a queda. É a mesma ideia da isca no câmbio.
+# Anúncio de Pedra mais de 10% abaixo da mediana dos 5 mais baratos não dá o preço (30/11).
 STONE_REFERENCE_ROWS = 5
 STONE_OUTLIER_SHARE = 0.10
-# Pedido de chave fora do topo sobe para 1 acima do rival, no máximo 1 vez por hora por pedido.
+# Pedido de chave fora do preço sobe no máximo 1 vez por hora por pedido.
 REQUEST_MIN_AGE_S = 60 * 60.0
 # Por olhada de materiais (um par cancelar + postar conta 2).
 MAX_ACTIONS = 3
-# Pedido menor que isso não vale o clique.
+# Pedido (ou anúncio de Pedra) menor que isso não vale o clique; pedido de outro jogador menor que
+# isso não é seguido.
 MIN_REQUEST = 5
+MIN_LISTING = 5
+HOUR_S = 3600.0
 
 
 class Kind(StrEnum):
@@ -106,6 +119,21 @@ class KeyOffer:
 
 
 @dataclass(frozen=True, slots=True)
+class Trade:
+    """Uma venda em ouro do histórico do jogo (`at` em segundos)."""
+
+    unit: int
+    quantity: int
+    at: float
+
+
+@dataclass(frozen=True, slots=True)
+class History:
+    stone: tuple[Trade, ...] = ()
+    keys: tuple[Trade, ...] = ()  # as 4 chaves de Pedra juntas
+
+
+@dataclass(frozen=True, slots=True)
 class Mine:
     """Anúncio de Pedra (`ref` = id do anúncio) ou pedido de chave (`ref` = id do pedido) que o
     robô criou. `quantity` é o que falta: pedras à venda ou chaves por chegar."""
@@ -123,6 +151,7 @@ class Mine:
 @dataclass(frozen=True, slots=True)
 class Snapshot:
     now: float
+    # Ouro das chaves nesta olhada (carteira fora as recompras que esperam, no teto do cérebro).
     gold_budget: int
     # Na bolsa; None = o jogo ainda não mandou a mochila.
     stones: int | None
@@ -132,7 +161,7 @@ class Snapshot:
     key_names: Mapping[str, str]
     # None = a busca da vitrine não voltou nesta olhada.
     offers: tuple[Offer, ...] | None
-    # def_id -> melhor pedido de compra alheio aberto (em ouro, por chave).
+    # def_id -> melhor pedido de compra alheio aberto com `MIN_REQUEST` chaves ou mais (em ouro).
     key_bids: Mapping[str, int] = field(default_factory=dict)
     listings: tuple[Mine, ...] = ()
     requests: tuple[Mine, ...] = ()
@@ -140,24 +169,31 @@ class Snapshot:
     order_headroom: int = 0
     # def_id -> anúncios de outros jogadores na vitrine (lidos com a busca em "Menor preço").
     key_offers: Mapping[str, tuple[KeyOffer, ...]] = field(default_factory=dict)
-    # O câmbio vem primeiro: ouro que as recompras esperando ainda não têm, e se o câmbio tem vaga
-    # de compra sem ouro para ela.
-    rebuy_shortfall: int = 0
-    exchange_short: bool = False
-    # Cérebro (F5): fração do preço da Pedra para o teto da chave (nunca acima de 0,818, o piso
-    # garantido). O padrão é o de sempre; a regra fixa (sem Pedra em ouro) não usa a fração.
+    history: History = field(default_factory=History)
+    # Cérebro (F5): fração da Pedra para o teto (nunca acima de 0,818) e do preço das chaves para o
+    # piso do pedido.
     ceiling_share: float = KEY_CEILING_SHARE
-    # Chaves de Pedra na bolsa cujo id o protocolo ainda não confirmou (lidas pelo id conhecido de
-    # `model.STONE_KEYS`): não são compradas, mas contam para as 200.
+    fish_share: float = KEY_FISH_SHARE
+    # Chaves de Pedra na bolsa cujo id o protocolo ainda não confirmou: contam para as 400.
     keys_unconfirmed: int = 0
-    # "Meus pedidos" foi lido nesta olhada: o que falta de cada pedido é o de agora. Sem a leitura
-    # (e sem pedido na tela, logo depois de um reinício) o que falta vem do livro e pode contar de
-    # novo chave já entregue: serve para não pedir a mais, não para encolher pedido.
+    # "Meus pedidos" foi lido nesta olhada (sem a leitura, nenhum pedido encolhe).
     requests_fresh: bool = True
+    # def_id das chaves cuja vitrine em "Menor preço" voltou nesta olhada: só elas recebem pedido
+    # (dono, 20/12: "olhe o 'menor preço' antes de comprar chave"). None = todas.
+    key_seen: frozenset[str] | None = None
 
-    @property
-    def hungry(self) -> bool:
-        return self.rebuy_shortfall > 0 or self.exchange_short
+
+@dataclass(frozen=True, slots=True)
+class Prices:
+    """As referências da olhada (None = sem dado para ela)."""
+
+    stone_ref: int | None = None  # mediana das vendas de Pedra
+    stone_floor: int | None = None  # piso da venda da Pedra
+    stone_low: int | None = None  # menor anúncio válido de Pedra de outro jogador
+    stone_sell: int | None = None  # preço do anúncio do robô (None = não vende agora)
+    key_ref: int | None = None  # mediana das vendas das chaves
+    key_ceiling: int | None = None
+    key_floor: int | None = None
 
 
 def keys_owned(s: Snapshot) -> int | None:
@@ -168,9 +204,23 @@ def keys_owned(s: Snapshot) -> int | None:
 
 
 def keys_total(s: Snapshot) -> int | None:
-    """O que conta para as 200: bolsa + o que falta chegar dos pedidos do robô."""
+    """O que conta para as 400: bolsa + o que falta chegar dos pedidos do robô."""
     owned = keys_owned(s)
     return None if owned is None else owned + sum(m.quantity for m in s.requests)
+
+
+def key_looked(s: Snapshot, def_id: str) -> bool:
+    """A vitrine desta chave foi lida nesta olhada (o menor preço dela é conhecido)."""
+    return s.key_seen is None or def_id in s.key_seen
+
+
+def stones_sellable(s: Snapshot) -> int:
+    """Pedras da bolsa que podem ir à venda: o que passa de 30% de (bolsa + anunciadas)."""
+    if not s.stones:
+        return 0
+    listed = sum(m.quantity for m in s.listings)
+    keep = math.ceil((s.stones + listed) * STONE_KEEP_SHARE)
+    return max(0, s.stones - keep)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,15 +252,62 @@ def diamond_net(total: int) -> int:
 class Plan:
     actions: tuple[Action, ...]
     notes: tuple[str, ...]
-    stone_price: int | None
-    key_ceiling: int | None
-    # Preço e teto da regra fixa (sem Pedra em ouro de outro jogador na vitrine).
-    fixed: bool = False
+    prices: Prices = field(default_factory=Prices)
+    # Ouro que as chaves ainda vão usar até as 400 (o câmbio não abre compra nova com ele).
+    hold_gold: int = 0
+    # def_id -> preço do pedido de agora.
+    key_bids: Mapping[str, int] = field(default_factory=dict)
+
+    @property
+    def stone_price(self) -> int | None:
+        return self.prices.stone_sell
+
+    @property
+    def key_ceiling(self) -> int | None:
+        return self.prices.key_ceiling
 
 
-def stone_price(offers: Sequence[Offer] | None) -> int | None:
-    """1 abaixo do menor anúncio em ouro de outro jogador que não esteja isolado bem abaixo dos
-    outros (mais de 10% abaixo da mediana dos 5 mais baratos), nunca abaixo do piso."""
+# --- preços ----------------------------------------------------------------------------------
+
+
+def weighted_quantile(trades: Sequence[Trade], q: float) -> int | None:
+    """O preço em que a quantidade vendida acumulada (do mais barato) passa de `q` do total."""
+    rows = sorted((t.unit, t.quantity) for t in trades if t.unit > 0 and t.quantity > 0)
+    total = sum(n for _, n in rows)
+    if not total:
+        return None
+    seen = 0
+    for unit, n in rows:
+        seen += n
+        if seen >= q * total:
+            return unit
+    return rows[-1][0]
+
+
+def clean(trades: Iterable[Trade]) -> tuple[Trade, ...]:
+    """Sem as vendas fora de [metade, dobro] da mediana (despejo, isca, erro de preço). O centro é
+    a mediana por venda, uma venda um voto: o despejo de 98 chaves a 10.000 num pedido (11/12) é
+    uma venda só e não vira o centro, como viraria com o peso da quantidade."""
+    rows = tuple(t for t in trades if t.unit > 0 and t.quantity > 0)
+    if not rows:
+        return ()
+    mid = statistics.median(t.unit for t in rows)
+    low, high = TRADE_BAND
+    return tuple(t for t in rows if mid * low <= t.unit <= mid * high)
+
+
+def recent(trades: Sequence[Trade], now: float, hours: float) -> tuple[Trade, ...]:
+    """As vendas das últimas `hours`; poucas (menos de `MIN_TRADES`), as dos últimos 7 dias."""
+    near = tuple(t for t in trades if t.at >= now - hours * HOUR_S)
+    if len(near) >= MIN_TRADES:
+        return near
+    week = tuple(t for t in trades if t.at >= now - HISTORY_DAYS * 24 * HOUR_S)
+    return week if len(week) >= MIN_TRADES else ()
+
+
+def stone_low(offers: Sequence[Offer] | None) -> int | None:
+    """O menor anúncio em ouro de outro jogador que não esteja isolado bem abaixo dos outros (mais
+    de 10% abaixo da mediana dos 5 mais baratos)."""
     if offers is None:
         return None
     units = sorted(o.unit for o in offers if o.unit > 0 and o.quantity > 0)
@@ -218,123 +315,173 @@ def stone_price(offers: Sequence[Offer] | None) -> int | None:
         return None
     reference = statistics.median(units[:STONE_REFERENCE_ROWS])
     valid = [u for u in units if u >= reference * (1 - STONE_OUTLIER_SHARE)]
-    return max(STONE_FLOOR, min(valid) - 1)
+    return min(valid)
 
 
 def key_ceiling(price: int, share: float = KEY_CEILING_SHARE) -> int:
-    """Teto da chave pelo piso garantido (1 Pedra por chave), com a taxa e 10% de margem. O
-    cérebro só baixa a fração (o teto da trava continua 0,818)."""
+    """Teto da chave pela Pedra (1 Pedra por chave), com a taxa e 10% de margem. O cérebro só
+    baixa a fração (o teto da trava continua 0,818)."""
     return math.floor(price * min(share, KEY_CEILING_SHARE))
 
 
-def reference(s: Snapshot) -> tuple[int | None, int | None, bool]:
-    """(preço da Pedra, teto da chave, regra fixa?) desta olhada. Pelo anúncio de Pedra em ouro de
-    outro jogador; vitrine lida sem nenhum, a regra fixa do dono; busca que não voltou, nada."""
-    price = stone_price(s.offers)
-    if price is not None:
-        return price, key_ceiling(price, s.ceiling_share), False
-    if s.offers is not None:
-        return FIXED_STONE_PRICE, FIXED_KEY_CEILING, True
-    return None, None, False
+def prices(s: Snapshot) -> Prices:
+    stone = clean(recent(s.history.stone, s.now, STONE_HOURS))
+    ref = weighted_quantile(stone, 0.5)
+    q1 = weighted_quantile(stone, 0.25)
+    floor = None if q1 is None else max(STONE_FLOOR_MIN, q1)
+    low = stone_low(s.offers)
+    sell: int | None = None
+    if floor is not None and s.offers is not None:
+        if low is not None:
+            sell = low - 1 if low - 1 >= floor else None
+        elif ref is not None:
+            sell = max(ref, floor)
+    keys = clean(recent(s.history.keys, s.now, HISTORY_DAYS * 24))
+    key_ref = weighted_quantile(keys, 0.5)
+    # Sem a vitrine da Pedra nesta olhada, nada de chave (o menor preço de agora segura o teto).
+    basis = ref if s.offers is not None else None
+    if basis is not None and low is not None:
+        basis = min(basis, math.floor(low * VITRINE_STRETCH))
+    ceiling = floor_bid = None
+    if basis is not None:
+        ceiling = key_ceiling(basis, s.ceiling_share)
+        if key_ref is not None:
+            ceiling = min(ceiling, math.floor(key_ref * KEY_HISTORY_MARGIN))
+        fish = key_ref if key_ref is not None else ceiling
+        floor_bid = min(ceiling, math.floor(fish * s.fish_share))
+    return Prices(ref, floor, low, sell, key_ref, ceiling, floor_bid)
+
+
+def key_bid(s: Snapshot, p: Prices, def_id: str, taken: Iterable[int] = ()) -> int | None:
+    """O preço do pedido de `def_id` agora: o piso, ou 1 acima do maior pedido de outro jogador,
+    até o teto e abaixo do menor anúncio da mesma chave (fora os `taken`, comprados inteiros nesta
+    olhada)."""
+    if p.key_ceiling is None or p.key_floor is None:
+        return None
+    bid = p.key_floor
+    rival = s.key_bids.get(def_id)
+    if rival is not None and rival + 1 > bid:
+        bid = rival + 1
+    bid = min(bid, p.key_ceiling)
+    gone = set(taken)
+    asks = [o.unit for o in s.key_offers.get(def_id, ()) if o.unit > 0 and o.ref not in gone]
+    if asks:
+        bid = min(bid, min(asks) - 1)
+    return bid if bid > 0 else None
+
+
+# --- o plano ---------------------------------------------------------------------------------
 
 
 def plan(s: Snapshot) -> Plan:
     actions: list[Action] = []
     notes: list[str] = []
-    price, ceiling, fixed = reference(s)
-    if fixed:
-        notes.append(f"sem Pedra em ouro na vitrine: regra fixa (chave até "
-                     f"{_br(FIXED_KEY_CEILING)})")  # fmt: skip
+    p = prices(s)
+    _price_notes(s, p, notes)
+    _stones(s, p, actions, notes)
+    bids = {d: b for d in s.key_names
+            if key_looked(s, d) and (b := key_bid(s, p, d)) is not None}  # fmt: skip
+    hold = _keys(s, p, bids, actions, notes)
+    return Plan(tuple(actions), tuple(notes), p, hold, bids)
 
-    # 1. Pedras da bolsa ficam (dono, 10/12: "Vamos parar de vender pedra de encantamento").
-    if s.stones:
-        notes.append(f"{s.stones} pedras na bolsa: Pedra fora da venda (dono, 10/12)")
 
-    # 2. Anúncio de Pedra do robô sai da vitrine, todos (ouro ou 💎), do mais antigo para o mais
-    # novo, até o teto de ações da olhada: as pedras voltam pelo correio.
-    for mine in sorted(s.listings, key=lambda m: m.created_ms):
-        price_label = f"{mine.unit}💎" if mine.currency != GOLD else _br(mine.unit)
-        actions.append(Action(Kind.DELIST, mine.def_id, mine.name, mine.quantity, mine.unit,
-                              f"a {price_label}; Pedra fora da venda (dono, 10/12)",
-                              ref=mine.ref, currency=mine.currency))  # fmt: skip
+def _price_notes(s: Snapshot, p: Prices, notes: list[str]) -> None:
+    if p.stone_ref is None:
+        notes.append("Pedra sem vendas no histórico: sem preço de referência")
+    else:
+        low = f"; menor anúncio {_br(p.stone_low)}" if p.stone_low is not None else ""
+        notes.append(f"Pedra: vendas a {_br(p.stone_ref)} (piso {_br(p.stone_floor or 0)}){low}")
+    if p.key_ceiling is not None:
+        ref = f"vendas a {_br(p.key_ref)}, " if p.key_ref is not None else ""
+        notes.append(f"chaves: {ref}pedido a partir de {_br(p.key_floor or 0)}, teto "
+                     f"{_br(p.key_ceiling)}")  # fmt: skip
 
-    # 3. Chaves.
+
+def _stones(s: Snapshot, p: Prices, actions: list[Action], notes: list[str]) -> None:
+    """30% das pedras ficam na bolsa; o resto vai à vitrine num anúncio, no piso ou acima."""
+    if s.stones is None:
+        notes.append("sem a mochila: não sei quantas pedras há")
+        return
+    listed = sum(m.quantity for m in s.listings)
+    sellable = stones_sellable(s)
+    kept = s.stones - sellable
+    head = f"{s.stones} pedras na bolsa ({listed} à venda), ficam {kept}"
+    if sellable < MIN_LISTING:
+        notes.append(f"{s.stones} pedras na bolsa ({listed} à venda): nada a anunciar")
+        return
+    if s.offers is None:
+        notes.append(f"{head}: a vitrine da Pedra não voltou, a venda espera")
+        return
+    if p.stone_sell is None:
+        why = ("sem histórico de vendas para o piso" if p.stone_floor is None
+               else f"menor anúncio abaixo do piso de {_br(p.stone_floor)}")  # fmt: skip
+        notes.append(f"{head}: venda espera ({why})")
+        return
+    if s.listing_headroom < 1:
+        notes.append(f"{head}: sem vaga de anúncio na vitrine")
+        return
+    from_low = p.stone_low is not None
+    why = ("1 abaixo do menor anúncio" if from_low
+           else "sem anúncio de outro jogador: preço das vendas")  # fmt: skip
+    actions.append(Action(Kind.SELL, STONE, "Pedra de Encantamento", sellable, p.stone_sell,
+                          f"{why}; ficam {kept} na bolsa"))  # fmt: skip
+
+
+def _keys(
+    s: Snapshot, p: Prices, bids: dict[str, int], actions: list[Action], notes: list[str]
+) -> int:
+    """As chaves desta olhada; devolve o ouro que ainda falta para as 400 (o que o câmbio deixa).
+    `bids` sai com o preço dos pedidos depois das compras da vitrine."""
+    ceiling = p.key_ceiling
     if ceiling is None:
         notes.append("chaves esperam a cotação da Pedra")
-        return _done(actions, notes, price, None)
+        return 0
     leaving: set[int] = set()
     for mine in s.requests:
         if mine.unit > ceiling:
             actions.append(Action(Kind.UNREQUEST, mine.def_id, mine.name, mine.quantity, mine.unit,
                                   f"acima do teto ({_br(ceiling)})", ref=mine.ref))  # fmt: skip
             leaving.add(mine.ref)
-    if s.hungry:
-        # O câmbio vem primeiro: o pedido que mais segura ouro sai e nada de chave entra agora.
-        why = ("ouro para a recompra que espera" if s.rebuy_shortfall > 0
-               else "ouro para as compras do câmbio")  # fmt: skip
-        holding = [m for m in s.requests if m.ref not in leaving]
-        if holding:
-            big = max(holding, key=lambda m: m.unit * m.quantity)
-            actions.append(Action(Kind.UNREQUEST, big.def_id, big.name, big.quantity, big.unit,
-                                  why, ref=big.ref))  # fmt: skip
-        notes.append(f"chaves esperam: {why}")
-        return _done(actions, notes, price, ceiling, fixed)
-    # Pedido abaixo do teto sobe para o teto: um por olhada, com 1 h de pedido no book, passando de
+    # Pedido abaixo do preço de agora sobe: um por olhada, com 1 h de pedido no book, passando de
     # 2% e com ouro para a diferença (sem ouro, o cancelamento sairia e o pedido novo não).
     raised = 0
     raising: int | None = None
     for mine in s.requests:
-        if raised or mine.ref in leaving:
+        bid = bids.get(mine.def_id)
+        if raised or mine.ref in leaving or bid is None:
             continue
-        if mine.unit >= ceiling * (1 - REQUEST_GAP_SHARE):
+        if mine.unit >= bid * (1 - REQUEST_GAP_SHARE):
             continue
         if s.now - mine.created_ms / 1000 < REQUEST_MIN_AGE_S:
             continue
-        extra = (ceiling - mine.unit) * mine.quantity
+        extra = (bid - mine.unit) * mine.quantity
         if extra > s.gold_budget:
             continue
-        reason = f"abaixo do teto ({_br(ceiling)})"
+        reason = f"abaixo do preço de agora ({_br(bid)})"
         actions.append(Action(Kind.UNREQUEST, mine.def_id, mine.name, mine.quantity, mine.unit,
                               reason, ref=mine.ref))  # fmt: skip
-        actions.append(Action(Kind.REQUEST, mine.def_id, mine.name, mine.quantity, ceiling,
+        actions.append(Action(Kind.REQUEST, mine.def_id, mine.name, mine.quantity, bid,
                               reason, after=mine.ref))  # fmt: skip
         raised, raising = extra, mine.ref
     if s.keys is None:
         notes.append("sem a mochila: não sei quantas chaves há")
-        return _done(actions, notes, price, ceiling, fixed)
-    owned = sum(s.keys.get(d, 0) for d in s.key_names) + s.keys_unconfirmed
+        return 0
+    owned = keys_owned(s) or 0
     coming = sum(m.quantity for m in s.requests)
     deficit = KEY_TARGET - owned - coming
     budget = s.gold_budget + sum(m.unit * m.quantity for m in s.requests if m.ref in leaving)
     budget -= raised
     deficit += sum(m.quantity for m in s.requests if m.ref in leaving)
+    notes.append(f"chaves: {owned} na bolsa + {coming} pedidas de {KEY_TARGET}")
     if deficit < 0:
-        # Bolsa + pedidos acima de 200: chave que chegou por fora do robô (caiu jogando, compra do
-        # dono) com os pedidos abertos. Um pedido encolhe por olhada: o menor que cobre o excesso
-        # volta com o que cabe; se nenhum cobre, o maior sai inteiro e o resto fica para a próxima.
-        excess = -deficit
-        staying = [m for m in s.requests if m.ref not in leaving and m.ref != raising]
-        covering = [m for m in staying if m.quantity >= excess]
-        victim = (min(covering, key=lambda m: (m.quantity, m.ref)) if covering
-                  else max(staying, key=lambda m: (m.quantity, -m.ref), default=None))  # fmt: skip
-        notes.append(f"chaves: {owned} na bolsa + {coming} pedidas passam de {KEY_TARGET}")
-        if not s.requests_fresh:
-            notes.append("chaves: sem a leitura dos meus pedidos, nenhum pedido encolhe agora")
-        elif victim is not None:
-            why = f"passou de {KEY_TARGET} chaves ({owned} na bolsa + {coming} pedidas)"
-            actions.append(Action(Kind.UNREQUEST, victim.def_id, victim.name, victim.quantity,
-                                  victim.unit, why, ref=victim.ref))  # fmt: skip
-            keep = victim.quantity - excess
-            freed = budget + victim.unit * victim.quantity
-            if keep >= MIN_REQUEST and keep * ceiling <= freed:
-                actions.append(Action(Kind.REQUEST, victim.def_id, victim.name, keep, ceiling,
-                                      why, after=victim.ref))  # fmt: skip
-        return _done(actions, notes, price, ceiling, fixed)
+        _shrink(s, -deficit, owned, coming, leaving, raising, budget, bids, actions, notes)
+        return 0
     # Chave anunciada na vitrine até o teto, da mais barata para a mais cara.
     offers = sorted(
         ((o, d) for d in s.key_names for o in s.key_offers.get(d, ()) if o.unit <= ceiling),
         key=lambda pair: pair[0].unit,
     )
+    taken: set[int] = set()  # anúncios comprados inteiros: o pedido não fica abaixo deles
     for offer, def_id in offers:
         if deficit < 1:
             # Anúncio mais barato que o nosso pedido da mesma chave: o pedido sai e a falta volta.
@@ -354,39 +501,78 @@ def plan(s: Snapshot) -> Plan:
         quantity = min(offer.quantity, deficit, budget // offer.unit)
         if quantity < 1:
             continue
+        if quantity == offer.quantity:
+            taken.add(offer.ref)
         # Se a falta veio de um pedido nosso saindo, a compra só vale com ele cancelado.
         after = _leaving_for(s.requests, leaving, def_id)
         actions.append(Action(Kind.BUY, def_id, s.key_names[def_id], quantity, offer.unit,
-                              f"anúncio de {offer.seller} abaixo do teto ({_br(ceiling)})",
+                              f"menor preço da vitrine, abaixo do teto ({_br(ceiling)})",
                               ref=offer.ref, after=after, seller=offer.seller))  # fmt: skip
         deficit -= quantity
         budget -= quantity * offer.unit
+    for def_id in {d for o, d in offers if o.ref in taken}:
+        if (bid := key_bid(s, p, def_id, taken)) is not None:
+            bids[def_id] = bid
+    cheapest = min(bids.values(), default=p.key_floor or 0)
     if deficit < MIN_REQUEST:
-        return _done(actions, notes, price, ceiling, fixed)
+        return max(0, deficit) * cheapest
     asked = {m.def_id for m in s.requests if m.ref not in leaving}
-    # Todas no teto: a falta vai primeiro para a chave que temos menos na bolsa.
-    candidates = sorted((s.keys.get(d, 0), d) for d in s.key_names if d not in asked)
-    if not candidates:
-        return _done(actions, notes, price, ceiling, fixed)
+    # A falta vai primeiro para a chave que temos menos na bolsa, cada uma no preço dela.
+    candidates = sorted((s.keys.get(d, 0), d) for d in s.key_names if d not in asked and d in bids)
     headroom = s.order_headroom + sum(1 for m in s.requests if m.ref in leaving)
-    share = math.ceil(deficit / len(candidates))
+    # A falta se divide entre as chaves sem pedido (as de vitrine não lida nesta olhada esperam a
+    # vez delas), cada pedido com 5 ou mais; a sobra que não daria outro pedido vai junto.
+    waiting = sum(1 for d in s.key_names if d not in asked)
+    share = max(MIN_REQUEST, math.ceil(deficit / waiting)) if waiting else 0
     poor = False
     for _, def_id in candidates:
         if headroom < 1 or deficit < MIN_REQUEST:
             break
-        quantity = min(share, deficit, budget // ceiling if ceiling > 0 else 0)
+        bid = bids[def_id]
+        quantity = min(share, deficit)
+        if deficit - quantity < MIN_REQUEST:
+            quantity = deficit
+        quantity = min(quantity, budget // bid)
         if quantity < MIN_REQUEST:
             poor = True
             continue
-        actions.append(Action(Kind.REQUEST, def_id, s.key_names[def_id], quantity, ceiling,
+        actions.append(Action(Kind.REQUEST, def_id, s.key_names[def_id], quantity, bid,
                               f"faltam {deficit} chaves para {KEY_TARGET}",
                               after=_leaving_for(s.requests, leaving, def_id)))  # fmt: skip
-        budget -= quantity * ceiling
+        budget -= quantity * bid
         deficit -= quantity
         headroom -= 1
     if poor:
-        notes.append("chaves: sem ouro sobrando para mais pedidos")
-    return _done(actions, notes, price, ceiling, fixed)
+        notes.append("chaves: sem ouro livre para mais pedidos agora")
+    return max(0, deficit) * cheapest
+
+
+def _shrink(
+    s: Snapshot, excess: int, owned: int, coming: int, leaving: set[int], raising: int | None,
+    budget: int, bids: Mapping[str, int], actions: list[Action], notes: list[str],
+) -> None:  # fmt: skip
+    """Bolsa + pedidos acima de 400 (chave que chegou por fora do robô): um pedido encolhe por
+    olhada. O menor que cobre o excesso volta com o que cabe; se nenhum cobre, o maior sai inteiro
+    e o resto fica para a próxima."""
+    staying = [m for m in s.requests if m.ref not in leaving and m.ref != raising]
+    covering = [m for m in staying if m.quantity >= excess]
+    victim = (min(covering, key=lambda m: (m.quantity, m.ref)) if covering
+              else max(staying, key=lambda m: (m.quantity, -m.ref), default=None))  # fmt: skip
+    notes.append(f"chaves: {owned} na bolsa + {coming} pedidas passam de {KEY_TARGET}")
+    if not s.requests_fresh:
+        notes.append("chaves: sem a leitura dos meus pedidos, nenhum pedido encolhe agora")
+        return
+    if victim is None:
+        return
+    why = f"passou de {KEY_TARGET} chaves ({owned} na bolsa + {coming} pedidas)"
+    actions.append(Action(Kind.UNREQUEST, victim.def_id, victim.name, victim.quantity,
+                          victim.unit, why, ref=victim.ref))  # fmt: skip
+    keep = victim.quantity - excess
+    freed = budget + victim.unit * victim.quantity
+    bid = bids.get(victim.def_id)
+    if bid is not None and keep >= MIN_REQUEST and keep * bid <= freed:
+        actions.append(Action(Kind.REQUEST, victim.def_id, victim.name, keep, bid, why,
+                              after=victim.ref))  # fmt: skip
 
 
 def _leaving_for(requests: Sequence[Mine], leaving: set[int], def_id: str) -> int | None:
@@ -394,14 +580,7 @@ def _leaving_for(requests: Sequence[Mine], leaving: set[int], def_id: str) -> in
     return next((m.ref for m in requests if m.def_id == def_id and m.ref in leaving), None)
 
 
-def _done(
-    actions: list[Action],
-    notes: list[str],
-    price: int | None,
-    ceiling: int | None,
-    fixed: bool = False,
-) -> Plan:
-    return Plan(tuple(actions), tuple(notes), price, ceiling, fixed)
+# --- a trava ---------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,29 +591,39 @@ class Refusal:
 
 
 def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
-    """Trava dos materiais, de novo e por conta própria (o plano pode vir de outro lugar):
-    G4 chave só até o teto, total até 200 e dentro do ouro que sobra; G3 nada de chave com o câmbio
-    precisando de ouro; G6 compra só anúncio de chave de Pedra que está na vitrine com esse preço e
-    quantidade; nenhum anúncio de Pedra (dono, 10/12: fora da venda); G5 cancela só
-    o que o robô criou; até 3 ações por olhada. O teto vem da mesma `reference` do plano (com a
-    regra fixa)."""
+    """Trava dos materiais, de novo e por conta própria (o plano pode vir de outro lugar), com os
+    preços da mesma `prices` do plano: G4 chave só até o teto e total até 400; Pedra só em ouro, no
+    piso ou acima e sem passar dos 70% da bolsa; G3 dentro do ouro das chaves; G6 compra só anúncio
+    de chave de Pedra que está na vitrine com esse preço e quantidade; G5 cancela só o que o robô
+    criou; G8 vaga de pedido e de anúncio; até 3 ações por olhada (G7)."""
     allowed: list[Action] = []
     refused: list[Refusal] = []
-    _, ceiling, _ = reference(s)
+    p = prices(s)
     robot = {m.ref for m in s.listings} | {m.ref for m in s.requests}
     total = keys_total(s)
     budget = s.gold_budget
     room = MAX_ACTIONS
     orders = s.order_headroom
+    slots = s.listing_headroom
+    sellable = stones_sellable(s)
     canceled: set[int] = set()
+    taken: set[int] = set()  # anúncios de chave comprados inteiros nesta olhada
     for action in proposed.actions:
-        problem = _problem(action, s, ceiling, total, budget, room, robot, canceled, orders)
+        state = _State(total, budget, room, orders, slots, sellable)
+        problem = _problem(action, s, p, state, robot, canceled, taken)
         if problem is not None:
             refused.append(Refusal(action, *problem))
             continue
         allowed.append(action)
         room -= 1
-        if action.kind in (Kind.REQUEST, Kind.BUY):
+        if action.kind is Kind.SELL:
+            slots -= 1
+            sellable -= action.quantity
+        elif action.kind in (Kind.REQUEST, Kind.BUY):
+            if action.kind is Kind.BUY and action.ref is not None:
+                offer = _offer(s, action)
+                if offer is not None and action.quantity == offer.quantity:
+                    taken.add(action.ref)
             budget -= action.gold
             orders -= int(action.kind is Kind.REQUEST)
             if total is not None:
@@ -448,11 +637,25 @@ def check(proposed: Plan, s: Snapshot) -> tuple[list[Action], list[Refusal]]:
     return allowed, refused
 
 
+@dataclass(frozen=True, slots=True)
+class _State:
+    total: int | None
+    budget: int
+    room: int
+    orders: int
+    slots: int
+    sellable: int
+
+
+def _offer(s: Snapshot, action: Action) -> KeyOffer | None:
+    return next((o for o in s.key_offers.get(action.def_id, ()) if o.ref == action.ref), None)
+
+
 def _problem(
-    action: Action, s: Snapshot, ceiling: int | None, total: int | None, budget: int,
-    room: int, robot: set[int], canceled: set[int], orders: int,
+    action: Action, s: Snapshot, p: Prices, st: _State, robot: set[int], canceled: set[int],
+    taken: set[int],
 ) -> tuple[str, str] | None:  # fmt: skip
-    if room <= 0:
+    if st.room <= 0:
         return "G7", f"mais de {MAX_ACTIONS} ações de materiais por olhada"
     if action.kind in (Kind.DELIST, Kind.UNREQUEST):
         if action.ref not in robot:
@@ -460,28 +663,41 @@ def _problem(
         return None
     if action.quantity <= 0 or action.unit <= 0:
         return "G9", "quantidade ou preço inválido"
-    if action.kind in (Kind.BUY, Kind.REQUEST) and s.hungry:
-        return "G3", "o câmbio vem primeiro (recompra ou compra sem ouro)"
     if action.kind is Kind.SELL:
         if action.def_id != STONE:
-            return "G6", "o robô só anunciava Pedra de Encantamento"
-        return "G4", "Pedra fora da venda (dono, 10/12)"
+            return "G6", "o robô só anuncia Pedra de Encantamento"
+        if action.currency != GOLD:
+            return "G6", "Pedra só em ouro"
+        if p.stone_floor is None or action.unit < p.stone_floor:
+            return "G4", "Pedra abaixo do piso do histórico"
+        if action.quantity > st.sellable:
+            return "G4", f"passaria dos {1 - STONE_KEEP_SHARE:.0%} das pedras da bolsa"
+        if st.slots < 1:
+            return "G8", "sem vaga de anúncio"
+        return None
     # pedido de chave ou compra de anúncio de chave
     if action.def_id not in s.key_names:
         return "G4", "chave fora das 4 de Pedra (ou com o id não confirmado)"
-    if ceiling is None or action.unit > ceiling:
-        return "G4", "chave acima do teto (pela Pedra ou pela regra fixa)"
+    if p.key_ceiling is None or action.unit > p.key_ceiling:
+        return "G4", "chave acima do teto"
     if action.kind is Kind.BUY:
-        offer = next((o for o in s.key_offers.get(action.def_id, ()) if o.ref == action.ref), None)
+        offer = _offer(s, action)
         if offer is None or offer.unit != action.unit or action.quantity > offer.quantity:
             return "G6", "anúncio que não está na vitrine com esse preço e quantidade"
+    elif not key_looked(s, action.def_id):
+        return "G6", "pedido sem ler o menor preço da chave nesta olhada"
+    else:
+        asks = [o.unit for o in s.key_offers.get(action.def_id, ())
+                if o.unit > 0 and o.ref not in taken]  # fmt: skip
+        if asks and action.unit >= min(asks):
+            return "G4", "pedido no preço do menor anúncio da chave ou acima"
     if action.after is not None and action.after not in canceled:
         return "G5", "repostagem sem o cancelamento do pedido"
-    if total is None or total + action.quantity > KEY_TARGET:
+    if st.total is None or st.total + action.quantity > KEY_TARGET:
         return "G4", f"passaria de {KEY_TARGET} chaves"
-    if action.gold > budget:
-        return "G3", "sem ouro sobrando para o pedido"
-    if action.kind is Kind.REQUEST and orders < 1:
+    if action.gold > st.budget:
+        return "G3", "sem ouro das chaves para o pedido"
+    if action.kind is Kind.REQUEST and st.orders < 1:
         return "G8", "sem vaga de pedido de compra"
     return None
 

@@ -993,6 +993,19 @@ def test_fresh_gold_waits_for_the_rebuys_that_cannot_post_yet() -> None:
     assert [a for a in free.actions if a.side is Side.BID]
 
 
+def test_fresh_gold_waits_for_the_keys_still_to_buy() -> None:
+    # Chaves primeiro (dono, 20/12): o ouro que as chaves ainda vão usar até as 400 não abre compra
+    # nova de cristal.
+    wallet = Wallet(gold=40_000_000, diamonds=323)  # 10M de giro
+    s = replace(snap(rebuy_book(666_000), [], wallet=wallet, trend=FLAT), held_gold=9_000_000)
+    proposed = engine.plan(s)
+    assert not [a for a in proposed.actions if a.side is Side.BID]
+    assert "ouro guardado para as chaves (9.000.000)" in proposed.notes
+    # Com ouro para os dois, a compra nova sai.
+    richer = replace(s, held_gold=1_000_000)
+    assert [a for a in engine.plan(richer).actions if a.side is Side.BID]
+
+
 def test_guard_lets_a_renewal_through_the_cancel_cap() -> None:
     robot = [bid_order(61, 10, 666_001, lot_id=41)]
     lots = [lot(41, 10, 659_999, LotState.BUYING, sale=799_999)]

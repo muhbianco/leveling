@@ -199,8 +199,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   modal desconhecido ou janela aberta = não mexe.
 - **Chaves no painel** (card "Rotinas", `POST /api/routines`), gravadas em
   `/data/slots/<n>/routines.json` e desligadas até o dono ligar:
-  - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro; chaves das 4 masmorras de Pedra compradas
-    até 200 com o ouro que sobra. A Pedra de Encantamento não vai mais à venda (dono, 10/12).
+  - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro.
+  - **Chaves e pedras** (`materials`, sub-rotina do mercado, só na vaga do dono; 20/12): chaves das
+    4 masmorras de Pedra até 400 no total e a Pedra à venda, deixando 30% na bolsa, com preços pelo
+    histórico de vendas (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
   - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
@@ -212,11 +214,18 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     (`mine_hostile`; 18/12) põe o modo Hostil no portal vermelho, desligada é o Pacífico;
     **Lutar com a Fornalha** (`mine_boss`; 19/12) luta com a Fornalha Viva na Praça quando ela
     acorda (ver "Mina" abaixo).
-  - **Cartas** (`cards`, com a sombra em `cards_target`, vazio = a de ATK mais perto de subir;
-    20/12, dono: "uma toogle que faz o keeper a upar a carta de ataque mais 'proxima'" e "precisa
-    ter uma caixa pra selecionar qual das sombras/cartas upar. mostrar quantas tentativas ja tem
-    cada selecao"): a cada 30 min (e logo depois de ligar ou trocar a escolha) abre o painel das
-    cartas (dock CAÇADOR → Cartas). Sombra vazia com carta de ATK livre da espécie: equipa a
+  - **Subir cartas** (`cards`, com a sombra em `cards_target`, vazio = a de ATK mais perto de
+    subir; em todas as vagas; 20/12, dono: "uma toogle que faz o keeper a upar a carta de ataque
+    mais 'proxima'" e "precisa ter uma caixa pra selecionar qual das sombras/cartas upar. mostrar
+    quantas tentativas ja tem cada selecao"). É um processo, não uma rotina contínua (dono, 20/12:
+    "terá flag de iniciar o processo. a flag vai desligar sozinha quando o bot acabar. isso precisa
+    pausar o mercado (pro owner) e não funciona se o heroi estiver fazendo masmorra ou mina"):
+    ligar começa na hora; acabou o que fundir, a chave desliga sozinha com o motivo no painel e
+    num evento. Não começa (409 `cartas_ocupado`, com o motivo) com o herói na mina, na hora da
+    mina ou numa masmorra; para se o herói entrar numa delas, se o jogo perguntar se está aí (AFK;
+    o robô não responde) ou depois de 3 esperas ou erros seguidos (janela que não fecha). Luta do
+    Coliseu espera 1 min. Masmorra terminando a viagem: espera. Enquanto roda, o mercado pausa e a
+    mina e as masmorras esperam. Abre o painel das cartas (dock CAÇADOR → Cartas). Sombra vazia com carta de ATK livre da espécie: equipa a
     melhor. Com 2 cartas livres da raridade da carta-alvo, de área até 50 níveis abaixo da espécie
     dela (a regra do jogo), tira a carta da sombra, funde (principal e os dois materiais escolhidos
     pelo keeper, conferidos no altar; a animação é pulada) e põe de volta a que saiu; sem eles,
@@ -226,9 +235,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     nunca viram material. `cards.json` da vaga guarda o nível de área de cada espécie (lido na
     busca do Álbum), as tentativas do keeper por sombra e raridade, a garantia de cada passagem
     como o jogo mostrou (a 10ª tentativa seguida sai com 100%), as sombras da última olhada (a
-    caixa do painel) e a carta fora da sombra, que volta na olhada seguinte a um reinício no meio.
-    Até 30 fusões por olhada; segura a tela (o mercado pausa), espera a mina e as masmorras, e não
-    roda com alguém na tela remota.
+    caixa do painel) e a carta fora da sombra, que volta antes do fim do processo (ou, com a chave
+    desligada, numa volta só de pôr a carta, depois de um reinício no meio). Até 30 fusões por
+    olhada, e continua 1 min depois; não roda com alguém na tela remota.
   - **Lucro em Ouro ↔ Diamante** (`gold_profit`; chave desde 30/11, seletor com a seta para a
     moeda que lucra desde 02/12). Ouro: a sobra de cada volta fica em ouro; o ouro de giro não abre
     compra nova de cristal e a compra nova aberta sai; venda, recompra, pivô e chaves seguem
@@ -239,9 +248,14 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     enchem.
 - **Keeper desligado, rotinas desligadas** (dono, 02/12: "quando eu desligar o jogo, tudo precisa
   desligar junto"): desligar o keeper (pelo painel, por erro ou porque a conta entrou em outro
-  aparelho) desliga mercado, masmorras, mina (vermelha e azul), cartas, cérebro e aplicar sozinho, com um
-  evento; a moeda do lucro, a hora da mina e os minérios ficam. Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
+  aparelho) desliga mercado, chaves e pedras, masmorras, mina (vermelha, azul e dourada), cartas,
+  cérebro e aplicar sozinho, com um evento; a moeda do lucro, a hora da mina e os minérios ficam.
+  Ligar rotina com o keeper desligado dá 409 `keeper_desligado` (no painel as chaves ficam
   travadas). No boot, um `routines.json` com rotina ligada e o keeper desligado também desliga.
+  **Religar o keeper religa as que estavam ligadas** (dono, 20/12: "quando a gente religar a flag
+  central. é faça as flags religarem como estavam antes de desligar"): a lista fica em `resume` no
+  `routines.json` e é usada uma vez. A masmorra com a vez em outra instância fica desligada, com
+  um evento; uma que não exista mais na vaga é pulada.
 - **As duas não disputam a tela:** um lock único da página. Enquanto a rotina de masmorras gasta
   chave de chefe (sai e entra a cada luta), o mercado fica pausado e volta quando acabam as
   chaves. Na masmorra em grupo, inclusive nas Dimensionais, o auto-masmorra encadeia sozinho e a
@@ -482,36 +496,55 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.
-  - **Materiais (30/11, `materials.py`):** nas olhadas em que o câmbio não agiu, a cada 30 min,
-    o robô busca a Pedra na vitrine, os pedidos de compra das 4 chaves e os próprios pedidos.
-    - **Vitrine:** a busca limpa os filtros, põe a moeda em Ouro e ORDENAR em "Menor preço". Sem
-      conseguir ordenar e com mais anúncios do que a página traz, a cotação fica para a próxima
-      olhada.
-    - **Pedra fora da venda** (dono, 10/12: "Vamos parar de vender pedra de encantamento"): as
-      pedras ficam na bolsa, e os anúncios de Pedra do robô ainda na vitrine saem, em ouro ou em
-      💎, do mais antigo para o mais novo (até 3 ações por olhada); as pedras voltam pelo correio.
-      A trava recusa qualquer anúncio de Pedra. O preço da vitrine segue lido só para o teto da
-      chave: 1 abaixo do menor anúncio em ouro de outro jogador (piso 150k; o isolado mais de 10%
-      abaixo da mediana dos 5 mais baratos não conta); sem nenhum, a regra fixa (chave a
-      180.000). Antes, de 06 a 09/12, tudo ia à vitrine em ouro nesse preço; de 04 a 06/12, a 1💎.
-      Cancelar pedido de chave com outro igual (nome e preço, pode ser do dono) não cancela
-      nenhum.
-    - **Chaves:** alvo de 200 somando as 4 (bolsa + o que falta chegar dos pedidos do robô).
-      Pedido de compra 1 acima do melhor pedido alheio, até o teto de 0,818 × Pedra (1 Pedra por
-      chave, taxa de 10% e 10% de margem); sem rival, pesca a 70% do teto. A falta se divide
-      entre as chaves, da mais barata para a mais cara, e só com o ouro que sobra (o da carteira,
-      fora das recompras que esperam). Chave cujo id na bolsa ainda não apareceu no protocolo não
-      é comprada, mas a que está na bolsa conta para as 200.
-    - **As 200 são teto** (dono, 03/12: "no máximo 200 chaves, contando o que já tem em
-      estoque"): bolsa + pedidos acima de 200 (chave que chegou por fora do robô) encolhe um
-      pedido por olhada, e o total é conferido de novo antes de cada pedido ou compra.
+  - **Chaves e pedras (`materials.py`; 30/11, refeito em 20/12):** com a chave própria (dono,
+    20/12: "sub rotina do mercado, com toogle nova"), a cada 30 min, também nas olhadas em que o
+    câmbio agiu, o robô busca a Pedra e as 4 chaves na vitrine, os pedidos de compra das 4 chaves e
+    os próprios pedidos, e lê o histórico de vendas que o estudo grava (`study.db`, `tape`).
+    - **Vitrine:** a busca limpa os filtros, põe a moeda em Ouro e ORDENAR em "Menor preço" (dono,
+      20/12: "olhe o 'menor preço' antes de comprar chave e/ou vender pedra"). Sem conseguir
+      ordenar e com mais anúncios do que a página traz, a cotação fica para a próxima olhada. Sem a
+      vitrine da Pedra, nada de chave nem de Pedra; sem a vitrine de uma chave, ela não recebe
+      pedido nesta olhada.
+    - **Preços pelo histórico** (dono, 20/12: "temos definir tetos e pisos mais inteligentes, com
+      base no historico. tbm não podemos cair em iscas"): vendas em ouro, com peso pela
+      quantidade, sem as que ficam fora de metade a dobro da mediana por venda (o despejo de 98
+      chaves a 10.000 num pedido, em 11/12, é uma venda só e não puxa nada). Pedra: mediana das
+      últimas 72 h (7 dias se forem menos de 5 vendas); o piso é o 1º quartil, nunca abaixo de
+      50.000. Chaves: as 4 juntas, mediana de 7 dias.
+    - **Pedra à venda** (dono, 20/12: "deixa 30% das pedras na bag, pois agora o repair
+      automatico do jogo, gasta pedra de encantamento"): 30% de (bolsa + anunciadas pelo robô)
+      ficam na bolsa; o resto vai num anúncio em ouro, 1 abaixo do menor anúncio de outro jogador
+      (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta: a isca de 1 pedra).
+      Abaixo do piso, nada vai à venda. Sem anúncio de outro jogador, sai na mediana do histórico.
+      O anúncio do robô não é reposicionado: vence em 1 dia, as pedras voltam pelo correio e saem
+      de novo no preço do dia (dono: "nao precisa reposcionar pedra"). De 10 a 20/12 a Pedra ficou
+      fora da venda.
+    - **Chaves até 400** (dono, 20/12: "teto de 400 chaves no total. se eu gastar 50. tu compra
+      mais 50. meta sempre 400 chaves"): as 4 somadas, bolsa + o que falta chegar dos pedidos do
+      robô (eram 200). Teto = 0,818 × Pedra pelo histórico (1 Pedra por chave, taxa de 10% e 10% de
+      margem), sem passar de 10% acima do menor anúncio de Pedra de agora nem de 10% acima do preço
+      das chaves. O pedido sai no piso (90% do preço das chaves) ou 1 acima do maior pedido de
+      outro jogador com 5 chaves ou mais (o de 1 chave lá em cima é isca), até o teto, e sempre
+      abaixo do menor anúncio da mesma chave que ficar na vitrine. Pedido acima do teto sai; com
+      1 h no book e mais de 2% abaixo do preço de agora, sobe (um por olhada). A falta se divide
+      entre as chaves sem pedido (a que tem menos na bolsa primeiro), em pedidos de 5 ou mais.
+      Chave cujo id na bolsa ainda não apareceu no protocolo não é comprada, mas conta para as 400.
+      Bolsa + pedidos acima de 400 encolhem um pedido por olhada, e o total é conferido de novo
+      antes de cada pedido ou compra.
     - **Chave anunciada na vitrine** até o teto também é comprada, da mais barata para a mais cara,
-      dentro da falta para 200 e do ouro que sobra (a única compra de anúncio alheio, G6). Anúncio
-      mais barato que o nosso pedido da mesma chave tira o pedido. No detalhe, vendedor, preço,
-      quantidade e total são conferidos antes de COMPRAR.
-    - **O câmbio vem primeiro:** com recompra esperando ouro, ou com o câmbio com vaga de compra e
-      sem ouro nem para um lote de 5, o pedido de chave que mais segura ouro sai (um por olhada) e
-      nada de chave é pedido ou comprado.
+      dentro da falta para 400 (a única compra de anúncio alheio, G6). Anúncio mais barato que o
+      nosso pedido da mesma chave tira o pedido. No detalhe, vendedor, preço, quantidade e total
+      são conferidos antes de COMPRAR.
+    - **Chaves primeiro** (dono, 20/12, depois de nenhum pedido de chave desde 14/12): o ouro da
+      carteira, fora o das recompras que esperam, é das chaves até as 400; o câmbio não abre compra
+      nova (nem a do lucro em cristal) com o ouro que elas ainda vão usar ("ouro guardado para as
+      chaves"). Antes, o crédito dos lotes (que com o lucro em ouro nunca é gasto) entrava na
+      reserva, o câmbio parecia sem ouro e o maior pedido de chave saía a cada olhada.
+    - **Cérebro** (dono, 20/12: "usar as chamadas do cererbro pra entender, tbm, como dividir o
+      dinheiro e comprar chaves"): `chaves.teto_fracao` só baixa o teto (0,818 no máximo),
+      `pesca_fracao` (0,60 a 0,95) põe o piso do pedido e `ouro_fracao` (0,05 a 1,0; 1,0 = chaves
+      primeiro) limita o ouro das chaves a uma fração do ouro total (livre + compras do câmbio +
+      pedidos de chave). O cérebro vê o resumo da última olhada (`chaves_e_pedras`).
     - Só cancela anúncio ou pedido que ele criou (tabela `goods` do livro).
   - `MARKET_MODE=shadow` calcula e registra sem agir; `off` desliga as duas rotinas.
 - **Masmorras:**
@@ -574,7 +607,7 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - `MARKET_GAME_USERS`;
   - `MARKET_FRIENDS`: padrão `acais`, nunca ultrapassado no book;
   - `MARKET_BASE_DIAMONDS` e `MARKET_BASE_GOLD`: padrão 0 (sem base). Acima de 0, esse tanto
-    fica fora do giro. Os limites do robô são as 10 ordens de câmbio por lado (6 até 15/12) e as 200 chaves;
+    fica fora do giro. Os limites do robô são as 10 ordens de câmbio por lado (6 até 15/12) e as 400 chaves;
   - `MARKET_MIN_INTERVAL_S` (120) e `MARKET_MAX_INTERVAL_S` (900).
 - **Laboratório:** ferramentas em `docs/mercado/lab/ferramentas/`.
   - O container descartável da imagem entra com a conta do dono num perfil novo.

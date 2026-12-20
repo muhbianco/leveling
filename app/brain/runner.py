@@ -611,6 +611,8 @@ class BrainRunner:
                 "materiais": ms.materials_notes,
             },
             "materiais_na_bolsa": seen.materials,
+            # Chaves e pedras (20/12): preços do histórico, teto, piso, pedidos e o ouro delas.
+            "chaves_e_pedras": ms.materials_info,
             "ajustes_em_vigor": adv.describe_rows(self._board.rows(now)),
             "notas_anteriores": [
                 {"quando": _brt(float(c["at"])), "nota": c["advice"]["nota"]} for c in calls

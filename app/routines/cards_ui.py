@@ -65,11 +65,17 @@ _COMMON = r"""
 """
 
 # O que impede a sessão: o anti-AFK (nunca respondido), modal do jogo e janela aberta (a do
-# jogador: as cartas nunca fecham janela que não abriram).
+# jogador: as cartas nunca fecham janela que não abriram), e o herói numa luta (20/12): na mina
+# (`slInMine` no <html>), numa masmorra (o contador do auto-masmorra no HUD, como em
+# `dungeon_ui`) ou no Coliseu (`twBattle`, a liga automática).
 STATE_JS = r"""({benign}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const benignRe = new RegExp(benign);
+  const cls = document.documentElement.classList;
+  const dungeon = [...document.querySelectorAll('.slHudCountAuto')].some(vis);
   return {
+    fight: cls.contains('slInMine') ? 'mina' : dungeon ? 'masmorra'
+      : cls.contains('twBattle') ? 'coliseu' : '',
     afk: [...document.querySelectorAll('.twAfk,.dbkAfk')].some(vis)
       || [...document.querySelectorAll('.slModal')]
         .some((m) => vis(m) && /ainda está aí|ESTOU AQUI/i.test(m.innerText)),
@@ -425,6 +431,7 @@ class Screen:
     afk: bool = False
     modals: tuple[str, ...] = ()
     windows: tuple[str, ...] = ()
+    fight: str = ""  # "mina", "masmorra", "coliseu" ou vazio
 
 
 def _int(value: object, default: int = -1) -> int:
@@ -466,7 +473,8 @@ class CardsUI:
         if not isinstance(raw, dict):
             return Screen()
         return Screen(bool(raw.get("afk")), tuple(str(m) for m in raw.get("modals") or ()),
-                      tuple(str(w) for w in raw.get("windows") or ()))  # fmt: skip
+                      tuple(str(w) for w in raw.get("windows") or ()),
+                      str(raw.get("fight") or ""))  # fmt: skip
 
     async def clear(self) -> Result:
         """Fecha os modais (as regras e o Esc) e as janelas que sobraram (✕ ou Esc)."""

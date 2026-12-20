@@ -68,8 +68,10 @@ def test_rows_are_clamped_to_the_plan_ranges() -> None:
     assert by[("pausa", "compra")].until == NOW + 12 * HOUR
     assert by[("teto_compra", "")].value == 861_750  # ±14,9% do meio
     assert by[("chave_teto", "")].value == pytest.approx(0.818)
-    # Dono, 01/12: o pedido de chave sai sempre no teto; a pesca não vira ajuste.
-    assert ("chave_pesca", "") not in by
+    # 20/12: o piso do pedido (pesca) e o ouro das chaves voltam a valer, cortados nas faixas; o
+    # conselho gravado antes de `ouro_fracao` vale com o padrão (1,0 = chaves primeiro).
+    assert by[("chave_pesca", "")].value == pytest.approx(0.60)
+    assert by[("chave_ouro", "")].value == pytest.approx(1.0)
     assert any("degrau_escada 0.2 cortado" in c for c in cut)
     assert any("linha_isca: valor inválido" in c for c in cut)
 
@@ -148,6 +150,29 @@ def test_knobs_take_the_newest_row_and_drop_expired_ones() -> None:
     assert k.exchange.pivots == {7: None}
     assert k.fresh_ceiling == 700_000 and k.any
     assert not adv.knobs_at([], NOW).any
+
+
+def test_the_key_knobs_reach_the_materials_and_the_schema_asks_for_all_of_them() -> None:
+    # Dono, 20/12: "usar as chamadas do cérebro pra entender, tbm, como dividir o dinheiro e
+    # comprar chaves".
+    rows = [
+        adv.KnobRow("chave_teto", "", 0.7, NOW - HOUR, NOW + HOUR),
+        adv.KnobRow("chave_pesca", "", 0.8, NOW - HOUR, NOW + HOUR),
+        adv.KnobRow("chave_ouro", "", 0.3, NOW - HOUR, NOW + HOUR),
+    ]
+    k = adv.knobs_at(rows, NOW)
+    assert (k.key_ceiling_share, k.key_fish_share, k.key_gold_share) == (0.7, 0.8, 0.3)
+    assert adv.knobs_at([], NOW).key_gold_share == 1.0
+    chaves = SCHEMA["$defs"]["Chaves"]
+    assert set(chaves["required"]) == {"teto_fracao", "pesca_fracao", "ouro_fracao", "horas"}
+    assert all("default" not in prop for prop in chaves["properties"].values())
+    # Conselho de antes de 20/12, sem `ouro_fracao`: ainda lê, com o padrão.
+    old = adv.Advice.model_validate({"nota": "", "ajustes": [], "pausa": None, "teto_compra": None,
+                                     "pivos": [], "janela": None,
+                                     "chaves": {"teto_fracao": 0.8, "pesca_fracao": 0.7,
+                                                "horas": 6}})  # fmt: skip
+    assert old.chaves is not None and old.chaves.ouro_fracao == 1.0
+    assert "até 100% do ouro" in adv.describe(old)[0]
 
 
 # --- janela desconhecida -----------------------------------------------------------------------

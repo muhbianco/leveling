@@ -151,18 +151,26 @@ def runtime_factory(
                               listed_hunter=has_market,
                               account=lambda: (accounts.load(slot_id).active
                                                or SERVER_ACCOUNT_ID))  # fmt: skip
+            # As masmorras também esperam o processo das cartas (a `cards` de baixo, lida a cada
+            # olhada).
             dungeons = DungeonRunner(cfg, driver, supervisor, store, feed, ledger, flags, ui_lock,
                                      spot_path=slot_dir / "hunt-return.json", rules=rules,
                                      blocked_by=lambda: turn.blocked_by(slot_id),
                                      listed_hunter=has_market,
-                                     busy_with=mine.busy_reason)  # fmt: skip
-            # Cartas (20/12): em toda vaga; usam a tela, não o herói. Esperam a mina e as masmorras
-            # e, fundindo, seguram a tela (o mercado pausa, a mina espera a olhada acabar).
+                                     busy_with=lambda: (mine.busy_reason()
+                                                        or cards.busy_reason()))  # fmt: skip
+            # Cartas (20/12): em toda vaga; usam a tela, não o herói. A chave começa o processo e
+            # desliga sozinha no fim; ligar com o herói na mina (ou na hora dela) ou numa masmorra
+            # é recusado, e o herói entrando numa delas no meio para o processo. Enquanto ele
+            # roda o mercado pausa e a mina e as masmorras esperam.
             cards = CardRunner(cfg, driver, supervisor, store, feed, flags, ui_lock,
                                path=slot_dir / "cards.json", listed_hunter=has_market,
-                               busy_with=lambda: (mine.busy_reason()
-                                                  or ("masmorras gastando chaves"
-                                                      if dungeons.active else None)),
+                               busy_with=mine.hero_reason,
+                               wait_with=lambda: ("masmorras terminando a viagem"
+                                                  if dungeons.active else None),
+                               refuse_with=lambda: (mine.busy_reason()
+                                                    or ("o herói está numa masmorra"
+                                                        if dungeons.active else None)),
                                rules=rules)  # fmt: skip
             mine.wait_for(lambda: "masmorras gastando chaves" if dungeons.active
                           else cards.busy_reason())  # fmt: skip

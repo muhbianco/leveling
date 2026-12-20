@@ -16,7 +16,7 @@ import pytest
 import app.routines.flags as flags_module
 from app.market.ledger import Ledger
 from app.routines.flags import Flags, FlagStore
-from app.routines.manager import KeeperOff, Routines, RoutineUnavailable
+from app.routines.manager import CardsBusy, KeeperOff, Routines, RoutineUnavailable
 from app.routines.mine import MineLeaveAsk
 from app.routines.turn import DungeonBusy, DungeonTurn
 from app.state import OffReason, StateStore
@@ -190,20 +190,58 @@ async def test_switching_the_keeper_off_switches_every_routine_off(
     assert not (flags.market or flags.dungeons or flags.brain or flags.brain_auto)
     assert flags.gold_profit  # a moeda do lucro é escolha, não rotina: fica
     assert store.events(1)[0].message == (
-        "Rotinas desligadas junto com o keeper: mercado, masmorras e cérebro"
+        "Rotinas desligadas junto com o keeper: mercado, masmorras e cérebro (voltam quando ele "
+        "religar)"
     )
     again = FlagStore(tmp_path / "1" / "routines.json")
     again.load()
     assert not again.flags.market and not again.flags.dungeons and again.flags.gold_profit
-    # Só muda o motivo, já com tudo desligado: nenhum evento a mais.
+    assert again.flags.resume == ("market", "dungeons", "brain")
+    # Só muda o motivo, já com tudo desligado: nenhum evento a mais, e a lista fica.
     await store.set_power(False, OffReason.ERROR, "teste")
     assert store.events(1)[0].kind == "erro"
-    # A conta entrou em outro aparelho (o keeper sai sozinho): desliga junto também.
+    assert one.flags.flags.resume == ("market", "dungeons", "brain")
+    # Dono, 20/12: "quando a gente religar a flag central. é faça as flags religarem como estavam
+    # antes de desligar".
     await store.set_power(True)
-    await one.set_flags(None, True)
+    flags = one.flags.flags
+    assert flags.market and flags.dungeons and flags.brain and not flags.brain_auto
+    assert flags.resume == ()
+    assert (
+        store.events(1)[0].message == "Rotinas religadas como estavam: mercado, masmorras e cérebro"
+    )
+    # A conta entrou em outro aparelho (o keeper sai sozinho): desliga junto também.
+    await one.set_flags(False, None, brain=False)
     await store.set_power(False, OffReason.REPLACED, "outro aparelho")
     assert not one.flags.flags.dungeons
-    assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: masmorras"
+    assert (
+        store.events(1)[0].message
+        == "Rotinas desligadas junto com o keeper: masmorras (voltam quando ele religar)"
+    )
+
+
+async def test_the_dungeons_stay_off_when_another_slot_took_the_turn(
+    world: Any, tmp_path: Path
+) -> None:
+    # A volta das rotinas (20/12) respeita a vez das masmorras: uma vaga por vez.
+    turn, slot = world
+    store = StateStore(tmp_path / "state-1.json")
+    one = await slot(1, market=True, store=store)
+    two = await slot(2)
+    await one.set_flags(True, True, materials=True)
+    await store.set_power(False)
+    await two.set_flags(None, True)
+    await store.set_power(True)
+    flags = one.flags.flags
+    assert flags.market and flags.materials and not flags.dungeons and turn.holder() == 2
+    messages = [e.message for e in store.events(2)]
+    assert messages == ["Ficou desligada: masmorras (a vez é da instância 2)",
+                        "Rotinas religadas como estavam: mercado e chaves e pedras"]  # fmt: skip
+    # A lista já foi usada: desligar e religar com tudo desligado não religa nada.
+    await one.set_flags(False, None, materials=False)
+    await store.set_power(False)
+    await store.set_power(True)
+    assert not one.flags.flags.market and store.events(1)[0].message.startswith("Ligado")
 
 
 async def test_a_routine_does_not_switch_on_with_the_keeper_off(world: Any) -> None:
@@ -233,7 +271,8 @@ async def test_the_boot_switches_off_what_an_old_file_left_on(tmp_path: Path) ->
                             slot_id=1, ledger=ledger)  # fmt: skip
         await routines.keeper_off()  # o que o boot faz com o keeper desligado
         assert flags.flags == replace(Flags(), changed_at=flags.flags.changed_at,
-                                      dungeons_at=flags.flags.dungeons_at)  # fmt: skip
+                                      dungeons_at=flags.flags.dungeons_at,
+                                      resume=("market", "dungeons", "brain"))  # fmt: skip
         await routines.keeper_off()  # de novo: nada a fazer, nenhum evento a mais
         assert len(store.events(10)) == 1
     finally:
@@ -310,7 +349,9 @@ async def test_the_blue_mine_and_the_ore_priority(tmp_path: Path) -> None:
         assert "Mina: prioridade dos minérios: 1 lunar · 2 cristal bruto" in messages
         await store.set_power(False)
         assert not flags.flags.mine_blue and flags.flags.mine_prio == ("lunar", "cristal")
-        assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: mina azul"
+        assert store.events(1)[0].message == (
+            "Rotinas desligadas junto com o keeper: mina azul (voltam quando ele religar)"
+        )
         # Com o keeper desligado, o portal não liga; a prioridade muda.
         with pytest.raises(KeeperOff):
             await routines.set_flags(None, None, mine_blue=True)
@@ -394,7 +435,7 @@ async def test_the_gold_mine_switch_and_its_choices(tmp_path: Path) -> None:
         )
         await store.set_power(False)
         assert not flags.flags.mine_gold and flags.flags.mine_gold_count == 2
-        off = "Rotinas desligadas junto com o keeper: mina com dourado"
+        off = "Rotinas desligadas junto com o keeper: mina com dourado (voltam quando ele religar)"
         assert store.events(1)[0].message == off
         with pytest.raises(KeeperOff):
             await routines.set_flags(None, None, mine_gold=True)
@@ -455,6 +496,10 @@ async def test_the_fornalha_switch(tmp_path: Path) -> None:
 @dataclass
 class FakeCards:
     woke: int = 0
+    refusal: str | None = None
+
+    def start_refusal(self) -> str | None:
+        return self.refusal
 
     def status(self) -> dict[str, Any]:
         return {"state": "esperando", "reason": "", "shadows": []}
@@ -487,10 +532,16 @@ async def test_the_cards_switch_and_the_chosen_shadow(tmp_path: Path) -> None:
         assert flags.flags.cards_target == "Formiga-Soldado" and cards.woke == 1
         assert store.events(1)[0].message == "Cartas: a sombra escolhida agora é Formiga-Soldado"
         await store.set_power(True)
+        # Com o herói na mina ou numa masmorra (20/12), não começa.
+        cards.refusal = "o herói está na mina"
+        with pytest.raises(CardsBusy) as busy:
+            await routines.set_flags(None, None, cards=True)
+        assert busy.value.reason == "o herói está na mina" and not flags.flags.cards
+        cards.refusal = None
         await routines.set_flags(None, None, cards=True)
         assert flags.flags.cards and cards.woke == 2
         assert store.events(1)[0].message == (
-            "Rotina de cartas ligada: sobe a carta de Formiga-Soldado"
+            "Cartas: começou a subir a carta de Formiga-Soldado (a chave desliga sozinha no fim)"
         )
         await routines.set_flags(None, None, cards_target="")
         assert store.events(1)[0].message == (
@@ -498,7 +549,14 @@ async def test_the_cards_switch_and_the_chosen_shadow(tmp_path: Path) -> None:
         )
         await store.set_power(False)
         assert not flags.flags.cards
-        assert store.events(1)[0].message == "Rotinas desligadas junto com o keeper: cartas"
+        assert store.events(1)[0].message == (
+            "Rotinas desligadas junto com o keeper: cartas (voltam quando ele religar)"
+        )
+        # Religou: o processo volta (estava no meio quando o keeper desligou).
+        await store.set_power(True)
+        assert flags.flags.cards and cards.woke == 4
+        await routines.set_flags(None, None, cards=False)
+        assert store.events(1)[0].message == "Cartas: desligada no painel"
         bare = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=3, ledger=ledger)
         assert bare.status()["cards"] is None
         with pytest.raises(RoutineUnavailable):

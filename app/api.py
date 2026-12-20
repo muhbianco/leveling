@@ -37,7 +37,7 @@ from app.auth import (
     Session,
 )
 from app.config import Settings
-from app.routines.manager import KeeperOff, RoutineUnavailable
+from app.routines.manager import CardsBusy, KeeperOff, RoutineUnavailable
 from app.routines.mine import MineLeaveAsk, MineRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
@@ -150,6 +150,8 @@ class RoutinesIn(BaseModel):
     # Cartas (20/12): a chave e a sombra cuja carta sobe ("" = a de ATK mais perto de subir).
     cards: bool | None = None
     cards_target: str | None = Field(default=None, max_length=60)
+    # Chaves e pedras (20/12): sub-rotina do mercado, só na vaga dele.
+    materials: bool | None = None
     # Desligar a chave do bilhete em andamento tira o herói da mina e perde o resto do bilhete
     # (19/12): sem esta confirmação, 409 `mina_em_andamento` com os minutos que se perdem.
     confirm_leave: bool = False
@@ -480,11 +482,18 @@ def build_router(settings: Settings) -> APIRouter:
                                            mine_boss=body.mine_boss,
                                            confirm_leave=body.confirm_leave,
                                            cards=body.cards,
-                                           cards_target=body.cards_target)  # fmt: skip
+                                           cards_target=body.cards_target,
+                                           materials=body.materials)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="keeper_desligado") from None
+        except CardsBusy as exc:
+            return JSONResponse(
+                {"detail": "cartas_ocupado", "reason": exc.reason},
+                status_code=status.HTTP_409_CONFLICT,
+                headers={"Cache-Control": "no-store"},
+            )
         except MineLeaveAsk as exc:
             return JSONResponse(
                 {"detail": "mina_em_andamento", "portal": exc.portal, "minutes": exc.minutes},

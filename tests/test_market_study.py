@@ -148,6 +148,29 @@ def paradox_db(study: MarketStudy) -> None:
                                        T0 + 870)])  # fmt: skip
 
 
+def test_item_trades_give_the_gold_sales_of_the_items_asked(study: MarketStudy) -> None:
+    # Chaves e pedras (20/12): o preço da Pedra e das chaves vem destas vendas.
+    def item(sid: int, def_id: str, unit: int, at: float, currency: str = GOLD) -> Sale:
+        return Sale(id=sid, listing_id=sid, kind=ITEM, def_id=def_id, currency=currency,
+                    quantity=10, unit_price=unit, total=10 * unit, fee=unit, net=9 * unit,
+                    sold_at_ms=int(at * 1000), seller="", buyer="", buy_order_id=0)  # fmt: skip
+
+    study.record_tape(T0, [
+        item(1, "pedra-encantamento", 110_000, T0 - 100),
+        item(2, "chave-ogro-tirano", 90_000, T0 - 50),
+        item(3, "pedra-encantamento", 5, T0 - 40, currency=DIAMOND),  # em 💎: fora
+        item(4, "cinto-de-mago", 1_000_000, T0 - 30),  # outro item: fora
+        item(5, "pedra-encantamento", 99_000, T0 - 10_000),  # antes do corte: fora
+        sale(6, T0 - 20),  # câmbio: fora
+    ])  # fmt: skip
+    since = int((T0 - 1_000) * 1000)
+    got = study.item_trades(("pedra-encantamento", "chave-ogro-tirano"), since)
+    assert got == [("chave-ogro-tirano", 90_000, 10, int((T0 - 50) * 1000)),
+                   ("pedra-encantamento", 110_000, 10, int((T0 - 100) * 1000))]  # fmt: skip
+    assert study.item_trades(("pedra-encantamento",), since, limit=1) == [got[1]]
+    assert study.item_trades((), since) == []
+
+
 def test_our_sold_exchange_orders_keep_who_took_them(study: MarketStudy, tmp_path: Path) -> None:
     seen = [
         mine(61, SOLD, DIAMOND, 8_800_011, 11, "paradox69", T0 + 870),  # compra de 💎

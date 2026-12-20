@@ -15,18 +15,26 @@ from typing import Any, Literal, NamedTuple
 
 from app.brain.runner import BrainRunner
 from app.market.ledger import Ledger
+from app.market.materials import KEY_TARGET, STONE_KEEP_SHARE
 from app.market.runner import MarketRunner
 from app.routines.cards import CardRunner
 from app.routines.dungeons import DungeonRunner
-from app.routines.flags import Flags, FlagStore
+from app.routines.flags import RESUMABLE, Flags, FlagStore
 from app.routines.mine import PORTAL_NAMES, MineRunner
-from app.routines.turn import DungeonTurn
+from app.routines.turn import DungeonBusy, DungeonTurn
 from app.state import StateStore
 
 logger = logging.getLogger(__name__)
 
 CpuTier = Literal["rotina", "masmorra"]
 ORE_NAMES = {"cristal": "cristal bruto", "ambar": "âmbar", "rubra": "rubra", "lunar": "lunar"}
+# Como o evento chama cada chave de `RESUMABLE`.
+ROUTINE_NAMES = {"market": "mercado", "materials": "chaves e pedras", "dungeons": "masmorras",
+                 "mine": "mina vermelha", "mine_blue": "mina azul",
+                 "mine_gold": "mina com dourado", "cards": "cartas", "brain": "cérebro",
+                 "brain_auto": "aplicar sozinho"}  # fmt: skip
+_MARKET_ONLY = frozenset({"market", "materials", "brain", "brain_auto"})
+_MINE_KEYS = frozenset({"mine", "mine_blue", "mine_gold"})
 
 
 class _MineArgs(NamedTuple):
@@ -49,6 +57,19 @@ class RoutineUnavailable(Exception):
 
 class KeeperOff(Exception):
     """Ligar rotina com o keeper desligado (dono, 02/12: desligou o keeper, tudo desliga junto)."""
+
+
+class CardsBusy(Exception):
+    """Ligar as cartas com o herói na mina (ou na hora dela) ou numa masmorra (dono, 20/12: "não
+    funciona se o heroi estiver fazendo masmorra ou mina")."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _listed(names: Sequence[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " e " + names[-1]
 
 
 class Routines:
@@ -79,6 +100,7 @@ class Routines:
         self._store = store
         self.tasks: list[asyncio.Task[None]] = []
         store.on_power_off(self.keeper_off)
+        store.on_power_on(self.keeper_on)
 
     @property
     def has_market(self) -> bool:
@@ -87,24 +109,24 @@ class Routines:
     async def keeper_off(self) -> None:
         """Dono, 02/12: "quando eu desligar o jogo, tudo precisa desligar junto". O keeper
         desligado (pelo painel, por erro ou porque a conta entrou em outro aparelho) desliga
-        mercado, masmorras, cérebro e o aplicar sozinho; religar cada um é do dono. A moeda do
-        lucro (ouro ou cristal) é escolha, não rotina: fica como está. Também no boot, para o
-        arquivo que ficou com rotina ligada e o keeper desligado (o de antes desta regra)."""
+        mercado, chaves e pedras, masmorras, mina, cartas, cérebro e o aplicar sozinho. A moeda
+        do lucro (ouro ou cristal) é escolha, não rotina: fica como está. Também no boot, para o
+        arquivo que ficou com rotina ligada e o keeper desligado (o de antes desta regra).
+
+        Dono, 20/12: "quando a gente religar a flag central. é faça as flags religarem como
+        estavam antes de desligar": as que estavam ligadas ficam em `resume` e `keeper_on` religa.
+        Desligada de novo com tudo já desligado (só o motivo mudou) não apaga a lista."""
         before = self.flags.flags
-        names = [name for name, on in (("mercado", before.market), ("masmorras", before.dungeons),
-                                       ("mina vermelha", before.mine),
-                                       ("mina azul", before.mine_blue),
-                                       ("mina com dourado", before.mine_gold),
-                                       ("cartas", before.cards),
-                                       ("cérebro", before.brain),
-                                       ("aplicar sozinho", before.brain_auto)) if on]  # fmt: skip
+        on = [key for key in RESUMABLE if getattr(before, key)]
+        names = [ROUTINE_NAMES[key] for key in on]
         try:
             # Sempre pelo lock das chaves, mesmo com tudo desligado na leitura acima: uma rotina
             # sendo gravada como ligada agora termina antes, e esta desliga depois. Sem mudança, o
             # FlagStore não grava.
             await self.flags.set(market=False, dungeons=False, brain=False, brain_auto=False,
                                  mine=False, mine_blue=False, mine_gold=False,
-                                 cards=False)  # fmt: skip
+                                 cards=False, materials=False,
+                                 resume=on if on else None)  # fmt: skip
         except OSError as exc:
             # Sem gravar, as chaves seguem ligadas na memória; nada roda com o jogo fechado.
             logger.warning("slot %s: routines not switched off: %s", self.slot_id,
@@ -114,8 +136,49 @@ class Routines:
             return
         if self.brain is not None:
             self.brain.wake()
-        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " e " + names[-1]
-        await self._store.add_event("desligado", f"Rotinas desligadas junto com o keeper: {listed}")
+        await self._store.add_event("desligado", "Rotinas desligadas junto com o keeper: "
+                                    f"{_listed(names)} (voltam quando ele religar)")  # fmt: skip
+
+    async def keeper_on(self) -> None:
+        """O keeper religou: as rotinas que ele desligou voltam como estavam (`resume`). A masmorra
+        com a vez de outra vaga fica desligada (uma vaga por vez); o resto volta."""
+        resume = self.flags.flags.resume
+        if not resume:
+            return
+        want = {k for k in resume if not (
+            (k in _MARKET_ONLY and self.market is None)
+            or (k in _MINE_KEYS and self.mine is None)
+            or (k == "cards" and self.cards is None)
+        )}  # fmt: skip
+        before = self.flags.flags
+        left: list[str] = []
+
+        def on(key: str) -> bool | None:
+            return True if key in want else None
+
+        try:
+            if "dungeons" in want:
+                try:
+                    async with self._turn.claim(self.slot_id):
+                        await self.flags.set(dungeons=True)
+                except DungeonBusy as exc:
+                    left.append(f"masmorras (a vez é da instância {exc.holder})")
+            after = await self.flags.set(
+                market=on("market"), materials=on("materials"), mine=on("mine"),
+                mine_blue=on("mine_blue"), mine_gold=on("mine_gold"), cards=on("cards"),
+                brain=on("brain"), brain_auto=on("brain_auto"), resume=(),
+            )  # fmt: skip
+        except OSError as exc:
+            logger.warning("slot %s: routines not switched back on: %s", self.slot_id,
+                           type(exc).__name__)  # fmt: skip
+            return
+        back = [ROUTINE_NAMES[k] for k in RESUMABLE if getattr(after, k) and not getattr(before, k)]
+        if back:
+            await self._store.add_event("ligado", "Rotinas religadas como estavam: "
+                                        f"{_listed(back)}")  # fmt: skip
+        if left:
+            await self._store.add_event("ligado", f"Ficou desligada: {_listed(left)}")
+        await self._announce(before, after, quiet=True)
 
     def _refuse_if_off(self, switching_on: bool) -> None:
         if switching_on and not self._store.power.desired_on:
@@ -179,6 +242,8 @@ class Routines:
             "mine_boss": flags.mine_boss,
             "cards": flags.cards,
             "cards_target": flags.cards_target,
+            "materials": flags.materials,
+            "resume": list(flags.resume),
         }
         payload["dungeons"] = self.dungeons.status()
         payload["mine"] = None if self.mine is None else self.mine.status()
@@ -213,18 +278,20 @@ class Routines:
         confirm_leave: bool = False,
         cards: bool | None = None,
         cards_target: str | None = None,
+        materials: bool | None = None,
     ) -> None:
         """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele, ou a mina sem a
         rotina), `KeeperOff` (ligar rotina com o keeper desligado), `DungeonBusy` (masmorra com
-        a vez de outra vaga) ou `MineLeaveAsk` (desligar a chave do bilhete em andamento sem
-        `confirm_leave`) sem mudar nada. Desligar rotina, escolher a moeda do lucro, a hora da
+        a vez de outra vaga), `CardsBusy` (cartas com o herói na mina ou numa masmorra) ou
+        `MineLeaveAsk` (desligar a chave do bilhete em andamento sem `confirm_leave`) sem mudar
+        nada. Desligar rotina, escolher a moeda do lucro, a hora da
         mina, os minérios, quantos dourados (e onde), o modo na Praça e a Fornalha valem sempre.
 
         Dono, 19/12: "O keeper nunca sai de uma mineração. Se a flag for desligada durante a
         mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de mineração". Com
         `confirm_leave`, a mina sai do bilhete e o resto dele se perde."""
         if self.market is None and any(
-            v is not None for v in (market, gold_profit, brain, brain_auto)
+            v is not None for v in (market, gold_profit, brain, brain_auto, materials)
         ):
             raise RoutineUnavailable
         mine_args = _MineArgs(mine, mine_hour, mine_blue, mine_prio, mine_gold, mine_gold_count,
@@ -235,9 +302,13 @@ class Routines:
         if self.cards is None and any(v is not None for v in card_args):
             raise RoutineUnavailable
         switching_on = any(v is True for v in (market, dungeons, brain, brain_auto, mine,
-                                               mine_blue, mine_gold, cards))  # fmt: skip
+                                               mine_blue, mine_gold, cards, materials))  # fmt: skip
         self._refuse_if_off(switching_on)
         before = self.flags.flags
+        if cards is True and not before.cards and self.cards is not None:
+            busy = self.cards.start_refusal()
+            if busy is not None:
+                raise CardsBusy(busy)
         live = self.mine.live_flag() if self.mine is not None else None
         turning_off = {"mine": mine is False and before.mine,
                        "mine_blue": mine_blue is False and before.mine_blue,
@@ -250,10 +321,10 @@ class Routines:
         if dungeons and not before.dungeons:
             async with self._turn.claim(self.slot_id):
                 after = await self._set(market, dungeons, gold_profit, brain, brain_auto,
-                                        mine_args, card_args)  # fmt: skip
+                                        mine_args, card_args, materials)  # fmt: skip
         else:
             after = await self._set(market, dungeons, gold_profit, brain, brain_auto, mine_args,
-                                    card_args)  # fmt: skip
+                                    card_args, materials)  # fmt: skip
         await self._announce(before, after)
 
     async def mine_now(self) -> None:
@@ -273,26 +344,49 @@ class Routines:
         brain_auto: bool | None,
         mine: _MineArgs | None = None,
         cards: tuple[bool | None, str | None] = (None, None),
+        materials: bool | None = None,
     ) -> Flags:
         # De novo depois da vez das masmorras (que espera): o keeper pode ter desligado nesse meio.
         # Desligando depois daqui, `keeper_off` entra no lock das chaves atrás desta gravação.
         m = mine or _MineArgs()
         self._refuse_if_off(any(v is True for v in (market, dungeons, brain, brain_auto, m.red,
-                                                    m.blue, m.gold, cards[0])))  # fmt: skip
+                                                    m.blue, m.gold, cards[0],
+                                                    materials)))  # fmt: skip
         return await self.flags.set(market=market, dungeons=dungeons, gold_profit=gold_profit,
                                     brain=brain, brain_auto=brain_auto, mine=m.red,
                                     mine_hour=m.hour, mine_blue=m.blue, mine_prio=m.prio,
                                     mine_gold=m.gold, mine_gold_count=m.gold_count,
                                     mine_gold_portal=m.gold_portal,
                                     mine_hostile=m.hostile, mine_boss=m.boss,
-                                    cards=cards[0], cards_target=cards[1])  # fmt: skip
+                                    cards=cards[0], cards_target=cards[1],
+                                    materials=materials)  # fmt: skip
 
-    async def _announce(self, before: Flags, after: Flags) -> None:
+    async def _announce(self, before: Flags, after: Flags, *, quiet: bool = False) -> None:
+        """Os eventos de cada chave que mudou e o acordar das rotinas. `quiet` (a volta do keeper)
+        só acorda: o evento "religadas como estavam" já disse o que voltou."""
+        if quiet:
+            if self.market is not None and (after.market or after.materials):
+                self.market.wake()
+            if self.cards is not None and after.cards:
+                self.cards.wake()
+            if self.brain is not None and after.brain:
+                self.brain.wake()
+            return
         if after.market != before.market:
             await self._store.add_event(
                 "mercado", "Rotina de mercado " + ("ligada" if after.market else "desligada")
             )
             if after.market and self.market is not None:
+                self.market.wake()
+        if after.materials != before.materials:
+            await self._store.add_event(
+                "mercado",
+                f"Chaves e pedras ligada: chaves até {KEY_TARGET} e Pedra à venda (fica "
+                f"{STONE_KEEP_SHARE:.0%} na bolsa)"
+                if after.materials
+                else "Chaves e pedras desligada",
+            )
+            if after.materials and self.market is not None:
                 self.market.wake()
         if after.dungeons != before.dungeons:
             await self._store.add_event(
@@ -336,15 +430,17 @@ class Routines:
                 if after.mine_boss
                 else "Mina vermelha: sem luta com a Fornalha (os veios perto dela ficam de lado)",
             )
-        if after.cards != before.cards:
+        if after.cards != before.cards and after.cards:
             await self._store.add_event(
                 "cartas",
-                "Rotina de cartas ligada: "
-                + (f"sobe a carta de {after.cards_target}" if after.cards_target
-                   else "sobe a carta de ATK mais perto de subir")
-                if after.cards
-                else "Rotina de cartas desligada",
+                "Cartas: começou a subir "
+                + (f"a carta de {after.cards_target}" if after.cards_target
+                   else "a carta de ATK mais perto de subir")
+                + " (a chave desliga sozinha no fim)",
             )  # fmt: skip
+        elif after.cards != before.cards:
+            # Desligou no painel (o fim sozinho grava direto na chave, com o evento dele).
+            await self._store.add_event("cartas", "Cartas: desligada no painel")
         elif after.cards_target != before.cards_target:
             await self._store.add_event(
                 "cartas",

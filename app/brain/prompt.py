@@ -12,6 +12,8 @@ from typing import Any
 from app.brain.advice import (
     CEILING_HOURS,
     KEY_CEILING_RANGE,
+    KEY_FISH_RANGE,
+    KEY_GOLD_RANGE,
     KNOB_HOURS,
     PAUSE_DAY_MAX_H,
     PAUSE_HOURS,
@@ -20,9 +22,10 @@ from app.brain.advice import (
 from app.market import engine
 from app.market.engine import BRAIN_PIVOT_BUY_AFTER_S, BRAIN_PIVOT_SELL_AFTER_S
 from app.market.materials import (
-    FIXED_KEY_CEILING,
     KEY_FISH_SHARE,
+    KEY_HISTORY_MARGIN,
     KEY_TARGET,
+    STONE_KEEP_SHARE,
 )
 from app.market.modals import CLOSE_LABELS
 
@@ -95,12 +98,22 @@ Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, []
 - pivos: lote travado -> aceita (true/false) e perda_max (fração; até 0,05 venda, 0,03
   recompra), vale 12 h. O motor só pivota lote travado há {_hours(BRAIN_PIVOT_SELL_AFTER_S)} h
   (venda) ou {_hours(BRAIN_PIVOT_BUY_AFTER_S)} h (recompra): veja travado_h no estado;
-- chaves: teto_fracao (fração do preço da Pedra, {KEY_CEILING_RANGE[0]} a
-  {KEY_CEILING_RANGE[1]}), por horas. O pedido de chave sai sempre no teto, igual para as 4 (a
-  busca segue o lucro da Pedra, não o preço das chaves); pesca_fracao não tem mais efeito, mande
-  {KEY_FISH_SHARE}. Sem Pedra em ouro na vitrine vale a regra fixa do dono: chave a
-  {_br(FIXED_KEY_CEILING)} (teto_fracao não vale). A Pedra não vai mais à venda (dono, 10/12):
-  fica na bolsa, e o preço dela na vitrine só dá o teto da chave;
+- chaves (chave "Chaves e pedras" do painel; o estado traz chaves_e_pedras com os preços):
+  - teto_fracao: o teto da chave, fração do preço da Pedra ({KEY_CEILING_RANGE[0]} a
+    {KEY_CEILING_RANGE[1]}; 1 Pedra garantida por chave, menos a taxa e 10% de margem). A Pedra
+    é a mediana das vendas de 72 h, no máximo 10% acima do menor anúncio de agora, e o teto nunca
+    passa de {KEY_HISTORY_MARGIN - 1:.0%} acima da mediana das vendas das chaves (7 dias);
+  - pesca_fracao: o piso do pedido, fração da mediana das vendas das chaves
+    ({KEY_FISH_RANGE[0]} a {KEY_FISH_RANGE[1]}, padrão {KEY_FISH_SHARE}). O pedido sai no piso ou 1
+    acima do maior pedido de outro jogador com 5 chaves ou mais, até o teto, sempre abaixo do menor
+    anúncio da mesma chave; anúncio até o teto é comprado antes;
+  - ouro_fracao: a fatia do ouro total (livre + compras do câmbio + pedidos de chave) que as
+    chaves podem segurar ({KEY_GOLD_RANGE[0]} a {KEY_GOLD_RANGE[1]}; 1,0 = chaves primeiro até as
+    {KEY_TARGET}, o padrão do dono). Baixe só se o câmbio precisa do ouro para girar;
+  - horas: a validade dos três.
+  A Pedra volta à venda (dono, 20/12): {STONE_KEEP_SHARE:.0%} fica na bolsa (o reparo automático
+  do jogo gasta Pedra), o resto vai à vitrine a 1 abaixo do menor anúncio (sem a isca isolada),
+  nunca abaixo do piso (1º quartil das vendas de 72 h);
 - nota: o porquê, em português, curto (até 500 caracteres; numa pergunta do dono, a resposta).
 
 Janela desconhecida (campo "janela" do estado): um modal do jogo parou o robô. Escolha em

@@ -278,6 +278,9 @@ class Snapshot:
     # conta pelo livro): o teto da ordem cruzada.
     takes_last_hour: int = 0
     takes_today: int = 0
+    # Chaves primeiro (dono, 20/12): ouro que as chaves de Pedra ainda vão usar até as 400. A
+    # compra nova e a do lucro em cristal não usam; as recompras (o ouro da venda) seguem.
+    held_gold: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,6 +657,11 @@ def reserved_gold(lots: Iterable[Lot], skip: Iterable[int] = ()) -> int:
     """Ouro do giro que já tem dono: a recompra que espera sem ordem (o que a venda rendeu, mais o
     crédito) e o crédito dos lotes em estoque ou à venda. A recompra postada já prendeu o dela."""
     return sum(_reserve_parts(lots, skip))
+
+
+def reserve_parts(lots: Iterable[Lot], skip: Iterable[int] = ()) -> tuple[int, int]:
+    """(o que a venda rendeu às recompras que esperam, o crédito contado na reserva)."""
+    return _reserve_parts(lots, skip)
 
 
 def _reserve_parts(lots: Iterable[Lot], skip: Iterable[int] = ()) -> tuple[int, int]:
@@ -1046,7 +1054,7 @@ def plan(snap: Snapshot) -> Plan:
             if target is None:
                 continue
             target = prices.free(Side.BID, size, target, _limit(snap, Side.BID, None, target))
-            if target * size > min(pool, free_gold - proceeds):
+            if target * size > min(pool, free_gold - proceeds - snap.held_gold):
                 continue
             prices.take(Side.BID, size, target)
             actions.append(Action(Kind.POST, Side.BID, size, target, PROFIT_REASON,
@@ -1059,7 +1067,7 @@ def plan(snap: Snapshot) -> Plan:
             break
     # O crédito preso nas compras do lucro já saiu da carteira: não conta duas vezes na reserva.
     reserved = proceeds + max(0, credit - engaged - profit_spent)
-    kept = False
+    kept = held = False
     if snap.gold_profit:
         notes.append("lucro em ouro: a sobra fica em ouro, sem compra nova de cristal")
     for size in () if snap.gold_profit or Side.BID in k.paused else SIZE_PRIORITY:
@@ -1071,8 +1079,9 @@ def plan(snap: Snapshot) -> Plan:
         if target is None:
             continue
         target = prices.free(Side.BID, size, target, _limit(snap, Side.BID, None, target))
-        if target * size > free_gold - reserved or free_diamonds < snap.deposit:
-            kept = kept or target * size <= free_gold
+        if target * size > free_gold - reserved - snap.held_gold or free_diamonds < snap.deposit:
+            kept = kept or target * size <= free_gold - snap.held_gold
+            held = held or target * size <= free_gold - reserved
             continue
         prices.take(Side.BID, size, target)
         actions.append(Action(Kind.POST, Side.BID, size, target, "comprar com ouro de giro"))
@@ -1084,6 +1093,8 @@ def plan(snap: Snapshot) -> Plan:
     if kept:
         notes.append(f"ouro guardado para as recompras que esperam ({reserved:,})"
                      .replace(",", "."))  # fmt: skip
+    if held and snap.held_gold:
+        notes.append(f"ouro guardado para as chaves ({snap.held_gold:,})".replace(",", "."))
     for cls in sorted(tiered):
         size = min(SIZES) if cls == 0 else max(SIZES)
         top = competitive_unit(market, Side.BID, size, snap.friends, bait=k.bait_spread)

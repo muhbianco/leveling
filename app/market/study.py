@@ -35,9 +35,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.market import engine
-from app.market.model import SOLD, ExchangeOrder, Listing, Sale, Side, exchange_order
+from app.market.model import (
+    GOLD,
+    ITEM,
+    SOLD,
+    ExchangeOrder,
+    Listing,
+    Sale,
+    Side,
+    exchange_order,
+)
 
 KEEP_S = 60 * 86_400
+# Vendas de item lidas de uma vez para o preço de referência (7 dias de Pedra e chaves: ~700).
+TRADES_LIMIT = 5000
 # A aba Histórico traz as últimas 100 vendas. Leitura cheia cuja venda mais velha é mais nova que a
 # última já guardada = pode ter vendas perdidas no meio (`tape_reads.gap`).
 TAPE_PAGE = 100
@@ -271,6 +282,21 @@ class MarketStudy:
             c.execute("DELETE FROM tape WHERE seen_at < ?", (at - KEEP_S,))
             c.execute("DELETE FROM tape_reads WHERE at < ?", (at - KEEP_S,))
         return TapeRead(at, len(sales), new, gap)
+
+    def item_trades(
+        self, def_ids: Sequence[str], since_ms: int, limit: int = TRADES_LIMIT
+    ) -> list[tuple[str, int, int, int]]:
+        """Vendas de item em ouro dos `def_ids` desde `since_ms`, as mais novas primeiro:
+        (def_id, preço, quantidade, hora em ms). Limitado a `limit` linhas."""
+        if not def_ids:
+            return []
+        marks = ",".join("?" for _ in def_ids)
+        with self._lock:
+            # Só placeholders na string montada; os valores vão como parâmetros.
+            where = f"sold_at_ms >= ? AND kind = ? AND currency = ? AND def_id IN ({marks})"
+            sql = f"SELECT def_id, unit_price, quantity, sold_at_ms FROM tape WHERE {where} ORDER BY sold_at_ms DESC LIMIT ?"  # noqa: S608, E501
+            rows = self._conn.execute(sql, (since_ms, ITEM, GOLD, *def_ids, limit)).fetchall()
+        return [(str(d), int(u), int(q), int(ms)) for d, u, q, ms in rows]
 
     def record_fills(self, at: float, mine: Sequence[Listing]) -> int:
         """As nossas ordens de câmbio vendidas que "Minhas vendas" mostra, com quem levou. A mesma

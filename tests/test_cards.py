@@ -227,6 +227,7 @@ class World:
     slot: FakeSlot
     dir: Path
     busy: list[str | None]
+    waiting: list[str | None]
 
 
 def build(tmp_path: Path, free: list[Card], *, flags: str = '{"cards": true}',
@@ -248,10 +249,11 @@ def build(tmp_path: Path, free: list[Card], *, flags: str = '{"cards": true}',
         p.free[Card(c.species, c.rank, c.attr)] += c.qty
     slot = FakeSlot()
     busy: list[str | None] = [None]
+    waiting: list[str | None] = [None]
     runner = CardRunner(settings, None, slot, store, feed, store_flags, asyncio.Lock(),
                         path=tmp_path / "cards.json", clock=clock, ui=p,
-                        busy_with=lambda: busy[0])  # fmt: skip
-    return World(runner, p, store_flags, store, clock, slot, tmp_path, busy)
+                        busy_with=lambda: busy[0], wait_with=lambda: waiting[0])  # fmt: skip
+    return World(runner, p, store_flags, store, clock, slot, tmp_path, busy, waiting)
 
 
 def events(w: World) -> list[str]:
@@ -266,10 +268,18 @@ async def test_the_formiga_goes_up_and_comes_back_to_its_shadow(tmp_path: Path) 
     assert w.panel.calls[-1] == "fechar"
     assert w.panel.shadows["Formiga-Soldado"].rank == 4
     assert "Cartas: Formiga-Soldado subiu para Lendário (ATK, 30%)" in events(w)
-    # A próxima alvo é a Cavaleiro (épica de mais ATK depois da Formiga): sem materiais, espera.
+    # A próxima alvo é a Cavaleiro (épica de mais ATK depois da Formiga): sem materiais, o processo
+    # acabou e a chave desligou sozinha (dono, 20/12: "a flag vai desligar sozinha quando o bot
+    # acabar"), com o motivo no painel.
     st = w.runner.status()
-    assert st["state"] == "esperando" and st["target"] == "Cavaleiro Demoníaco"
+    assert st["state"] == "parado" and st["target"] == "Cavaleiro Demoníaco"
     assert st["need"] == "0 de 2 épicas livres (área Nv 185+)"
+    assert not w.flags.flags.cards
+    assert st["reason"].startswith("acabou às ")
+    assert st["reason"].endswith(": Cavaleiro Demoníaco: 0 de 2 épicas livres (área Nv 185+)")
+    assert st["ended"] == st["reason"]
+    assert events(w)[-1] == ("Cartas: acabou (Cavaleiro Demoníaco: 0 de 2 épicas livres (área Nv "
+                             "185+)); chave desligada sozinha")  # fmt: skip
     row = next(r for r in st["shadows"] if r["species"] == "Formiga-Soldado")
     assert (row["rank_name"], row["tries"]) == ("Lendário", 0)
     assert (row["tries_all"], row["ups_all"]) == (1, 1)
@@ -277,13 +287,15 @@ async def test_the_formiga_goes_up_and_comes_back_to_its_shadow(tmp_path: Path) 
     saved = json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))
     assert saved["tries"] == {"Formiga-Soldado": {"3": [1, 1]}} and saved["pending"] is None
     assert saved["areas"]["Formiga-Soldado"] == 270 and len(saved["shadows"]) == 7
-    assert delay == 60.0 and st["next_at"]
-    # Nada novo: a olhada seguinte só depois de 30 min.
+    assert delay == 60.0 and st["next_at"] == ""
+    # Desligada, não olha mais; o motivo do fim fica até religar.
     w.panel.calls.clear()
-    assert await w.runner.tick() == 60.0 and w.panel.calls == []
     w.clock.now += CHECK_S
+    assert await w.runner.tick() == 60.0 and w.panel.calls == []
+    assert w.runner.status()["reason"] == st["ended"]
+    await w.flags.set(cards=True)
     await w.runner.tick()
-    assert w.panel.calls[0] == "read"
+    assert w.panel.calls[0] == "read" and not w.flags.flags.cards
 
 
 async def test_a_failed_try_puts_the_same_card_back_and_counts_the_guarantee(
@@ -335,24 +347,44 @@ async def test_an_empty_shadow_gets_the_attack_card_that_dropped(tmp_path: Path)
     assert w.runner.status()["need"] == "0 de 2 comuns livres (área Nv 1+)"
 
 
-async def test_a_card_left_out_of_its_shadow_goes_back_on_the_next_look(tmp_path: Path) -> None:
+async def test_a_card_left_out_of_its_shadow_goes_back_before_the_switch_goes_off(
+    tmp_path: Path,
+) -> None:
     w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")],
               outcomes=[False], equip_fails=1)  # fmt: skip
     await w.runner.tick()
-    assert w.panel.shadows["Formiga-Soldado"].rank == -1
     assert any("ficou fora da sombra" in e for e in events(w))
+    # Nada mais a fundir: antes de a chave desligar, a carta volta para a sombra.
+    assert w.panel.shadows["Formiga-Soldado"].rank == 3
+    assert "Cartas: a carta Épico de Formiga-Soldado voltou para a sombra" in events(w)
+    assert not w.flags.flags.cards
+    assert json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))["pending"] is None
+
+
+async def test_a_card_left_out_goes_back_even_with_the_switch_off(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")],
+              outcomes=[False], equip_fails=2)  # fmt: skip
+    await w.runner.tick()
+    # A volta no fim também falhou: o processo para, com a carta anotada.
+    assert w.panel.shadows["Formiga-Soldado"].rank == -1 and not w.flags.flags.cards
+    assert w.runner.status()["reason"].endswith("; tente ligar de novo")
     saved = json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))
     assert saved["pending"] == {"species": "Formiga-Soldado", "attr": "ATK"}
-    # Reinício do keeper: a rotina nova lê o arquivo e põe a carta de volta antes de tudo.
-    again = build(tmp_path, [], shadows=list(w.panel.shadows.values()))
+    # Reinício do keeper com a chave desligada: a rotina nova lê o arquivo e só põe a carta de
+    # volta, sem fundir nada.
+    again = build(tmp_path, [], flags="{}", shadows=list(w.panel.shadows.values()))
     again.panel.free = w.panel.free
     await again.runner.tick()
-    assert again.panel.calls[:2] == ["read", "equipar:Formiga-Soldado:3:ATK"]
+    assert again.panel.calls == ["read", "equipar:Formiga-Soldado:3:ATK", "read", "fechar"]
     assert again.panel.shadows["Formiga-Soldado"].rank == 3
     assert "Cartas: a carta Épico de Formiga-Soldado voltou para a sombra" in events(again)
     assert json.loads((tmp_path / "cards.json").read_text(encoding="utf-8"))["pending"] is None
     # As áreas já lidas não voltam ao Álbum.
     assert again.panel.area_reads == []
+    again.panel.calls.clear()
+    again.clock.now += 400
+    await again.runner.tick()
+    assert again.panel.calls == []
 
 
 async def test_the_session_waits_for_the_screen_and_never_answers_afk(tmp_path: Path) -> None:
@@ -362,17 +394,13 @@ async def test_the_session_waits_for_the_screen_and_never_answers_afk(tmp_path: 
     assert w.panel.calls == [] and w.runner.status()["state"] == "esperando"
     assert w.runner.status()["reason"] == "alguém na tela remota; as cartas esperam"
     w.slot.viewers = 0
-    w.busy[0] = "o herói está na mina"
+    # As masmorras terminando a viagem que estava no meio: espera.
+    w.waiting[0] = "masmorras terminando a viagem"
     await w.runner.tick()
-    assert w.panel.calls == []
-    assert w.runner.status()["reason"] == "o herói está na mina; as cartas esperam"
-    w.busy[0] = None
-    w.panel.screen_seq = [Screen(afk=True)]
-    await w.runner.tick()
-    assert w.panel.calls == [] and w.runner.status()["state"] == "parado"  # nem abre o painel
-    # Janela que não fecha: espera sem fundir.
-    w.clock.now += 400
-    w.panel.calls.clear()
+    assert w.panel.calls == [] and w.flags.flags.cards
+    assert w.runner.status()["reason"] == "masmorras terminando a viagem; as cartas esperam"
+    w.waiting[0] = None
+    # Janela que não fecha: espera sem fundir (e conta como espera).
     w.panel.clear_closes = False
     w.panel.screen_seq = [Screen(windows=("INVENTÁRIO",)), Screen(windows=("INVENTÁRIO",))]
     await w.runner.tick()
@@ -388,22 +416,95 @@ async def test_the_session_waits_for_the_screen_and_never_answers_afk(tmp_path: 
     assert "Cartas: janelas do jogo: fechou Jornal" in events(w)
 
 
+async def test_afk_or_the_hero_in_a_fight_stops_the_process(tmp_path: Path) -> None:
+    # Dono, 20/12: "não funciona se o heroi estiver fazendo masmorra ou mina".
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")])
+    w.busy[0] = "o herói está na mina"
+    await w.runner.tick()
+    assert w.panel.calls == [] and not w.flags.flags.cards
+    reason = w.runner.status()["reason"]
+    assert reason.startswith("parou às ")
+    assert reason.endswith(": o herói está na mina; as cartas não funcionam com o herói lá")
+    assert events(w)[-1] == ("Cartas: parou (o herói está na mina; as cartas não funcionam com o "
+                             "herói lá); chave desligada sozinha")  # fmt: skip
+    w.busy[0] = None
+    # A tela mostra o herói numa masmorra (o dono pela tela remota): para sem abrir o painel.
+    await w.flags.set(cards=True)
+    w.panel.screen_seq = [Screen(fight="masmorra")]
+    await w.runner.tick()
+    assert w.panel.calls == [] and not w.flags.flags.cards
+    assert "o herói está numa masmorra" in w.runner.status()["reason"]
+    # Luta do Coliseu: espera um minuto e segue.
+    await w.flags.set(cards=True)
+    w.panel.calls.clear()
+    w.panel.screen_seq = [Screen(fight="coliseu")]
+    assert await w.runner.tick() == 60.0
+    assert (
+        w.flags.flags.cards and w.runner.status()["reason"] == "luta do Coliseu; as cartas esperam"
+    )
+    # AFK: nunca responde, e o processo para.
+    w.clock.now += 61
+    w.panel.calls.clear()
+    w.panel.screen_seq = [Screen(afk=True)]
+    await w.runner.tick()
+    assert "read" not in w.panel.calls and not w.flags.flags.cards
+    assert "AFK" in w.runner.status()["reason"]
+
+
+async def test_three_waits_in_a_row_stop_the_process(tmp_path: Path) -> None:
+    w = build(tmp_path, [Card("Enguia da Aurora", 3, "DEF"), Card("Guardião de Mármore", 3, "ATK")],
+              clear_closes=False)  # fmt: skip
+    for n in range(3):
+        w.panel.screen_seq = [Screen(windows=("INVENTÁRIO",)), Screen(windows=("INVENTÁRIO",))]
+        await w.runner.tick()
+        assert w.flags.flags.cards is (n < 2)
+        w.clock.now += 400
+    assert w.runner.status()["reason"].endswith("(3 vezes seguidas)")
+    assert "fuse" not in " ".join(w.panel.calls)
+
+
+async def test_the_process_keeps_the_market_and_the_hero_routines_waiting(
+    tmp_path: Path,
+) -> None:
+    w = build(tmp_path, [Card("Colosso Oco", 0, "DEF", qty=3 * (MAX_FUSIONS + 5))],
+              shadows=[Shadow("Formiga-Soldado", 3, "ATK", 1)])  # fmt: skip
+    assert w.runner.pause_reason() == "pausado: o keeper está fundindo cartas"
+    assert w.runner.busy_reason() == "o keeper está fundindo cartas"
+    await w.runner.tick()  # para no teto da olhada e continua em 1 min
+    assert w.flags.flags.cards and w.runner.busy_reason() is not None
+    w.clock.now += 61
+    await w.runner.tick()
+    assert not w.flags.flags.cards
+    assert w.runner.pause_reason() is None and w.runner.busy_reason() is None
+    # O keeper fora do jogo: nada pausa (as outras rotinas também esperam o jogo).
+    await w.flags.set(cards=True)
+    w.slot.phase = Phase.RECONECTANDO
+    assert w.runner.busy_reason() is None
+
+
 async def test_switching_off_stops_and_switching_on_or_choosing_looks_right_away(
     tmp_path: Path,
 ) -> None:
-    w = build(tmp_path, [], flags="{}")
+    w = build(tmp_path, [Card("Colosso Oco", 0, "DEF", qty=3 * (MAX_FUSIONS + 5))],
+              flags="{}", shadows=[Shadow("Formiga-Soldado", 3, "ATK", 1)])  # fmt: skip
     await w.runner.tick()
     assert w.panel.calls == [] and w.runner.status()["state"] == "parado"
     assert w.runner.status()["reason"] == "chave Cartas desligada no painel"
     await w.flags.set(cards=True)
     await w.runner.tick()
-    assert w.panel.calls[0] == "read"
+    assert w.panel.calls[0] == "read" and w.flags.flags.cards  # parou no teto da olhada
     w.panel.calls.clear()
     await w.runner.tick()
-    assert w.panel.calls == []  # dentro dos 30 min
-    await w.flags.set(cards_target="Mastim de Magma")
+    assert w.panel.calls == []  # dentro do minuto
+    await w.flags.set(cards_target="Formiga-Soldado")
     await w.runner.tick()
-    assert w.panel.calls[0] == "read" and w.runner.status()["target"] == "Mastim de Magma"
+    assert w.panel.calls[0] == "read" and w.runner.status()["target"] == "Formiga-Soldado"
+    # Desligou no painel no meio: a olhada seguinte não funde.
+    await w.flags.set(cards=False)
+    w.panel.calls.clear()
+    w.clock.now += 61
+    await w.runner.tick()
+    assert w.panel.calls == []
 
 
 async def test_a_long_look_stops_at_the_ceiling_and_comes_back_soon(tmp_path: Path) -> None:

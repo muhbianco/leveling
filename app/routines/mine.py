@@ -374,6 +374,11 @@ class MineRunner:
     def pause_reason(self) -> str | None:
         return "pausado: o herói está na mina" if self.active else None
 
+    def hero_reason(self) -> str | None:
+        """Para as cartas (20/12): o herói na mina agora, ou num bilhete nosso que volta depois de
+        uma queda. A hora da mina sem o herói lá não conta (a mina espera as cartas)."""
+        return "o herói está na mina" if self.active or self._ours else None
+
     def busy_reason(self) -> str | None:
         """Para a rotina de masmorras (dono, 08/12: "as 4 da manha, vc pausa todas as rotinas e
         faca somente mineracao, ateh acabar. depois volte as rotinas que ja estavam"): da hora
