@@ -660,7 +660,10 @@ function renderDungeons(d) {
   $("dungeon-reason").textContent = `${d.reason || (off ? "chave Masmorras desligada" : "")}${back}`;
   $("dungeon-now").textContent = d.active && d.current ? `${d.current} · ${d.hud || ""}` : "—";
   const keys = Object.entries(d.keys || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
-  $("dungeon-keys").textContent = keys.length ? keys.join(" · ") : "—";
+  // As que ficam na bolsa (20/12): Dimensional trancada ou acima do nível do herói.
+  const kept = Object.entries(d.kept || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
+  const keysText = keys.length ? keys.join(" · ") : "—";
+  $("dungeon-keys").textContent = kept.length ? `${keysText} (ficam: ${kept.join(" · ")})` : keysText;
   const done = Object.entries(d.done || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
   $("dungeon-done").textContent = done.length ? done.join(" · ") : "nenhuma";
   $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;

@@ -750,6 +750,12 @@ const panel = {
     throw new Error('seletor inesperado no painel: ' + sel);
   },
 };
+// Os selos do HUD (20/12): o nível do herói e o da mineração (`mnSeal`, escondido fora da mina).
+const mkSeal = (label, value, cls) => ({
+  innerText: label + '\\n' + value, classList: {contains: (c) => c === cls},
+  querySelector: (sel) => (sel === '.slHudSealV' ? {innerText: value} : null),
+});
+let seals = [mkSeal('Mineração', '141', 'mnSeal'), mkSeal('Nível', '539', '')];
 globalThis.document = {
   querySelector: (sel) => {
     if (sel === '.slWin.slPanel-hunts') return panel;
@@ -757,6 +763,7 @@ globalThis.document = {
   },
   querySelectorAll: (sel) => {
     if (sel === '.slModal') return [];
+    if (sel === '.slHudSeal') return seals;
     throw new Error('seletor inesperado: ' + sel);
   },
 };
@@ -797,11 +804,15 @@ def test_dungeon_list_reads_both_tabs_and_the_node_the_hero_is_inside(tmp_path: 
         {"keys": 0, "level": "Nv 440", "name": "Abismo do Eclipse", "tab": "dimensional",
          "state": "locked"},
     ]  # fmt: skip
-    # Herói abaixo do Nv 351 (ou cliente sem a aba): só as masmorras de chave, sem erro.
-    out = _hunts(tmp_path, "state.dimensional = false; state.tab = 'hunts';",
+    # O nível do herói vem do selo "Nível" (não do da mineração): a margem das Dimensionais.
+    assert out["r"]["hero"] == 539
+    # Herói abaixo do Nv 351 (ou cliente sem a aba): só as masmorras de chave, sem erro; sem o
+    # selo, o nível fica 0 (não lido).
+    out = _hunts(tmp_path, "state.dimensional = false; state.tab = 'hunts'; seals = [];",
                  f"({dungeon_ui.OPEN_DUNGEONS_JS})()")  # fmt: skip
     assert out["log"] == ["aba:dungeons"]
     assert [n["name"] for n in out["r"]["nodes"]] == ["Ogro Tirano", "Matriarca Tumular"]
+    assert out["r"]["hero"] == 0
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")

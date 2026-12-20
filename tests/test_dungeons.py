@@ -16,7 +16,7 @@ from app.market.ledger import Ledger
 from app.policy import Phase
 from app.routines import dungeon_ui as dui
 from app.routines.dungeon_ui import Node
-from app.routines.dungeons import DungeonRunner, left_out, order_dungeons
+from app.routines.dungeons import DungeonRunner, kept_keys, left_out, order_dungeons
 from app.routines.flags import FlagStore
 from app.state import StateStore
 
@@ -81,6 +81,13 @@ class Game:
     dimensional: frozenset[str] = frozenset()
     locked: frozenset[str] = frozenset()
     entered_tabs: list[str] = field(default_factory=list)
+    # 20/12: o nível de entrada de cada masmorra ("Nv X"; sem ela, "Nv 1") e o do herói no selo
+    # do HUD (0 = não lido).
+    levels: dict[str, int] = field(default_factory=dict)
+    hero: int = 0
+    # Portal Vermelho no fim desta corrida em grupo, só na 1ª entrada (0 = nunca). Sair no meio
+    # devolve as chaves das corridas que não começaram (o jogo gasta 1 por corrida).
+    portal_on_run: int = 0
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -91,6 +98,8 @@ class Game:
             return False, ""
         if self.current in self.group or self.current in self.dimensional:
             run = int(elapsed // self.fight_s)
+            if self.portal_on_run and len(self.entered) == 1 and run >= self.portal_on_run:
+                return True, "Portal Vermelho"
             if run >= self.runs_left:
                 self.current = None  # acabaram as chaves: o jogo tira o personagem
                 return False, ""
@@ -141,12 +150,12 @@ class Game:
         if script == dui.OPEN_DUNGEONS_JS:
             self.calls.append("open")
             nodes = [
-                {"name": n, "keys": k, "level": "Nv 1",
+                {"name": n, "keys": k, "level": f"Nv {self.levels.get(n, 1)}",
                  "tab": "dimensional" if n in self.dimensional else "dungeons",
                  "state": "locked" if n in self.locked or not k else "available"}
                 for n, k in self.keys.items()
             ]  # fmt: skip
-            return {"ok": True, "nodes": nodes}
+            return {"ok": True, "nodes": nodes, "hero": self.hero}
         if script == dui.ENTER_JS:
             name = arg["name"]
             self.calls.append(f"enter:{name}")
@@ -169,6 +178,9 @@ class Game:
                 self.feed.view.materials[model.STONE] = (
                     self.feed.view.materials.get(model.STONE, 0) + 1
                 )
+            if self.current in self.group or self.current in self.dimensional:
+                done = min(self.runs_left, int((self.clock.now - self.since) // self.fight_s))
+                self.keys[self.current] += self.runs_left - done
             self.current = None
             return {"ok": True}
         if script == dui.POPUPS_JS:
@@ -305,26 +317,42 @@ async def test_group_dungeon_chains_runs_and_ends_with_the_keys(make: Any) -> No
     assert outcomes == ["ok", "ok", "fim"]
 
 
-def test_dimensional_dungeons_only_the_listed_ones_and_after_the_stone_keys() -> None:
-    # 03/12: a aba das Dimensionais entra na leitura; só a Cripta Sem Eco é gasta.
+def test_dimensional_dungeons_after_the_stone_keys_the_highest_first() -> None:
+    # 03/12: a aba das Dimensionais entra na leitura. 20/12 (dono: "ensina o keeper a fazer
+    # masmorra dimensional tbm"): as seis da aba, a mais alta primeiro, com o herói (Nv 539) no
+    # nível dos monstros (a entrada + 15).
+    dim = "dimensional"
     nodes = [
         Node("Rei da Ruína", 3, "Nv 5"),
-        Node("Cripta Sem Eco", 67, "Nv 351", "dimensional", "available"),
-        Node("Observatório do Tempo Quebrado", 17, "Nv 395", "dimensional", "available"),
-        Node("Abismo do Eclipse", 0, "Nv 440", "dimensional", "locked"),
-        Node("Matriarca Naga", 2, "Nv 181", "dungeons", "available"),
-        Node("Ogro Tirano", 4, "Nv 141", "dungeons", "available"),
+        Node("Cripta Sem Eco", 67, "Nv 351", dim, "available", 539),
+        Node("Ninho do Wyrm Estilhaçado", 86, "Nv 505", dim, "available", 539),
+        Node("Abismo do Eclipse", 0, "Nv 440", dim, "locked", 539),
+        Node("Fornalha da Brecha", 4, "Nv 545", dim, "locked", 539),
+        Node("Matriarca Naga", 2, "Nv 181", "dungeons", "available", 539),
+        Node("Ogro Tirano", 4, "Nv 141", "dungeons", "available", 539),
     ]  # fmt: skip
     assert [n.name for n in order_dungeons(nodes)] == [
-        "Ogro Tirano", "Cripta Sem Eco", "Matriarca Naga", "Rei da Ruína",
+        "Ogro Tirano", "Ninho do Wyrm Estilhaçado", "Cripta Sem Eco", "Matriarca Naga",
+        "Rei da Ruína",
     ]  # fmt: skip
-    assert left_out(nodes) == (
-        " (ficam 17 de Observatório do Tempo Quebrado: "
-        "Masmorra Dimensional fora da lista da rotina)"
+    # Porta fechada (o nível de entrada ou a Fenda acima do herói): fica, e o aviso diz por quê.
+    assert left_out(nodes) == " (ficam 4 de Fornalha da Brecha: porta fechada)"
+    assert kept_keys(nodes) == {"Fornalha da Brecha": 4}
+    # A porta já abre no nível de entrada: com o herói abaixo dos monstros, a chave fica.
+    near = [Node("Fornalha da Brecha", 4, "Nv 545", dim, "available", 552)]
+    assert order_dungeons(near) == []
+    assert left_out(near) == (
+        " (ficam 4 de Fornalha da Brecha: herói Nv 552 abaixo dos monstros (Nv 560))"
     )
-    # Porta fechada (Fenda acima do herói): nem a da lista é tentada.
-    locked = [Node("Cripta Sem Eco", 5, "Nv 351", "dimensional", "locked")]
-    assert order_dungeons(locked) == [] and "5 de Cripta Sem Eco" in left_out(locked)
+    assert order_dungeons([Node("Fornalha da Brecha", 4, "Nv 545", dim, "available", 560)])
+    # Nível do herói não lido: vale a porta do jogo, como antes.
+    assert order_dungeons([Node("Fornalha da Brecha", 4, "Nv 545", dim, "available")])
+    # Uma Dimensional nova do jogo, fora da lista: fica.
+    new = [Node("Abismo Novo", 9, "Nv 620", dim, "available", 640)]
+    assert order_dungeons(new) == []
+    assert left_out(new) == (
+        " (ficam 9 de Abismo Novo: Masmorra Dimensional fora da lista da rotina)"
+    )
     # Fora da aba das Dimensionais nada muda: lá o `locked` é só o nó sem chave.
     old_tab = [Node("Ogro Tirano", 1, "Nv 141", "dungeons", "locked")]
     assert order_dungeons(old_tab) == old_tab and left_out(old_tab) == ""
@@ -333,34 +361,45 @@ def test_dimensional_dungeons_only_the_listed_ones_and_after_the_stone_keys() ->
 async def test_dimensional_dungeon_is_entered_by_its_own_tab_and_chains_the_runs(
     make: Any,
 ) -> None:
-    dim = frozenset({"Cripta Sem Eco", "Observatório do Tempo Quebrado"})
-    w = make({"Cripta Sem Eco": 3, "Observatório do Tempo Quebrado": 17, "Ogro Tirano": 1},
-             dimensional=dim)  # fmt: skip
+    dim = frozenset({"Cripta Sem Eco", "Fornalha da Brecha"})
+    w = make({"Cripta Sem Eco": 3, "Fornalha da Brecha": 17, "Ogro Tirano": 1},
+             dimensional=dim, levels={"Cripta Sem Eco": 351, "Fornalha da Brecha": 545},
+             hero=539, locked=frozenset({"Fornalha da Brecha"}))  # fmt: skip
     await run_until_idle(w)
     # A de Pedra primeiro; a Dimensional pela aba dela, uma entrada só (o auto-masmorra encadeia).
     assert w.game.entered == ["Ogro Tirano", "Cripta Sem Eco"]
     assert w.game.entered_tabs == ["dungeons", "dimensional"]
     assert w.runner.state.done == {"Ogro Tirano": 1, "Cripta Sem Eco": 3}
-    # As 17 do Observatório ficam: a rotina desliga sem tentar entrar e avisa uma vez quantas.
-    assert not w.flags.flags.dungeons and w.game.keys["Observatório do Tempo Quebrado"] == 17
-    told = [m for m in events(w) if "ficam 17 de Observatório do Tempo Quebrado" in m]
-    assert told == [
-        "Masmorras: chaves gastas (ficam 17 de Observatório do Tempo Quebrado: "
-        "Masmorra Dimensional fora da lista da rotina)"
-    ]
+    # As 17 da Fornalha (porta fechada) ficam: a rotina desliga sem tentar entrar e avisa uma vez
+    # quantas; o painel mostra.
+    assert not w.flags.flags.dungeons and w.game.keys["Fornalha da Brecha"] == 17
+    told = [m for m in events(w) if "ficam 17 de Fornalha da Brecha" in m]
+    assert told == ["Masmorras: chaves gastas (ficam 17 de Fornalha da Brecha: porta fechada)"]
+    assert w.runner.status()["kept"] == {"Fornalha da Brecha": 17}
     assert not any("alguém saiu" in m for m in events(w))
 
 
 async def test_only_unlisted_dimensional_keys_do_not_take_the_hero_out_of_the_hunt(
     make: Any,
 ) -> None:
-    w = make({"Observatório do Tempo Quebrado": 17}, hunting="arauto",
-             dimensional=frozenset({"Observatório do Tempo Quebrado"}))  # fmt: skip
+    w = make({"Fornalha da Brecha": 17}, hunting="arauto",
+             dimensional=frozenset({"Fornalha da Brecha"}), levels={"Fornalha da Brecha": 545},
+             hero=552)  # fmt: skip
     await run_until_idle(w)
     assert w.game.entered == [] and "leave-hunt" not in w.game.calls
     assert w.game.hunting == "arauto" and w.runner.state.state == "caçando"
-    assert "ficam 17 de Observatório do Tempo Quebrado" in w.runner.state.reason
-    assert w.runner.state.keys == {}
+    assert "ficam 17 de Fornalha da Brecha: herói Nv 552" in w.runner.state.reason
+    assert w.runner.state.keys == {} and w.runner.state.kept == {"Fornalha da Brecha": 17}
+
+
+async def test_the_dimensional_dungeon_skips_the_red_portal_and_goes_back_in(make: Any) -> None:
+    # Dono, 20/12: "mesmo esquema, se tiver portal vermelho, o keeper pula".
+    w = make({"Ninho do Wyrm Estilhaçado": 3}, dimensional=frozenset({"Ninho do Wyrm Estilhaçado"}),
+             levels={"Ninho do Wyrm Estilhaçado": 505}, hero=539, portal_on_run=1)  # fmt: skip
+    await run_until_idle(w)
+    assert w.game.entered == ["Ninho do Wyrm Estilhaçado", "Ninho do Wyrm Estilhaçado"]
+    assert "leave" in w.game.calls and w.runner.state.portals == 1
+    assert w.game.keys["Ninho do Wyrm Estilhaçado"] == 0
 
 
 async def test_market_keeps_looking_while_the_auto_dungeon_chains(make: Any) -> None:

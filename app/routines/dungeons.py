@@ -16,10 +16,12 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
   para a caçada do grupo ("Ir para a caçada do grupo") e a rotina DESLIGA a própria chave. Ligada
   sem chave nenhuma, desliga na hora sem mexer no personagem. Para gastar as chaves que chegarem
   depois (a rotina de mercado compra até 200), é só ligar de novo.
-- Masmorras Dimensionais (aba própria do painel, Nv 351+; aprendidas na tela em 03/12): são
-  masmorras em grupo como a Colmeia (3 ondas e o chefe, ~70 s a corrida, o auto-masmorra encadeia
-  com "corrida N" no HUD) e não abrem Portal Vermelho. Só as de `DIMENSIONAL` são gastas, depois
-  das de Pedra; a chave das outras fica na bolsa e o aviso do fim diz quantas ficaram.
+- Masmorras Dimensionais (aba própria do painel, Nv 351+; aprendidas na tela em 03/12, todas na
+  lista desde 20/12): são masmorras em grupo como a Colmeia (3 ondas e o chefe, o auto-masmorra
+  encadeia com "corrida N" no HUD). Gastas depois das de Pedra, a mais alta primeiro, só com a porta
+  aberta e com o herói no nível dos monstros (a entrada + `DIM_MARGIN`); a chave das outras fica na
+  bolsa, o painel mostra quantas e o aviso do fim diz por quê. Portal Vermelho: sai e entra de novo,
+  como nas outras em grupo (dono, 20/12: "se tiver portal vermelho, o keeper pula").
 Enquanto gasta chave de chefe, a rotina de mercado fica pausada (as duas usam a mesma tela: a de
 chefe sai e entra a cada luta). Na masmorra em grupo, inclusive nas Dimensionais, o auto-masmorra
 encadeia sozinho e a rotina só olha o HUD: o mercado segue olhando (dono, 03/12: "com o mercado
@@ -70,12 +72,26 @@ logger = logging.getLogger(__name__)
 # Ordem: as 4 que dão Pedra de Encantamento (laboratório de 29/11), depois a ordem da trade 1;
 # masmorra que não está na lista vem antes da Rei da Ruína (Nv 5), que fica por último.
 STONE_DUNGEONS = ("Ogro Tirano", "Matriarca Tumular", "Minotauro do Labirinto", "Colosso Glacial")
-# Masmorras Dimensionais que a rotina gasta (03/12, dono: "vamos fazer a masmorra dimensional do
-# level 351"): a Cripta Sem Eco (entrada Nv 351, monstros Nv 370), feita na tela com o herói
-# sozinho no Nv 396, ~68 s a corrida. As outras da aba ficam de fora até o dono pedir: a rotina
-# entra sozinha, a chave é gasta ao começar a corrida e não volta se o herói não fechar (o
-# Observatório do Tempo Quebrado é Nv 395, colado no nível dele).
-DIMENSIONAL = ("Cripta Sem Eco",)
+# Masmorras Dimensionais que a rotina gasta, a mais alta primeiro. 03/12 (dono: "vamos fazer a
+# masmorra dimensional do level 351"): a Cripta Sem Eco, feita na tela com o herói sozinho no
+# Nv 396, ~68 s a corrida. 20/12 (dono: "ensina o keeper a fazer masmorra dimensional tbm.
+# adiciona essas chaves nas contagens e no painel"): as seis da aba (lidas na tela com o herói no
+# Nv 539), todas "MASMORRA EM GRUPO" de 3 ondas, 1-5 caçadores, monstros 15 níveis acima da
+# entrada. O Ninho do Wyrm Estilhaçado (entrada 505, monstros 520) foi feito na tela: 3 corridas
+# sozinho com o auto-masmorra, 41 a 52 s cada, "Auto-masmorra · corrida N" no HUD, e no fim o
+# popup "MASMORRA CONCLUÍDA!" com o herói de volta à caçada de antes.
+DIMENSIONAL = (
+    "Cemitério dos Dragões Anciões",  # entrada 585, Fenda III
+    "Fornalha da Brecha",  # 545, Fenda III
+    "Ninho do Wyrm Estilhaçado",  # 505, Fenda II
+    "Abismo do Eclipse",  # 440, Fenda II
+    "Observatório do Tempo Quebrado",  # 395, Fenda I
+    "Cripta Sem Eco",  # 351, Fenda I
+)
+# A chave é gasta ao começar a corrida e não volta se o herói não fechar: só com o herói no nível
+# dos monstros (a entrada + 15). A porta abre no nível de entrada, e a Fornalha da Brecha (545,
+# monstros 560) já abriria com o herói no 545. Nível do herói não lido: vale só a porta do jogo.
+DIM_MARGIN = 15
 PRIORITY = (
     *STONE_DUNGEONS,
     *DIMENSIONAL,
@@ -127,24 +143,39 @@ class Slot(Protocol):
     def viewers(self) -> int: ...
 
 
+def kept_why(node: Node) -> str | None:
+    """Por que a chave deste nó fica na bolsa (None = a rotina gasta, ou não há chave). Só as
+    Dimensionais têm porta e margem: fora da lista, porta fechada (`data-state` locked = nível ou
+    Fenda que o herói ainda não alcança) ou herói abaixo do nível dos monstros."""
+    if node.keys <= 0 or node.tab != TAB_DIMENSIONAL:
+        return None
+    if node.name not in DIMENSIONAL:
+        return "Masmorra Dimensional fora da lista da rotina"
+    if node.state == "locked":
+        return "porta fechada"
+    if node.hero and node.entry and node.hero < node.entry + DIM_MARGIN:
+        return f"herói Nv {node.hero} abaixo dos monstros (Nv {node.entry + DIM_MARGIN})"
+    return None
+
+
 def spendable(node: Node) -> bool:
-    """A rotina gasta a chave deste nó? Na aba das Dimensionais, só as de `DIMENSIONAL` e só com a
-    porta aberta (`data-state` locked = nível ou Fenda que o herói ainda não alcança)."""
-    if node.keys <= 0:
-        return False
-    if node.tab != TAB_DIMENSIONAL:
-        return True
-    return node.name in DIMENSIONAL and node.state != "locked"
+    """A rotina gasta a chave deste nó?"""
+    return node.keys > 0 and kept_why(node) is None
+
+
+def kept_keys(nodes: list[Node]) -> dict[str, int]:
+    """As chaves que ficam na bolsa, por masmorra (o painel mostra ao lado das gastáveis)."""
+    return {n.name: n.keys for n in nodes if kept_why(n) is not None}
 
 
 def left_out(nodes: list[Node]) -> str:
     """As chaves que ficam na bolsa por estarem fora de `spendable`, para o aviso do fim (vazio
     sem nenhuma): senão o painel diria "nenhuma chave" com chave de Dimensional sobrando."""
-    kept = [n for n in nodes if n.keys > 0 and not spendable(n)]
+    kept = [(n, why) for n in nodes if (why := kept_why(n)) is not None]
     if not kept:
         return ""
-    names = ", ".join(f"{n.keys} de {n.name}" for n in kept)
-    return f" (ficam {names}: Masmorra Dimensional fora da lista da rotina)"
+    names = "; ".join(f"{n.keys} de {n.name}: {why}" for n, why in kept)
+    return f" (ficam {names})"
 
 
 def order_dungeons(nodes: list[Node]) -> list[Node]:
@@ -168,6 +199,8 @@ class DungeonState:
     current: str | None = None
     kind: str = ""
     keys: dict[str, int] = field(default_factory=dict)
+    # As chaves que ficam na bolsa (Dimensional trancada ou acima do herói; 20/12).
+    kept: dict[str, int] = field(default_factory=dict)
     done: dict[str, int] = field(default_factory=dict)
     portals: int = 0
     stones: int = 0
@@ -380,6 +413,7 @@ class DungeonRunner:
                 await self._set("erro", f"tela das masmorras: {say(opened.why)}")
                 return GATE_CHECK_S
             self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
+            self.state.kept = kept_keys(nodes)
             queue = order_dungeons(nodes)
             if not queue:
                 await self._ui.close_panel()
@@ -443,6 +477,7 @@ class DungeonRunner:
                 await self._set("erro", f"tela das masmorras: {say(opened.why)}")
                 return GATE_CHECK_S
             self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
+            self.state.kept = kept_keys(nodes)
             total = sum(self.state.keys.values())
             if total < MIN_KEYS_TO_LEAVE_HUNT:
                 await self._ui.close_panel()
@@ -760,6 +795,7 @@ class DungeonRunner:
             "current": s.current,
             "kind": s.kind,
             "keys": s.keys,
+            "kept": s.kept,
             "done": s.done,
             "portals": s.portals,
             "stones": s.stones,

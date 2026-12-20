@@ -239,7 +239,13 @@ OPEN_DUNGEONS_JS = (
       out.push(...readNodes('dimensional').filter((n) => n.name && !seen.has(n.name)));
     }
   }
-  return {ok: true, nodes: out};
+  // O nível do herói no selo do HUD ("Nível 539", `.slHudSeal` sem o `mnSeal` da mineração; visto
+  // na tela em 20/12): a margem das Dimensionais. 0 = não lido.
+  const seal = [...document.querySelectorAll('.slHudSeal')]
+    .find((s) => !s.classList.contains('mnSeal') && /n[íi]vel/i.test(s.innerText || ''));
+  const lv = seal ? parseInt(((seal.querySelector('.slHudSealV') || {}).innerText || '')
+    .replace(/\\D/g, ''), 10) : NaN;
+  return {ok: true, nodes: out, hero: Number.isFinite(lv) ? lv : 0};
 }"""
 )
 
@@ -387,6 +393,14 @@ class Node:
     # Aba do painel de onde o nó veio e o `data-state` dele (available, locked, live).
     tab: str = TAB_DUNGEONS
     state: str = ""
+    # O nível do herói na mesma leitura (20/12; 0 = não lido): a margem das Dimensionais.
+    hero: int = 0
+
+    @property
+    def entry(self) -> int:
+        """O nível de entrada ("Nv 505" → 505; 0 sem número)."""
+        digits = "".join(ch for ch in self.level if ch.isdigit())
+        return int(digits) if digits else 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,13 +505,16 @@ class DungeonUI:
         result = _result(raw)
         nodes: list[Node] = []
         if result.ok and isinstance(raw, dict):
+            hero = raw.get("hero")
+            hero = hero if isinstance(hero, int) and not isinstance(hero, bool) else 0
             for item in raw.get("nodes") or []:
                 if isinstance(item, dict) and item.get("name"):
                     keys = item.get("keys")
                     nodes.append(
                         Node(str(item["name"]), keys if isinstance(keys, int) else 0,
                              str(item.get("level") or ""),
-                             str(item.get("tab") or TAB_DUNGEONS), str(item.get("state") or ""))
+                             str(item.get("tab") or TAB_DUNGEONS), str(item.get("state") or ""),
+                             hero)
                     )  # fmt: skip
         return result, nodes
 
