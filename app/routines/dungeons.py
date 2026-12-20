@@ -53,6 +53,7 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.market.modals import ModalRules
 from app.policy import Phase
+from app.reasons import explain, say
 from app.routines.dungeon_ui import (
     TAB_DIMENSIONAL,
     DungeonUI,
@@ -268,7 +269,7 @@ class DungeonRunner:
                 wound = await self._wind_down(cause)
             except (PlaywrightError, TimeoutError) as exc:
                 self.active = False
-                await self._set("erro", f"tela interrompida ({type(exc).__name__})")
+                await self._set("erro", f"tela interrompida: {explain(type(exc).__name__)}")
                 return GATE_CHECK_S
             if wound is not None:
                 return wound
@@ -281,7 +282,7 @@ class DungeonRunner:
             return await self._step()
         except (PlaywrightError, TimeoutError) as exc:
             self.active = False
-            await self._set("erro", f"tela interrompida ({type(exc).__name__})")
+            await self._set("erro", f"tela interrompida: {explain(type(exc).__name__)}")
             return GATE_CHECK_S
 
     def _gate(self) -> str | None:
@@ -376,7 +377,7 @@ class DungeonRunner:
             opened, nodes = await self._ui.open_dungeons()
             if not opened.ok:
                 await self._ui.close_panel()
-                await self._set("erro", f"tela das masmorras: {opened.why}")
+                await self._set("erro", f"tela das masmorras: {say(opened.why)}")
                 return GATE_CHECK_S
             self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
             queue = order_dungeons(nodes)
@@ -400,7 +401,10 @@ class DungeonRunner:
                 await self._ui.close_panel()
         if not entered.ok:
             self._fails += 1
-            await self._event(f"Masmorras: não entrei em {target.name} ({entered.why})")
+            logger.info("dungeons: enter %s refused (%s %s)", target.name, entered.why,
+                        entered.detail[:1])  # fmt: skip
+            await self._event(f"Masmorras: não entrei em {target.name}: "
+                              f"{say(entered.why, ' '.join(entered.detail[:1]))}")  # fmt: skip
             if self._fails >= MAX_ENTER_FAILS:
                 await self._stop(f"{MAX_ENTER_FAILS} tentativas sem entrar em {target.name}")
             return 5.0
@@ -436,7 +440,7 @@ class DungeonRunner:
             if not opened.ok:
                 await self._ui.close_panel()
                 self.active = False
-                await self._set("erro", f"tela das masmorras: {opened.why}")
+                await self._set("erro", f"tela das masmorras: {say(opened.why)}")
                 return GATE_CHECK_S
             self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
             total = sum(self.state.keys.values())
@@ -461,7 +465,8 @@ class DungeonRunner:
         if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt, LEAVE_CONFIRM_S):
             await self._save_spot(None)
             self.active = False
-            await self._set("erro", f"não consegui sair da caçada ({left.why or 'continua nela'})")
+            await self._set("erro", "não consegui sair da caçada: "
+                            + explain(left.why or "continua nela"))  # fmt: skip
             return NO_KEYS_CHECK_S
         await self._event(
             f"Masmorras: saí da {spot.where} com {total} chaves; volto quando acabarem"
@@ -488,7 +493,7 @@ class DungeonRunner:
             why = back.why or "não entrou"
         if spot is None:
             self._spent_from_town = False
-            reason = f"{cause}; não fui para a caçada do grupo ({why})"
+            reason = f"{cause}; não fui para a caçada do grupo: {explain(why)}"
             # Desligada pelo dono, as chaves continuam na bolsa: o painel não diz "sem chaves".
             await self._finish("sem chaves" if cause == KEYS_SPENT else "parado", reason, cause)
             return GATE_CHECK_S
@@ -496,11 +501,11 @@ class DungeonRunner:
         if self._return_fails >= MAX_RETURN_FAILS:
             self._return_fails = 0
             await self._save_spot(None)
-            await self._finish("parado", f"não consegui voltar para a {spot.where} ({why}); "
-                               "volte pela tela remota", cause)  # fmt: skip
+            await self._finish("parado", f"não consegui voltar para a {spot.where}: "
+                               f"{explain(why)}. Volte pela tela remota", cause)  # fmt: skip
             return GATE_CHECK_S
         await self._event(
-            f"Masmorras: não consegui voltar para a {spot.where} ({why}); tento de novo"
+            f"Masmorras: não consegui voltar para a {spot.where}: {explain(why)}; tento de novo"
         )
         return 10.0
 
@@ -550,8 +555,8 @@ class DungeonRunner:
                                                             LEAVE_CONFIRM_S):  # fmt: skip
                     self.active = False
                     label = "chave desligada" if cause == TURNED_OFF else cause
-                    await self._set("erro", f"{label}: não consegui sair da masmorra "
-                                    f"({left.why or 'continua nela'})")  # fmt: skip
+                    await self._set("erro", f"{label}: não consegui sair da masmorra: "
+                                    + explain(left.why or "na masmorra"))  # fmt: skip
                     return GATE_CHECK_S
             await self._event(f"Masmorras: {cause}; saí da masmorra")
         return await self._go_back(self._spot, cause)
@@ -684,7 +689,7 @@ class DungeonRunner:
             left = await self._ui.leave()
             loot = await self._ui.close_popups()
         if not left.ok:
-            await self._event(f"Masmorras: não consegui sair de {name} ({left.why})")
+            await self._event(f"Masmorras: não consegui sair de {name}: {explain(left.why)}")
         await self._record(name, outcome, seconds, keys_before, stones_before,
                            " ## ".join(loot.detail))  # fmt: skip
 

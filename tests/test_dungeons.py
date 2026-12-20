@@ -672,7 +672,7 @@ async def test_outside_the_atlas_without_a_party_gives_up_after_three_tries(make
     await run_until_idle(w, ticks=80)
     assert w.game.calls.count("group-hunt") == 3
     assert not [c for c in w.game.calls if c.startswith("return:")]
-    assert w.runner.state.state == "parado" and "volte pela tela remota" in w.runner.state.reason
+    assert w.runner.state.state == "parado" and "Volte pela tela remota" in w.runner.state.reason
 
 
 async def test_the_way_back_survives_a_restart(make: Any) -> None:
@@ -712,7 +712,7 @@ async def test_failed_return_gives_up_after_three_tries(make: Any) -> None:
     w = make({"Ogro Tirano": 5}, hunting="op-arauto", return_ok=False)
     await run_until_idle(w, ticks=80)
     assert [c for c in w.game.calls if c.startswith("return:")] == ["return:op-arauto:d3"] * 3
-    assert w.runner.state.state == "parado" and "volte pela tela remota" in w.runner.state.reason
+    assert w.runner.state.state == "parado" and "Volte pela tela remota" in w.runner.state.reason
     assert w.game.hunting is None
 
 
@@ -734,7 +734,7 @@ async def test_no_party_means_staying_in_town_after_the_keys(make: Any) -> None:
     await run_until_idle(w)
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting is None
     assert w.runner.state.state == "sem chaves"
-    assert "sem_botao_do_grupo" in w.runner.state.reason
+    assert "o líder do grupo nunca tem esse botão" in w.runner.state.reason
     # Na volta seguinte, sem chave nova, não tenta de novo.
     await w.runner.tick()
     assert w.game.calls.count("group-hunt") == 1

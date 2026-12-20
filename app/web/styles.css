@@ -137,6 +137,30 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .facts dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .facts dt { color: var(--muted); font-size: 0.8rem; }
 .facts dd { margin: 0; font-weight: 600; }
+.facts dl > .wide { grid-column: 1 / -1; }
+/* Rotinas (20/12): cada seção com uma linha em cima; os bilhetes de hoje da mina. */
+.section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.sub { font-size: 0.85rem; margin: 12px 0 6px; color: var(--muted); }
+.tickets-day { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.tk {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px;
+  align-items: baseline; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+}
+.tk-name { font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.tk-name::before {
+  content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--tk, var(--off));
+}
+.tk-red { --tk: var(--c-ruby); }
+.tk-blue { --tk: var(--crystal); }
+.tk-gold { --tk: var(--gold); }
+.tk-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tk-game { color: var(--muted); font-size: 0.85rem; text-align: right; white-space: nowrap; }
+.tk-note { grid-column: 1 / -1; color: var(--muted); font-size: 0.85rem; }
+.tk.off { opacity: 0.55; }
+.tk.live { border-color: var(--ok); box-shadow: inset 3px 0 0 var(--ok); }
+.warn-text { color: var(--warn); }
+details.how summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; margin-top: 12px; }
+details.how .hint { margin-top: 6px; }
 
 .shot img { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); display: block; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

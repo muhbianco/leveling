@@ -471,9 +471,17 @@ async def test_no_red_ticket_marks_the_day_and_returns_to_the_hunt(make: Any) ->
     await w.runner.tick()
     assert "enter-red" in w.game.calls and w.game.hunting == "op-7"
     assert w.runner.state.last_day == "2026-12-08"
-    assert w.runner.state.last_trip["result"] == "sem bilhete vermelho"
+    assert w.runner.state.last_trip["result"] == (
+        "nada para minerar · vermelho: o jogo não tem bilhete"
+    )
     assert w.runner.state.last_trip["tickets"] == 0
-    assert any("sem bilhete vermelho" in m for m in events(w))
+    assert any("vermelho: o jogo não tem bilhete" in m for m in events(w))
+    # O painel mostra o que o jogo disse (0) e não recusa o Minerar agora: o vermelho só a
+    # viagem confere; avisa que hoje o jogo mostrou 0.
+    day = w.runner.status()["day"]
+    red = next(t for t in day["tickets"] if t["key"] == "red")
+    assert red["left"] == 0 and red["used"] == 0 and not red["played"]
+    assert day["now_blocked"] == "" and "0 bilhete vermelho" in day["now_hint"]
 
 
 async def test_afk_stops_without_clicking(make: Any) -> None:
@@ -736,7 +744,11 @@ async def test_the_last_hunt_of_another_account_is_not_used(make: Any) -> None:
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting is None
-    assert any("não voltei para a caçada (sem_botao_do_grupo)" in m for m in events(w))
+    # O código cru virou frase, com o que o jogador faz (19/12, vaga 2).
+    told = [m for m in events(w) if "não voltei para a caçada" in m]
+    assert told and "o líder do grupo nunca tem esse botão" in told[-1]
+    assert MineRunner.NO_HOME_HINT in told[-1] and "sem_botao_do_grupo" not in told[-1]
+    assert MineRunner.NO_HOME_HINT in w.runner.state.reason
 
 
 async def test_a_held_gold_ticket_after_a_restart_is_played_without_another(make: Any) -> None:
@@ -799,7 +811,9 @@ async def test_entry_that_never_lands_gives_up_after_three_clicks(make: Any) -> 
     assert w.game.calls.count("enter-red") == 3
     assert w.game.hunting == "op-7" and not w.runner.active
     trip = w.runner.state.last_trip
-    assert trip["result"] == "não entrei no portal vermelho (Entrar sem efeito)"
+    assert trip["result"] == (
+        "nada para minerar · vermelho: cliquei em Entrar e o herói não entrou"
+    )
     assert trip["tickets"] == 0
     # Dia fechado: não entra de novo.
     before = list(w.game.calls)
@@ -1007,7 +1021,9 @@ async def test_no_ticket_anywhere_names_both_portals(make: Any) -> None:
     w = make(flags='{"mine": true, "mine_blue": true}', red_tickets=0)
     w.clock.now = FOUR_AM + 60
     await w.runner.tick()
-    assert w.runner.state.last_trip["result"] == "sem bilhete vermelho; sem bilhete azul"
+    assert w.runner.state.last_trip["result"] == (
+        "nada para minerar · vermelho: o jogo não tem bilhete · azul: o jogo não tem bilhete"
+    )
     assert w.game.hunting == "op-7"
 
 
@@ -1401,7 +1417,9 @@ async def test_gold_price_above_ten_is_not_bought(make: Any) -> None:
     await run_trip(w)
     assert "buy-gold" not in w.game.calls and w.game.diamonds == 500
     trip = w.runner.state.last_trip
-    assert trip["result"] == "o dourado subiu de preço (500 diamantes; custa 50)"
+    assert trip["result"] == (
+        "nada para minerar · dourado: o dourado subiu de preço (500 diamantes; custa 50)"
+    )
 
 
 async def test_gold_in_the_red_portal_sets_the_mode(make: Any) -> None:
@@ -1474,14 +1492,44 @@ async def test_mine_now_keeps_the_daily_gold_limit(make: Any) -> None:
     assert w.game.calls.count("buy-gold") == 1 and w.game.diamonds == 40
     assert w.runner.state.last_trip["used"] == {"gold": 1}
     assert w.runner.state.last_trip["gold_day"] == 2
-    # O limite do dia acabou: o próximo "Minerar agora" nem tenta o dourado.
+    # Os contadores do dia somam as duas viagens (o `used` é só da última).
+    assert w.runner.state.last_trip["day_used"] == {"gold": 2}
+    gold = next(t for t in w.runner.status()["day"]["tickets"] if t["key"] == "gold")
+    assert (gold["used"], gold["limit"]) == (2, 2) and "limite do dia no painel" in gold["note"]
+    # O limite do dia acabou e só o dourado está ligado: o "Minerar agora" é recusado na hora,
+    # com o motivo (19/12, vaga 2: 7 cliques que acabavam em 5 s com "sem bilhete").
     entered = w.game.calls.count("enter-gold-blue")
     w.clock.now = FOUR_AM + 5 * 3600
-    await w.runner.request_now()
-    await run_trip(w)  # sem bilhete nenhum, a viagem começa e acaba no mesmo passo
-    assert w.runner.state.last_trip["result"] == "sem bilhete"
+    assert "dourado de hoje já foi (2 de 2" in w.runner.status()["day"]["now_blocked"]
+    with pytest.raises(MineRefused) as refused:
+        await w.runner.request_now()
+    assert "dourado de hoje já foi (2 de 2 no painel)" in refused.value.reason
+    await w.runner.tick()
     assert w.game.calls.count("enter-gold-blue") == entered and w.game.diamonds == 40
     assert w.runner.state.last_trip["gold_day"] == 2
+
+
+async def test_trip_with_nothing_left_names_the_panel_gold_limit(make: Any) -> None:
+    # 19/12, vaga 2: o vermelho ligado de novo depois do dia feito, e o dourado no limite do
+    # painel: a viagem diz os dois motivos, não "sem bilhete vermelho".
+    w = make(flags='{"mine": true, "mine_gold": true}', red_tickets=0, gold_tickets=1,
+             ticket_s=60.0)  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    w.runner.state.last_day = "2026-12-08"
+    w.runner.state.last_trip = {"result": "ok", "done": ["red", "gold"], "gold_day": 1,
+                                "day_used": {"red": 3, "gold": 1}}  # fmt: skip
+    w.runner._loaded = True
+    day = w.runner.status()["day"]
+    red = next(t for t in day["tickets"] if t["key"] == "red")
+    assert red["used"] == 3 and red["played"] and "já jogado hoje" in red["note"]
+    await w.runner.request_now()
+    await w.runner.tick()  # sem bilhete nenhum, a viagem começa e acaba no mesmo passo
+    assert w.runner.state.last_trip["result"] == (
+        "nada para minerar · vermelho: o jogo não tem bilhete · dourado: limite do painel, 1 de "
+        "1 hoje"
+    )
+    assert w.game.calls.count("enter-gold-blue") == 0
+    assert w.runner.state.last_trip["day_used"] == {"red": 3, "gold": 1}
 
 
 async def test_gold_off_never_touches_the_gold_ticket(make: Any) -> None:
@@ -1556,7 +1604,8 @@ async def test_a_failed_throw_is_reported_once(make: Any) -> None:
     w.clock.now = FOUR_AM + 60
     await run_trip(w)
     msgs = events(w)
-    assert sum("não joguei pedrinha fora (sem_pergunta)" in m for m in msgs) == 1
+    told = "não joguei pedrinha fora: a pergunta de quantas jogar fora não apareceu"
+    assert sum(told in m for m in msgs) == 1
     assert w.runner.state.last_trip["dropped"] == 0
 
 

@@ -557,7 +557,9 @@ async def test_post_past_the_deadline_is_adopted_from_my_sales(world: World) -> 
     await world.runner.tick()
     status = world.runner.status()
     assert status["state"] == "erro"
-    assert status["reason"] == "ciclo interrompido em vender 10💎 a 717.999 (TimeoutError)"
+    assert status["reason"] == (
+        "ciclo interrompido em vender 10💎 a 717.999 (a tela do jogo demorou demais para responder)"
+    )
     assert status["uncertain"] == ["vender 10💎 a 717.999"]
     assert world.ledger.open_orders() == []
     world.clock.now += 61
@@ -578,9 +580,10 @@ async def test_repeated_errors_keep_showing_up(world: World) -> None:
     world.clock.now += 61
     await world.runner.tick()
     reasons = [m for m in events(world) if "ciclo interrompido" in m]
+    slow = "a tela do jogo demorou demais para responder"
     assert reasons == [
-        "Mercado: ciclo interrompido em preparar a tela (TimeoutError, 2ª seguida)",
-        "Mercado: ciclo interrompido em preparar a tela (TimeoutError)",
+        f"Mercado: ciclo interrompido em preparar a tela ({slow}, 2ª seguida)",
+        f"Mercado: ciclo interrompido em preparar a tela ({slow})",
     ]
 
 
@@ -856,7 +859,8 @@ async def test_refused_cancel_only_skips_its_own_repost(world: World) -> None:
     posts = [c for c in world.browser.calls if c.startswith("post:")]
     assert posts == ["post:Diamante:10:8380000:838.000"]  # só a repostagem da que cancelou
     assert a in orders(world)  # a recusada fica como estava
-    assert any("não cancelei a ordem 501 (ambigua)" in m for m in events(world))
+    told = "não cancelei a ordem 501: havia mais de um anúncio igual"
+    assert any(told in m for m in events(world))
 
 
 async def test_twin_cancel_books_the_order_the_game_closed(world: World) -> None:

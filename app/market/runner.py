@@ -65,6 +65,7 @@ from app.market.model import (
 from app.market.study import MarketStudy
 from app.market.ui import TAB_EXCHANGE, TAB_HISTORY, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
+from app.reasons import explain, say
 from app.routines.flags import FlagStore
 from app.state import StateStore, utcnow_iso, write_json_atomic
 
@@ -289,7 +290,7 @@ class MarketRunner:
                 self._errors_in_row += 1
                 n = self._errors_in_row
                 tail = "" if n == 1 else f", {n}ª seguida"
-                why = f"{type(exc).__name__}{tail}"
+                why = f"{explain(type(exc).__name__)}{tail}"
                 await self._set("erro", f"ciclo interrompido em {self._step or '?'} ({why})")
                 self.state.next_read_at = now + GATE_CHECK_S * 2
                 return GATE_CHECK_S
@@ -368,7 +369,7 @@ class MarketRunner:
         self.state.last_mail_at = utcnow_iso()
         if not step.ok:
             # O book é lido do mesmo jeito; o correio fica para a próxima olhada.
-            await self._event(f"Mercado: não consegui abrir o correio ({step.why})")
+            await self._event(f"Mercado: não consegui abrir o correio: {say(step.why)}")
             return False
         if step.why == "nada":
             self._mail_clean = True
@@ -378,7 +379,8 @@ class MarketRunner:
             # Carta que não sai (bolsa cheia, carta presa): não conta como movimento. O que a
             # janela mostrava vai para o log e para o evento (para achar o botão certo).
             logger.warning("market mail not claimed (%s): %s", step.why, step.detail)
-            await self._event(f"Mercado: o correio tem carta que não saiu ({step.why}) {seen}")
+            await self._event("Mercado: o correio tem carta que não saiu"
+                              + (f" ({seen})" if seen else ""))  # fmt: skip
             return False
         # O saldo novo (ouro da venda, cristal da compra) chega pelo protocolo logo depois.
         self._mail_clean = await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
@@ -444,9 +446,9 @@ class MarketRunner:
         if step.why == "afk":
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
         elif step.why in ("modal", "janela"):
-            await self._set("parado", f"{step.why} aberto no jogo: {step.detail}")
+            await self._set("parado", f"{explain(step.why)}: {step.detail}")
         else:
-            await self._set("erro", f"tela: {step.why}")
+            await self._set("erro", f"tela do mercado: {say(step.why, step.detail)}")
         return False
 
     async def _note_menu(self, how: str) -> None:
@@ -466,7 +468,7 @@ class MarketRunner:
             ):
                 result = await self._do(name, step_call)
                 if not result.ok:
-                    await self._set("erro", f"tela: {result.why}")
+                    await self._set("erro", f"tela do mercado: {say(result.why)}")
                     return False
                 if name == "abrir o mercado":
                     await self._note_menu(result.detail)
@@ -848,7 +850,7 @@ class MarketRunner:
         done: list[str] = []
         opened = await self._do("abrir o mercado", self._ui.open_market)
         if not opened.ok:
-            await self._set("erro", f"tela: {opened.why}")
+            await self._set("erro", f"tela do mercado: {say(opened.why)}")
             return
         failed: set[int] = set()
         try:
@@ -890,7 +892,7 @@ class MarketRunner:
         if not step.ok:
             # O script recusa antes do clique em "Anunciar" (cotação, prazo, formulário).
             await self._event(
-                f"Mercado: não postei ({step.why} {step.detail}): {_describe(action)}"
+                f"Mercado: não postei: {say(step.why, step.detail)}: {_describe(action)}"
             )
             return SKIP
         created = await self._wait_created(selling, action.diamonds, action.gold)
@@ -933,7 +935,7 @@ class MarketRunner:
         step = await self._do(label, lambda: self._ui.take_exchange(
             buying, action.seller, action.diamonds, action.gold))  # fmt: skip
         if not step.ok:
-            await self._event(f"Mercado: não tomei ({step.why} {step.detail}): {label}")
+            await self._event(f"Mercado: não tomei: {say(step.why, step.detail)}: {label}")
             return SKIP
         if not await self._wait(lambda: any(b.listing_id in twins for b in self._bought),
                                 self.confirm_wait_s):  # fmt: skip
@@ -973,7 +975,8 @@ class MarketRunner:
             lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold, len(twins)),
         )
         if not step.ok:
-            await self._event(f"Mercado: não cancelei a ordem {order.listing_id} ({step.why})")
+            await self._event(f"Mercado: não cancelei a ordem {order.listing_id}: "
+                              f"{say(step.why)}")  # fmt: skip
             # "sem_confirmacao": o "Cancelar" foi clicado e o modal não apareceu (incerto).
             return STOP if step.why == "sem_confirmacao" else SKIP
         if not await self._wait(lambda: bool(ids & self._canceled), self.confirm_wait_s):
@@ -1080,7 +1083,7 @@ class MarketRunner:
         self._materials_at = now
         opened = await self._do("abrir o mercado", self._ui.open_market)
         if not opened.ok:
-            await self._set("erro", f"tela: {opened.why}")
+            await self._set("erro", f"tela do mercado: {say(opened.why)}")
             return
         try:
             snap = await self._materials_read(now, stones)
@@ -1314,7 +1317,7 @@ class MarketRunner:
         step = await self._do(label, lambda: self._ui.sell_item(
             action.name, action.unit, action.currency, action.quantity))  # fmt: skip
         if not step.ok:
-            await self._event(f"Mercado: não anunciei ({step.why} {step.detail}): {label}")
+            await self._event(f"Mercado: não anunciei: {say(step.why, step.detail)}: {label}")
             return False
 
         def stone(x: model.Listing) -> bool:
@@ -1381,7 +1384,7 @@ class MarketRunner:
         step = await self._do(label, lambda: self._ui.buy_listing(
             action.name, action.seller, action.unit, action.quantity))  # fmt: skip
         if not step.ok:
-            await self._event(f"Mercado: não comprei ({step.why} {step.detail}): {label}")
+            await self._event(f"Mercado: não comprei: {say(step.why, step.detail)}: {label}")
             return False
         if not await self._wait(lambda: any(b.listing_id == ref for b in self._bought),
                                 self.confirm_wait_s):  # fmt: skip
@@ -1395,7 +1398,7 @@ class MarketRunner:
             label, lambda: self._ui.new_request(action.name, action.unit, action.quantity)
         )
         if not step.ok:
-            await self._event(f"Mercado: não pedi ({step.why} {step.detail}): {label}")
+            await self._event(f"Mercado: não pedi: {say(step.why, step.detail)}: {label}")
             return False
 
         def match() -> BuyOrder | None:
@@ -1439,8 +1442,7 @@ class MarketRunner:
             self._orders_canceled.discard(ref)
             step = await self._do(label, lambda: self._ui.cancel_request(action.name, action.unit))
         if not step.ok:
-            seen = f" {step.detail}" if step.detail else ""
-            await self._event(f"Mercado: não cancelei ({step.why}{seen}): {label}")
+            await self._event(f"Mercado: não cancelei: {say(step.why, step.detail)}: {label}")
             return None if step.why == "sem_confirmacao" else False
         confirmed = self._canceled if listing else self._orders_canceled
         if not await self._wait(lambda: any(i in confirmed for i in twins), self.confirm_wait_s):

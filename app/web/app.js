@@ -88,6 +88,12 @@ const timeFmt = new Intl.DateTimeFormat("pt-BR", {
   timeZone: TZ, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
 
+const hourFmt = new Intl.DateTimeFormat("pt-BR", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+function fmtHour(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : hourFmt.format(d);
+}
+
 function fmtTime(iso) {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : timeFmt.format(d);
@@ -648,12 +654,14 @@ function renderDungeons(d) {
   badge.textContent = label;
   badge.className = `badge ${tone}`;
   const back = d.return_to ? ` · volta para a ${d.return_to}` : "";
-  $("dungeon-reason").textContent = `${d.reason || ""}${back}`;
+  // Sem motivo do servidor (a rotina nunca rodou nesta sessão): o estado da chave.
+  const off = !(current && current.routines && current.routines.dungeons);
+  $("dungeon-reason").textContent = `${d.reason || (off ? "chave Masmorras desligada" : "")}${back}`;
   $("dungeon-now").textContent = d.active && d.current ? `${d.current} · ${d.hud || ""}` : "—";
   const keys = Object.entries(d.keys || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
   $("dungeon-keys").textContent = keys.length ? keys.join(" · ") : "—";
   const done = Object.entries(d.done || {}).map(([k, v]) => `${k} ${fmtInt(v)}`);
-  $("dungeon-done").textContent = done.length ? done.join(" · ") : "—";
+  $("dungeon-done").textContent = done.length ? done.join(" · ") : "nenhuma";
   $("dungeon-extra").textContent = `${fmtInt(d.portals || 0)} · ${fmtInt(d.stones || 0)} pedras`;
 }
 // Mina (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
@@ -810,9 +818,49 @@ function renderMine(n) {
     .filter(([, v]) => v)
     .map(([k, v]) => `${fmtInt(v)} ${PORTAL_NAMES[k] || k}`)
     .join(" + ");
+  renderMineDay(n.day);
+  const lastDay = (n.last_day || "").split("-").reverse().slice(0, 2).join("/");
   $("mine-last").textContent = n.last_day
-    ? `${n.last_day}: ${t.result === "ok" ? `${fmtInt(t.tickets)} bilhetes${used ? ` (${used})` : ""} · ${fmtInt(t.loads)} cargas · guardou ${kept(t.kept)} · ${fmtInt(t.downs)} quedas` : t.result || "—"}`
+    ? `${lastDay}: ${t.result === "ok" ? `${fmtInt(t.tickets)} ${t.tickets === 1 ? "bilhete" : "bilhetes"}${used ? ` (${used})` : ""} · ${fmtInt(t.loads)} cargas · guardou ${kept(t.kept)} · ${fmtInt(t.downs)} quedas` : t.result || "—"}`
     : "—";
+}
+// Os bilhetes de hoje (dono, 20/12: "Deixando claro os contadores do dia"): por bilhete, os
+// jogados hoje (o dourado com o limite do painel), o que o jogo mostrou por último e o porquê;
+// a próxima viagem e se o Minerar agora sai (o motivo antes do clique).
+const TICKET_LABELS = { red: "Vermelho", blue: "Azul", gold: "Dourado" };
+function renderMineDay(day) {
+  const list = $("mine-day");
+  const ask = $("mine-ask");
+  list.textContent = "";
+  ask.className = "";
+  $("mine-next").textContent = (day && day.next) || "—";
+  if (!day) {
+    ask.textContent = "—";
+    return;
+  }
+  for (const t of day.tickets || []) {
+    const li = el("li", `tk tk-${t.key}${t.on ? "" : " off"}${t.key === day.live ? " live" : ""}`);
+    let count;
+    if (t.limit !== null && t.limit !== undefined) count = `${fmtInt(t.used)} de ${fmtInt(t.limit)} hoje`;
+    else if (t.used) count = `${fmtInt(t.used)} hoje`;
+    else count = t.played ? "jogado hoje" : "nenhum hoje";
+    const seen = t.seen_at ? ` às ${fmtHour(t.seen_at)}` : "";
+    const game = t.left === null || t.left === undefined ? "jogo: não visto hoje" : `jogo: ${fmtInt(t.left)}${seen}`;
+    li.append(
+      el("span", "tk-name", TICKET_LABELS[t.key] || t.key),
+      el("span", "tk-count", count),
+      el("span", "tk-game", game),
+      el("span", "tk-note", t.note || ""),
+    );
+    list.append(li);
+  }
+  if (day.running) ask.textContent = "a viagem já está rodando";
+  else if (day.now_blocked) {
+    ask.textContent = `não sai agora: ${day.now_blocked}`;
+    ask.className = "warn-text";
+  } else if (day.now_asked) ask.textContent = "pedido: sai em instantes";
+  else if (day.now_hint) ask.textContent = `sai, mas ${day.now_hint}`;
+  else ask.textContent = "pode pedir (a última opção da hora)";
 }
 const BRAIN_STATES = {
   desligado: ["Desligado", "off"],
