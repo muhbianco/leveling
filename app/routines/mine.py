@@ -67,7 +67,7 @@ from app.config import Settings
 from app.market.feed import MarketFeed
 from app.policy import Phase
 from app.reasons import explain
-from app.routines.dungeon_ui import DungeonUI, HuntSpot, Result, spot_tab
+from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Result, spot_tab
 from app.routines.flags import FlagStore
 from app.routines.mine_ui import HELD_ELSEWHERE, NO_HELD, RESUMED, Fight, MineUI, time_left
 from app.state import StateStore, utcnow_iso, write_json_atomic
@@ -561,6 +561,18 @@ class MineRunner:
                 return f"o caçador {hunter} não está liberado"
         return None
 
+    async def _close_windows(self, hud: HudState) -> HudState:
+        """Antes de sair para a mina, as janelas do jogo que atrapalham fecham (21/12: a ficha de
+        uma sombra, aberta sozinha na caçada, parou a viagem das 6h da vaga 4 até o jogador pedir
+        à mão; numa vaga sem mercado e com as masmorras desligadas, ninguém fechava). As com regra
+        (a ficha de sombra, os avisos) sempre; sem ninguém na tela remota, as sem regra pelo Esc,
+        como as masmorras. AFK nunca é tocado; a que não fechar segue parando a viagem."""
+        closed = await self._hunt.close_modals(esc=self._slot.viewers == 0)
+        if not closed.detail:
+            return hud
+        await self._event(f"Mina: janelas do jogo: {'; '.join(closed.detail)}")
+        return await self._hunt.state()
+
     async def _trip(self) -> float:
         async with self._ui_lock:
             hud = await self._hunt.state()
@@ -596,6 +608,9 @@ class MineRunner:
                     return GATE_CHECK_S
                 await self._sleep(2.0)
             return await self._next_ticket()
+        if hud.modals:
+            async with self._ui_lock:
+                hud = await self._close_windows(hud)
         if hud.modals:
             self.active = False
             await self._set("parado", f"modal aberto no jogo: {'; '.join(hud.modals)}")

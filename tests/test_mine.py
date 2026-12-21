@@ -119,6 +119,8 @@ class Game:
     blinks: list[float] = field(default_factory=list)
     slot: FakeSlot | None = None
     over_unseen: bool = False  # o resumo do fim do bilhete na tela
+    # Janelas abertas no jogo: (texto, nome da regra que a fecha ou None, sem regra: só pelo Esc).
+    modals: list[tuple[str, str | None]] = field(default_factory=list)
 
     def inside(self) -> bool:
         if self.owner_inside:
@@ -153,9 +155,14 @@ class Game:
     async def evaluate(self, script: str, arg: Any = None) -> Any:
         if script == dui.STATE_JS:
             mine = self.inside()
-            return {"afk": self.afk, "modals": [], "hud": "", "arena": False,
-                    "inHunt": self.hunting is not None and not mine, "inDg": False,
+            return {"afk": self.afk, "modals": [t for t, _ in self.modals], "hud": "",
+                    "arena": False, "inHunt": self.hunting is not None and not mine, "inDg": False,
                     "inMine": mine}  # fmt: skip
+        if script == dui.CLOSE_MODALS_JS:
+            closed = [f"fechou {rule}" if rule else f"fechou {text[:40]} (Esc)"
+                      for text, rule in self.modals if rule or arg["esc"]]  # fmt: skip
+            self.modals = [(t, r) for t, r in self.modals if not (r or arg["esc"])]
+            return {"ok": True, "detail": closed}
         if script == dui.HUNT_SPOT_JS:
             self.calls.append("spot")
             return {"ok": True, "op": self.hunting, "dif": "d3", "name": f"Arauto · {self.hunting}",
@@ -489,6 +496,35 @@ async def test_no_red_ticket_marks_the_day_and_returns_to_the_hunt(make: Any) ->
     red = next(t for t in day["tickets"] if t["key"] == "red")
     assert red["left"] == 0 and red["used"] == 0 and not red["played"]
     assert day["now_blocked"] == "" and "0 bilhete vermelho" in day["now_hint"]
+
+
+async def test_the_trip_closes_the_shadow_sheet_the_game_opened(make: Any) -> None:
+    # 21/12, vaga 4: a ficha de uma sombra, aberta sozinha na caçada, parou a viagem das 6h até o
+    # jogador pedir à mão. A ficha tem regra: fecha pelo ✕ e a viagem sai na hora.
+    w = make(
+        modals=[("✕ Guarda de Vulcan ✎ Cavaleiro de Elite Guerreiro · Físico", "Ficha de sombra")]
+    )
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert "Mina: janelas do jogo: fechou Ficha de sombra" in events(w)
+    assert "enter-red" in w.game.calls and w.game.modals == []
+
+
+async def test_a_window_without_rule_waits_while_someone_watches_the_remote_view(
+    make: Any,
+) -> None:
+    w = make(modals=[("CONVITE DO JOGADOR", None)])
+    assert w.game.slot is not None
+    w.game.slot.viewers = 1
+    w.clock.now = FOUR_AM + 60
+    await w.runner.tick()
+    assert w.runner.state.state == "parado" and "modal aberto" in w.runner.state.reason
+    assert "enter-red" not in w.game.calls
+    # A tela remota fechou: a janela sai pelo Esc e a viagem segue.
+    w.game.slot.viewers = 0
+    await w.runner.tick()
+    assert "Mina: janelas do jogo: fechou CONVITE DO JOGADOR (Esc)" in events(w)
+    assert "enter-red" in w.game.calls
 
 
 async def test_afk_stops_without_clicking(make: Any) -> None:
