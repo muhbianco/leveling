@@ -131,6 +131,16 @@ RUN_RE = re.compile(r"corrida (\d+)")
 MIN_KEYS_TO_LEAVE_HUNT = 1
 LEAVE_CONFIRM_S = 15.0
 RETURN_CONFIRM_S = 20.0
+# Reinício no meio do auto-masmorra (21/12, vaga 1: o deploy reabriu o jogo às 14:28 com 74
+# chaves por gastar): o herói volta numa masmorra com o "Sair" do HUD e sem o contador do
+# auto-masmorra, e ela parece uma caçada fora dos atlas. Com a volta guardada (a viagem estava em
+# andamento), é a masmorra: espera ela acabar sem clicar em Sair (sair gastaria a chave à toa), por
+# até 10 min; depois disso, sai como de uma caçada.
+IN_FLIGHT = (
+    "o jogo reabriu no meio de uma masmorra: espero ela acabar sem sair (sair perde a chave)"
+)
+IN_FLIGHT_MAX_S = 600.0
+IN_FLIGHT_POLL_S = 5.0
 MAX_RETURN_FAILS = 3
 
 
@@ -258,6 +268,8 @@ class DungeonRunner:
         self._spot_loaded = False
         self._return_fails = 0
         self._spent_from_town = False
+        # Desde quando o herói está na masmorra sem o contador (IN_FLIGHT); None fora disso.
+        self._in_flight_since: float | None = None
         # Regras de modal (as do código e as que o cérebro aprendeu), as mesmas do mercado.
         self._ui = DungeonUI(browser, (rules or ModalRules()).as_arg)
         self._slot = slot
@@ -397,6 +409,13 @@ class DungeonRunner:
             self.active = False
             await self._set("esperando", "herói na mina; as masmorras esperam")
             return GATE_CHECK_S
+        if not hud.in_hunt or hud.in_dungeon:
+            self._in_flight_since = None
+        if (hud.in_hunt and self._in_flight_since is not None
+                and self._clock() - self._in_flight_since < IN_FLIGHT_MAX_S):  # fmt: skip
+            self.active = True
+            await self._set("rodando", IN_FLIGHT)
+            return IN_FLIGHT_POLL_S
         if hud.in_hunt and hud.in_dungeon:
             # Já dentro (reinício do keeper no meio, ou o dono entrou): acompanha até o fim.
             self.active = True
@@ -487,25 +506,38 @@ class DungeonRunner:
                 return GATE_CHECK_S
             found, spot = await self._ui.hunt_spot()
             await self._ui.close_panel()
+            previous = self._spot
+            if spot is None and previous is not None and self._in_flight_since is None:
+                # Fora dos atlas com a volta guardada: a masmorra de um reinício no meio do
+                # auto-masmorra (IN_FLIGHT). Espera ela acabar; nada de Sair.
+                logger.info("dungeons: hunt outside the atlas mid-trip (%s): waiting", found.why)
+                self._in_flight_since = self._clock()
+                self.active = True
+                await self._set("rodando", IN_FLIGHT)
+                await self._event(f"Masmorras: {IN_FLIGHT}")
+                return IN_FLIGHT_POLL_S
             if spot is None:
                 # Fora dos atlas (Caçadas e Fenda; até 17/12 a Fenda também caía aqui). O dono:
                 # "o robô precisa ser onipotente" e, no fim, volta pelo botão do grupo. Sai do
                 # mesmo jeito.
                 logger.info("dungeons: current hunt not in the atlas (%s)", found.why)
-                spot = HuntSpot("", "", "")
+            here = (spot or HuntSpot("", "", "")).where
             self.active = True
-            await self._save_spot(spot)
-            await self._set("rodando", f"saindo da {spot.where} para gastar {total} chaves")
+            # A volta já guardada (a viagem em andamento) não é trocada por uma vazia.
+            await self._save_spot(spot or previous or HuntSpot("", "", ""))
+            await self._set("rodando", f"saindo da {here} para gastar {total} chaves")
             left = await self._ui.leave()
-        if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt, LEAVE_CONFIRM_S):
-            await self._save_spot(None)
+        # Sem o "Sair" no HUD (sumiu entre a leitura e o clique: a corrida acabou e o jogo levou o
+        # herói), quem diz se ele saiu é o HUD.
+        tried = left.ok or left.why == "sem_sair"
+        if not tried or not await self._wait_hud(lambda s: not s.in_hunt, LEAVE_CONFIRM_S):
+            # A falha não apaga a volta que já estava guardada (21/12: a da Fenda sumiu assim).
+            await self._save_spot(previous)
             self.active = False
             await self._set("erro", "não consegui sair da caçada: "
                             + explain(left.why or "continua nela"))  # fmt: skip
             return NO_KEYS_CHECK_S
-        await self._event(
-            f"Masmorras: saí da {spot.where} com {total} chaves; volto quando acabarem"
-        )
+        await self._event(f"Masmorras: saí da {here} com {total} chaves; volto quando acabarem")
         return 1.0
 
     async def _go_back(self, spot: HuntSpot | None, cause: str = KEYS_SPENT) -> float:

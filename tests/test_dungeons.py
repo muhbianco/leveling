@@ -16,7 +16,14 @@ from app.market.ledger import Ledger
 from app.policy import Phase
 from app.routines import dungeon_ui as dui
 from app.routines.dungeon_ui import Node
-from app.routines.dungeons import DungeonRunner, kept_keys, left_out, order_dungeons
+from app.routines.dungeons import (
+    IN_FLIGHT,
+    IN_FLIGHT_MAX_S,
+    DungeonRunner,
+    kept_keys,
+    left_out,
+    order_dungeons,
+)
 from app.routines.flags import FlagStore
 from app.state import StateStore
 
@@ -88,6 +95,13 @@ class Game:
     # Portal Vermelho no fim desta corrida em grupo, só na 1ª entrada (0 = nunca). Sair no meio
     # devolve as chaves das corridas que não começaram (o jogo gasta 1 por corrida).
     portal_on_run: int = 0
+    # 21/12: o jogo reaberto no meio do auto-masmorra. O herói está na masmorra com o "Sair" e sem
+    # o contador (até a próxima entrada).
+    lost_counter: bool = False
+    # O "Sair" sumiu entre a leitura do HUD e o clique: o jogo já tirou o herói da caçada.
+    sair_vanishes: bool = False
+    # A saída que não confirma: o herói fica na caçada.
+    leave_refused: bool = False
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -117,8 +131,10 @@ class Game:
                 self.modals.append(COLISEUM)
             inside, hud = self.hud()
             in_hunt = inside or self.hunting is not None
-            return {"afk": self.afk, "modals": list(self.modals), "hud": hud,
-                    "inHunt": in_hunt and not self.mining, "inDg": inside, "arena": self.arena,
+            return {"afk": self.afk, "modals": list(self.modals),
+                    "hud": "" if self.lost_counter else hud,
+                    "inHunt": in_hunt and not self.mining,
+                    "inDg": inside and not self.lost_counter, "arena": self.arena,
                     "inMine": self.mining}  # fmt: skip
         if script == dui.CLOSE_MODALS_JS:
             self.calls.append("close-modals")
@@ -161,6 +177,7 @@ class Game:
             self.calls.append(f"enter:{name}")
             self.entered.append(name)
             self.entered_tabs.append(arg["tab"])
+            self.lost_counter = False
             grouped = name in self.group or name in self.dimensional
             self.current, self.since = name, self.clock.now
             if grouped:
@@ -169,6 +186,13 @@ class Game:
                 self.keys[name] -= 1
             return {"ok": True, "why": "grupo" if grouped else "chefe", "detail": ["Entrar", "1"]}
         if script == dui.LEAVE_JS:
+            if self.leave_refused:
+                self.calls.append("leave-refused")
+                return {"ok": False, "why": "sem_confirmacao"}
+            if self.sair_vanishes and self.current is None and self.hunting is not None:
+                self.calls.append("sair-sumiu")
+                self.hunting = None
+                return {"ok": False, "why": "sem_sair"}
             if self.current is None and self.hunting is not None:
                 self.calls.append("leave-hunt")
                 self.hunting = None
@@ -957,3 +981,68 @@ async def test_the_red_mine_turn_ends_the_dungeon_and_keeps_the_key_on(make: Any
     await run_until_idle(w, ticks=200)
     assert w.game.entered == ["Ogro Tirano"] * 5 and w.game.keys["Ogro Tirano"] == 0
     assert w.game.hunting == "op-fenda"
+
+
+FENDA = {"op": "op-fenda", "dif": "d3", "name": "Arauto · op-fenda", "tab": "rift"}
+
+
+def saved_way_back(w: World) -> dict[str, Any] | None:
+    spot = w.dir / "hunt-return.json"
+    return json.loads(spot.read_text(encoding="utf-8")) if spot.exists() else None
+
+
+async def test_a_reload_mid_auto_dungeon_waits_for_the_run_and_keeps_the_way_back(
+    make: Any,
+) -> None:
+    # 21/12, vaga 1: o deploy reabriu o jogo no meio do auto-masmorra (74 chaves, saída da Fenda).
+    # O herói voltou na masmorra com o "Sair" e sem o contador; a rotina leu uma caçada fora dos
+    # atlas, tentou sair ("o botão Sair não apareceu") e, na falha, apagou a volta para a Fenda.
+    w = make({"Colmeia Rubra": 2, "Ogro Tirano": 1}, group=frozenset({"Colmeia Rubra"}),
+             lost_counter=True)  # fmt: skip
+    (w.dir / "hunt-return.json").write_text(json.dumps(FENDA), encoding="utf-8")
+    w.game.current, w.game.since, w.game.runs_left = "Colmeia Rubra", w.clock.now - 10, 1
+    for _ in range(80):  # entre um passo e outro, o tempo que o passo pediu
+        w.clock.now += await w.runner.tick()
+        if w.runner.state.state == "caçando":
+            break
+    calls = w.game.calls
+    first_enter = next(i for i, c in enumerate(calls) if c.startswith("enter:"))
+    # Nenhum Sair na masmorra em andamento: esperou ela acabar e seguiu com as chaves.
+    assert "leave" not in calls[:first_enter] and "leave-hunt" not in calls[:first_enter]
+    assert sorted(w.game.entered) == ["Colmeia Rubra", "Ogro Tirano"]
+    assert any(IN_FLIGHT in m for m in events(w))
+    # A volta guardada valeu no fim: a Fenda.
+    assert w.game.return_args == [{"op": "op-fenda", "dif": "d3", "tab": "rift"}]
+    assert w.runner.state.state == "caçando" and saved_way_back(w) is None
+
+
+async def test_a_run_that_never_ends_is_left_after_ten_minutes_keeping_the_way_back(
+    make: Any,
+) -> None:
+    w = make({"Ogro Tirano": 1}, lost_counter=True, fight_s=5000.0)
+    (w.dir / "hunt-return.json").write_text(json.dumps(FENDA), encoding="utf-8")
+    w.game.current, w.game.since = "Ogro Tirano", w.clock.now
+    start = w.clock.now
+    for _ in range(300):
+        w.clock.now += await w.runner.tick()
+        if "leave" in w.game.calls:
+            break
+    assert "leave" in w.game.calls and w.clock.now - start >= IN_FLIGHT_MAX_S
+    # A caçada fora dos atlas não troca a volta guardada por uma vazia.
+    assert saved_way_back(w) == FENDA
+
+
+async def test_the_sair_that_vanished_with_the_hero_out_is_a_way_out(make: Any) -> None:
+    w = make({"Ogro Tirano": 1}, hunting="op-arauto", sair_vanishes=True)
+    await run_until_idle(w)
+    assert "sair-sumiu" in w.game.calls and w.game.entered == ["Ogro Tirano"]
+    assert any("saí da caçada Arauto · op-arauto com 1 chaves" in m for m in events(w))
+    assert w.game.hunting == "op-arauto"
+
+
+async def test_a_failed_exit_keeps_the_way_back_already_saved(make: Any) -> None:
+    w = make({"Ogro Tirano": 1}, hunting="op-arauto", leave_refused=True)
+    (w.dir / "hunt-return.json").write_text(json.dumps(FENDA), encoding="utf-8")
+    await w.runner.tick()
+    assert w.runner.state.state == "erro" and "não consegui sair" in w.runner.state.reason
+    assert saved_way_back(w) == FENDA
