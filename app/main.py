@@ -48,6 +48,7 @@ from app.slots import (
     SlotRuntime,
     credentials_provider,
 )
+from app.slots import has_market as slot_has_market
 from app.state import StateStore
 from app.supervisor import Supervisor
 from app.takeover import TakeoverRelay, TakeoverService
@@ -106,10 +107,11 @@ def runtime_factory(
         if display is not None:
             await display.start()
         # Rotinas (MARKET_MODE diferente de off): masmorras em toda vaga (01/12); mercado e cérebro
-        # só nos slots de MARKET_EMAILS (o caçador é conferido a cada ciclo do runner). O feed só
+        # só na vaga principal do dono em MARKET_EMAILS, nunca na conta extra dele (o caçador é
+        # conferido a cada ciclo do runner). O feed só
         # recebe os quadros do jogo na vaga do mercado: nas outras ele fica solto (sem caçador nem
         # contagem de Pedra), para não decodificar o jogo dos outros no processo do mercado.
-        has_market = cfg.market_enabled_for(record.email)
+        has_market = slot_has_market(cfg, record)
         feed = MarketFeed() if cfg.market_mode != "off" else None
         driver = GameDriver(
             cfg,

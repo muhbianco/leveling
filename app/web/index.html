@@ -63,8 +63,12 @@
   </aside>
 
   <main>
+    <!-- Contas do dono no mesmo login (OWNER_SLOTS, 21/12): uma aba por conta. A escolhida fica na
+         URL (?vaga=N), então cada aba do navegador pode ficar numa conta. -->
+    <nav class="slot-switch" id="slot-switch" hidden aria-label="Suas contas do jogo"></nav>
+
     <section class="card" id="setup" hidden>
-      <h2>Sua instância</h2>
+      <h2 id="setup-title">Sua instância</h2>
       <p class="muted" id="setup-capacity"></p>
       <form id="setup-form" class="form" autocomplete="off">
         <label>Nome de caçador
@@ -75,7 +79,7 @@
           <input name="password" type="password" required maxlength="128"
                  autocomplete="new-password">
         </label>
-        <button type="submit" class="button primary">Criar minha instância</button>
+        <button type="submit" class="button primary" id="setup-submit">Criar minha instância</button>
       </form>
       <p class="error" id="setup-error" hidden></p>
       <p class="hint">A senha fica cifrada no servidor e só serve para o robô entrar no jogo quando

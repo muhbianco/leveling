@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     max_slots: int = Field(default=2, ge=1, le=4)
     # Até este slot (inclusive) a saída é pelo IP principal.
     direct_slots: int = Field(default=2, ge=1, le=4)
+    # Vagas do dono (o primeiro de ADMIN_EMAILS) no mesmo login Google (dono, 21/12: "quero duas
+    # contas conectadas", para não entrar com 2 e-mails no painel). 1 = só a principal. A 2ª é a
+    # "conta extra": sem mercado, cérebro nem a conta do arquivo de segredos, e o IP sai pelo número
+    # da vaga como em qualquer outra. O dev do jogo (03/11) aceita até 2 contas por pessoa, sem
+    # passar ouro ou itens de uma para a outra.
+    owner_slots: int = Field(default=1, ge=1, le=2)
     # socks5://host:porta do app/egress.py preso ao IP principal (serviço `egress-main`), para as
     # vagas até direct_slots. Vazio = essas vagas saem direto. Na hel1 isso NÃO é o IP principal
     # (19/12: o MASQUERADE dos containers sai pelo 1º endereço da eth0, o floating IP, o mesmo

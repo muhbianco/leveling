@@ -10,7 +10,16 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    status,
+)
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from playwright.async_api import Error as PlaywrightError
@@ -79,6 +88,7 @@ PAGE_HEADERS = {
 SLOT_ERROR_STATUS = {
     "sem_chave": status.HTTP_503_SERVICE_UNAVAILABLE,
     "conta_nao_encontrada": status.HTTP_404_NOT_FOUND,
+    "sem_conta_extra": status.HTTP_403_FORBIDDEN,
 }
 # Idem para o acesso à tela remota de outra instância (AccessError.code).
 ACCESS_ERROR_STATUS = {
@@ -194,6 +204,8 @@ class AccountIn(BaseModel):
     # Nome de caçador (ou e-mail da conta) e senha do jogo. A senha nunca volta em resposta.
     username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=1, max_length=128, repr=False)
+    # Cria a conta extra do dono com esta conta ("Adicionar 2ª conta"; OWNER_SLOTS).
+    new_extra: bool = False
 
     @field_validator("username")
     @classmethod
@@ -221,6 +233,8 @@ AccountId = Annotated[str, PathParam(pattern=ACCOUNT_ID_PATTERN)]
 AccessId = Annotated[str, PathParam(pattern=ID_PATTERN)]
 LinkToken = Annotated[str, PathParam(pattern=TOKEN_PATTERN)]
 SlotQuery = Annotated[int | None, Query(ge=1, le=8)]
+# A vaga que o painel escolheu (a conta extra do dono): só vale uma vaga do próprio e-mail.
+SlotHeader = Annotated[int | None, Header(alias="X-Keeper-Slot", ge=1, le=8)]
 
 
 def read_session(request: Request, svc: Svc) -> Session:
@@ -251,9 +265,10 @@ def _takeover_refused(exc: TakeoverError) -> HTTPException:
     )
 
 
-def _runtime(svc: Services, sess: Session) -> SlotRuntime:
-    """O slot vem do e-mail da sessão, nunca de um id do navegador."""
-    runtime = svc.slots.for_email(sess.email)
+def _runtime(svc: Services, sess: Session, slot: int | None = None) -> SlotRuntime:
+    """O slot vem do e-mail da sessão. O navegador só escolhe entre as vagas desse e-mail (a
+    conta extra do dono); uma vaga de outra pessoa é `sem_instancia`, nunca a principal no lugar."""
+    runtime = svc.slots.for_owner(sess.email, slot)
     if runtime is None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="sem_instancia")
     return runtime
@@ -342,54 +357,69 @@ def build_router(settings: Settings) -> APIRouter:
     # --- API ------------------------------------------------------------------------------------
 
     @router.get("/api/status")
-    async def get_status(svc: Svc, sess: ReadSession) -> JSONResponse:
-        return await _status_response(svc, sess)
+    async def get_status(svc: Svc, sess: ReadSession, slot: SlotHeader = None) -> JSONResponse:
+        return await _status_response(svc, sess, slot)
 
     @router.post("/api/accounts")
-    async def save_account(body: AccountIn, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def save_account(
+        body: AccountIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """Conta nova (ou senha nova de um caçador da lista). Sem instância, cria a instância."""
         try:
-            await svc.slots.save_account(sess.email, body.username, body.password)
+            runtime = await svc.slots.save_account(
+                sess.email, body.username, body.password, slot, body.new_extra
+            )
         except SlotError as exc:
             raise _refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, runtime.record.id)
 
     @router.post("/api/accounts/{account_id}/activate")
-    async def activate_account(account_id: AccountId, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def activate_account(
+        account_id: AccountId, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         try:
-            await svc.slots.activate_account(sess.email, account_id)
+            await svc.slots.activate_account(sess.email, account_id, slot)
         except SlotError as exc:
             raise _refused(exc) from exc
         except OSError as exc:
             # Perfil não saiu do disco: a conta não troca (o navegador reabre na anterior).
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="troca_falhou") from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.delete("/api/accounts/{account_id}")
-    async def remove_account(account_id: AccountId, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def remove_account(
+        account_id: AccountId, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         try:
-            await svc.slots.remove_account(sess.email, account_id)
+            await svc.slots.remove_account(sess.email, account_id, slot)
         except SlotError as exc:
             raise _refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.delete("/api/slot")
-    async def delete_slot(svc: Svc, sess: WriteSession) -> JSONResponse:
-        if not await svc.slots.delete(sess.email):
+    async def delete_slot(svc: Svc, sess: WriteSession, slot: SlotHeader = None) -> JSONResponse:
+        """Apaga a vaga escolhida. A principal do dono só sai depois da conta extra."""
+        try:
+            record = await svc.slots.delete(sess.email, slot)
+        except SlotError as exc:
+            raise _refused(exc) from exc
+        if record is None:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="sem_instancia")
-        await svc.access.forget_owner(sess.email)
+        await svc.access.forget_slot(record.id)
         return await _status_response(svc, sess)
 
     @router.post("/api/power")
-    async def power(body: PowerIn, svc: Svc, sess: WriteSession) -> JSONResponse:
-        await _runtime(svc, sess).supervisor.set_power(body.on)
+    async def power(
+        body: PowerIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
+        await _runtime(svc, sess, slot).supervisor.set_power(body.on)
         if body.on:
-            svc.takeover.clear(sess.email)
-        return await _status_response(svc, sess)
+            svc.takeover.clear(sess.email, slot)
+        return await _status_response(svc, sess, slot)
 
     @router.post("/api/reload", status_code=status.HTTP_202_ACCEPTED)
-    async def reload(svc: Svc, sess: WriteSession) -> Response:
-        runtime = _runtime(svc, sess)
+    async def reload(svc: Svc, sess: WriteSession, slot: SlotHeader = None) -> Response:
+        runtime = _runtime(svc, sess, slot)
         if not runtime.store.power.desired_on:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="desligado")
         await runtime.supervisor.request_reload()
@@ -398,21 +428,25 @@ def build_router(settings: Settings) -> APIRouter:
     # --- o dono assumiu o jogo: "keeper assume" por 5 min -------------------------------------
 
     @router.post("/api/takeover/retake")
-    async def takeover_retake(body: RetakeIn, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def takeover_retake(
+        body: RetakeIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """O dono manda o keeper assumir de novo (o login derruba o outro aparelho)."""
-        _runtime(svc, sess)
+        _runtime(svc, sess, slot)
         try:
-            await svc.takeover.retake(sess.email, body.token)
+            await svc.takeover.retake(sess.email, body.token, slot)
         except TakeoverError as exc:
             raise _takeover_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.post("/api/takeover/dismiss")
-    async def takeover_dismiss(svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def takeover_dismiss(
+        svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """'Estou jogando': fecha o aviso; o keeper fica desligado."""
-        _runtime(svc, sess)
-        await svc.takeover.dismiss(sess.email)
-        return await _status_response(svc, sess)
+        _runtime(svc, sess, slot)
+        await svc.takeover.dismiss(sess.email, slot)
+        return await _status_response(svc, sess, slot)
 
     @router.get("/api/takeover/link/{token}")
     async def takeover_link(token: LinkToken, svc: Svc, sess: ReadSession) -> JSONResponse:
@@ -438,23 +472,26 @@ def build_router(settings: Settings) -> APIRouter:
         return FileResponse(WEB_DIR / "retomar.html", media_type="text/html", headers=PAGE_HEADERS)
 
     @router.post("/api/retry-login", status_code=status.HTTP_202_ACCEPTED)
-    async def retry_login(svc: Svc, sess: WriteSession) -> Response:
-        await _runtime(svc, sess).supervisor.retry_login()
+    async def retry_login(svc: Svc, sess: WriteSession, slot: SlotHeader = None) -> Response:
+        await _runtime(svc, sess, slot).supervisor.retry_login()
         return Response(status_code=status.HTTP_202_ACCEPTED)
 
     @router.get("/api/events")
     async def events(
-        svc: Svc, sess: ReadSession, limit: Annotated[int, Query(ge=1, le=100)] = 50
+        svc: Svc,
+        sess: ReadSession,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        slot: SlotHeader = None,
     ) -> JSONResponse:
-        runtime = svc.slots.for_email(sess.email)
+        runtime = svc.slots.for_owner(sess.email, slot)
         items = [] if runtime is None else [asdict(e) for e in runtime.store.events(limit)]
         return JSONResponse({"events": items}, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/market")
-    async def market(svc: Svc, sess: ReadSession) -> JSONResponse:
+    async def market(svc: Svc, sess: ReadSession, slot: SlotHeader = None) -> JSONResponse:
         """Rotinas do slot da sessão: masmorras em toda vaga; mercado e cérebro só nos slots de
         MARKET_EMAILS (`has_market`). Só leitura."""
-        runtime = _runtime(svc, sess)
+        runtime = _runtime(svc, sess, slot)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
         payload = runtime.market.status()
@@ -462,13 +499,15 @@ def build_router(settings: Settings) -> APIRouter:
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/routines")
-    async def routines(body: RoutinesIn, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def routines(
+        body: RoutinesIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """Liga/desliga as rotinas do slot da sessão. Vaga sem mercado: só masmorras. Masmorra
         com a vez de outra vaga: 409 `masmorra_em_uso` com a instância (uma por vez, 01/12).
         Ligar rotina com o keeper desligado: 409 `keeper_desligado` (desligou, tudo desliga).
         Desligar a chave do bilhete em andamento sem `confirm_leave`: 409 `mina_em_andamento`
         com o portal e os minutos que se perdem (19/12)."""
-        runtime = _runtime(svc, sess)
+        runtime = _runtime(svc, sess, slot)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado")
         try:
@@ -511,11 +550,11 @@ def build_router(settings: Settings) -> APIRouter:
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/mine/now")
-    async def mine_now(svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def mine_now(svc: Svc, sess: WriteSession, slot: SlotHeader = None) -> JSONResponse:
         """'Minerar agora' (opção da hora da mina, 14/12): a viagem do slot da sessão sai já.
         Recusado: 409 `mina_agora_recusada` com o motivo (keeper fora do jogo, mina desligada,
         viagem rodando) ou `keeper_desligado`; vaga sem a rotina da mina: 404."""
-        runtime = _runtime(svc, sess)
+        runtime = _runtime(svc, sess, slot)
         if runtime.market is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mina")
         try:
@@ -534,43 +573,49 @@ def build_router(settings: Settings) -> APIRouter:
         payload.update(await asyncio.to_thread(runtime.market.ledger_report))
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
-    def _brain(svc: Services, sess: Session) -> BrainControl:
-        runtime = _runtime(svc, sess)
+    def _brain(svc: Services, sess: Session, slot: int | None) -> BrainControl:
+        runtime = _runtime(svc, sess, slot)
         brain = None if runtime.market is None else runtime.market.brain
         if brain is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_cerebro")
         return brain
 
     @router.post("/api/brain/ask", status_code=status.HTTP_202_ACCEPTED)
-    async def brain_ask(body: BrainAskIn, svc: Svc, sess: WriteSession) -> Response:
+    async def brain_ask(
+        body: BrainAskIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> Response:
         """Pergunta ao cérebro; a resposta chega na nota da próxima chamada (painel e eventos)."""
-        await _brain(svc, sess).ask(body.question)
+        await _brain(svc, sess, slot).ask(body.question)
         return Response(status_code=status.HTTP_202_ACCEPTED)
 
     @router.post("/api/brain/advice/{call_id}/approve")
-    async def brain_approve(call_id: int, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def brain_approve(
+        call_id: int, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """Aplica um conselho que espera o ok do dono (modo conselho)."""
-        problem = await _brain(svc, sess).approve(call_id)
+        problem = await _brain(svc, sess, slot).approve(call_id)
         if problem is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, detail=problem)
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/brain/advice/{call_id}/reject")
-    async def brain_reject(call_id: int, svc: Svc, sess: WriteSession) -> JSONResponse:
-        problem = await _brain(svc, sess).reject(call_id)
+    async def brain_reject(
+        call_id: int, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
+        problem = await _brain(svc, sess, slot).reject(call_id)
         if problem is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, detail=problem)
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @router.post("/api/brain/reset")
-    async def brain_reset(svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def brain_reset(svc: Svc, sess: WriteSession, slot: SlotHeader = None) -> JSONResponse:
         """Desfaz os ajustes do cérebro em vigor: o motor volta ao padrão."""
-        ended = await _brain(svc, sess).reset()
+        ended = await _brain(svc, sess, slot).reset()
         return JSONResponse({"ended": ended}, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/screenshot")
-    async def screenshot(svc: Svc, sess: ReadSession) -> Response:
-        runtime = _runtime(svc, sess)
+    async def screenshot(svc: Svc, sess: ReadSession, slot: SlotHeader = None) -> Response:
+        runtime = _runtime(svc, sess, slot)
         now = time.monotonic()
         if now - runtime.last_screenshot < SCREENSHOT_MIN_INTERVAL_S:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="devagar")
@@ -586,59 +631,71 @@ def build_router(settings: Settings) -> APIRouter:
     # --- acesso à instância de outro jogador ----------------------------------------------------
 
     @router.post("/api/access/requests")
-    async def request_access(body: AccessRequestIn, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def request_access(
+        body: AccessRequestIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """Admin pede a tela remota de outra instância: o convite vai ao WhatsApp do dono."""
         try:
             await svc.access.request(sess.email, body.slot, body.duration, body.reason)
         except AccessError as exc:
             raise _access_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.delete("/api/access/requests/{request_id}")
-    async def cancel_request(request_id: AccessId, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def cancel_request(
+        request_id: AccessId, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         try:
             await svc.access.cancel(sess.email, request_id)
         except AccessError as exc:
             raise _access_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.post("/api/access/requests/{request_id}/approve")
-    async def approve_request(request_id: AccessId, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def approve_request(
+        request_id: AccessId, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """Só o dono da instância (pela sessão Google dele) aceita; vale o tempo pedido, a partir
         de agora."""
         try:
             await svc.access.approve(sess.email, request_id)
         except AccessError as exc:
             raise _access_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.post("/api/access/requests/{request_id}/deny")
-    async def deny_request(request_id: AccessId, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def deny_request(
+        request_id: AccessId, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         try:
             await svc.access.deny(sess.email, request_id)
         except AccessError as exc:
             raise _access_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.post("/api/access/grants")
-    async def open_instance(body: OpenIn, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def open_instance(
+        body: OpenIn, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """O dono abre a própria instância para um jogador ou para todos; quem recebe é avisado no
         WhatsApp."""
         try:
-            await svc.access.open(sess.email, body.audience, body.duration, body.reason)
+            await svc.access.open(sess.email, body.audience, body.duration, body.reason, slot)
         except AccessError as exc:
             raise _access_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.delete("/api/access/grants/{grant_id}")
-    async def revoke_grant(grant_id: AccessId, svc: Svc, sess: WriteSession) -> JSONResponse:
+    async def revoke_grant(
+        grant_id: AccessId, svc: Svc, sess: WriteSession, slot: SlotHeader = None
+    ) -> JSONResponse:
         """O dono fecha, ou quem recebeu abre mão do acesso pessoal. A tela remota de quem perdeu
         o acesso cai na hora."""
         try:
             await svc.access.revoke(sess.email, grant_id)
         except AccessError as exc:
             raise _access_refused(exc) from exc
-        return await _status_response(svc, sess)
+        return await _status_response(svc, sess, slot)
 
     @router.get("/api/access/link/{token}")
     async def access_link(token: LinkToken, svc: Svc, sess: ReadSession) -> JSONResponse:
@@ -735,30 +792,46 @@ def build_router(settings: Settings) -> APIRouter:
     return router
 
 
-async def _status_response(svc: Services, sess: Session) -> JSONResponse:
+async def _status_response(svc: Services, sess: Session, slot: int | None = None) -> JSONResponse:
+    """Status da vaga escolhida (sem vaga: a principal). Vaga que não é da sessão: `slot` None,
+    e o painel volta para a principal. `owner_slots` é o seletor de contas do painel."""
     used = svc.slots.max_slots - svc.slots.capacity_left()
     payload: dict[str, Any] = {
         "email": sess.email,
         "csrf": sess.csrf,
         "capacity": {"used": used, "max": svc.slots.max_slots},
         "slot": None,
+        "owner_slots": [
+            {
+                "id": own.record.id,
+                "extra": own.record.extra,
+                "name": own.supervisor.status().game_username or None,
+                "desired_on": own.store.power.desired_on,
+                "pending": svc.access.pending_count(sess.email, own.record.id),
+            }
+            for own in svc.slots.owned(sess.email)
+        ],
+        "can_add_extra": svc.slots.can_add_extra(sess.email),
     }
-    runtime = svc.slots.for_email(sess.email)
+    runtime = svc.slots.for_owner(sess.email, slot)
     if runtime is not None:
+        record = runtime.record
         accounts = await svc.slots.accounts_view(runtime)
         fields = asdict(runtime.supervisor.status())
         fields.pop("game_username", None)
         payload.update(fields)
         payload["slot"] = {
-            "id": runtime.record.id,
+            "id": record.id,
+            "extra": record.extra,
             "accounts": [asdict(a) for a in accounts],
             "max_accounts": MAX_ACCOUNTS,
         }
-        payload["vnc_url"] = REMOTE_URL
-        # Painel do dono aberto: o aviso de "assumiu o jogo" vai no modal, não no WhatsApp.
-        svc.takeover.panel_seen(sess.email)
-        payload["takeover"] = svc.takeover.view(sess.email)
-    payload["access"] = svc.access.view(sess.email)
+        payload["vnc_url"] = f"{REMOTE_URL}?slot={record.id}" if record.extra else REMOTE_URL
+        # Painel do dono aberto nesta vaga: o aviso de "assumiu o jogo" vai no modal, não no
+        # WhatsApp.
+        svc.takeover.panel_seen(sess.email, record.id)
+        payload["takeover"] = svc.takeover.view(sess.email, record.id)
+    payload["access"] = svc.access.view(sess.email, None if runtime is None else runtime.record.id)
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 

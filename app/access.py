@@ -254,7 +254,7 @@ class AccessService:
             self._prune()
             if self._best_grant(requester, slot_id) is not None:
                 raise AccessError("ja_liberado")
-            existing = self._pair_request(requester, owner)
+            existing = self._pair_request(requester, slot_id)
             if existing is not None:
                 if existing.status == DENIED:
                     raise AccessError("pedido_recusado")
@@ -343,12 +343,14 @@ class AccessService:
 
     # --- modo "abrir minha instância" ---------------------------------------------------------
 
-    async def open(self, owner: str, audience: str, duration: str, reason: str) -> AccessGrant:
+    async def open(
+        self, owner: str, audience: str, duration: str, reason: str, slot_id: int | None = None
+    ) -> AccessGrant:
         """O dono abre a própria instância para um admin ou para todos (jogador só entra por
-        pedido aceito)."""
+        pedido aceito). `slot_id`: a vaga escolhida no painel (a conta extra do dono)."""
         _check_duration(duration)
         reason = _reason(reason)
-        runtime = self._slots.for_email(owner)
+        runtime = self._slots.for_owner(owner, slot_id)
         if runtime is None:
             raise AccessError("sem_instancia")
         audience = audience.strip().lower()
@@ -367,7 +369,10 @@ class AccessService:
                 r
                 for r in self._requests
                 if not (
-                    r.owner == owner and r.status == PENDING and self._reaches(grant, r.requester)
+                    r.owner == owner
+                    and r.slot_id == grant.slot_id
+                    and r.status == PENDING
+                    and self._reaches(grant, r.requester)
                 )
             ]
             await self._save()
@@ -403,15 +408,14 @@ class AccessService:
             target = self._audience_label(grant.audience)
             await self._event(runtime, f"Acesso de {target} encerrado {who}")
 
-    async def forget_owner(self, owner: str) -> None:
-        """A instância foi apagada: pedidos e acessos a ela acabam."""
+    async def forget_slot(self, slot_id: int) -> None:
+        """A instância foi apagada: pedidos e acessos a ela acabam (só os dela: a outra vaga do
+        mesmo dono continua como estava)."""
         async with self._lock:
-            slots = {g.slot_id for g in self._grants if g.owner == owner}
-            self._grants = [g for g in self._grants if g.owner != owner]
-            self._requests = [r for r in self._requests if r.owner != owner]
+            self._grants = [g for g in self._grants if g.slot_id != slot_id]
+            self._requests = [r for r in self._requests if r.slot_id != slot_id]
             await self._save()
-        for slot_id in slots:
-            self._fire(slot_id)
+        self._fire(slot_id)
 
     # --- tela remota ------------------------------------------------------------------------------
 
@@ -419,9 +423,10 @@ class AccessService:
         self, email: str, slot_id: int | None
     ) -> tuple[SlotRuntime, AccessGrant | None]:
         """A instância que esta sessão pode ver. Sem slot (ou o próprio): a dela. Outro slot: só
-        com acesso válido (o de prazo mais longo, se houver mais de um)."""
-        own = self._slots.for_email(email)
-        if slot_id is None or (own is not None and own.record.id == slot_id):
+        com acesso válido (o de prazo mais longo, se houver mais de um). A conta extra do dono é
+        dele: abre como a própria."""
+        own = self._slots.for_owner(email, slot_id)
+        if slot_id is None or own is not None:
             if own is None:
                 raise AccessError("sem_instancia")
             return own, None
@@ -461,10 +466,21 @@ class AccessService:
         hunter = self._hunter(email)
         return f"{hunter} ({email})" if hunter else email
 
-    def view(self, email: str) -> dict[str, Any]:
+    def pending_count(self, owner: str, slot_id: int) -> int:
+        """Pedidos esperando o dono nesta vaga (o seletor de contas do painel mostra)."""
+        self._prune()
+        return sum(
+            1
+            for r in self._requests
+            if r.owner == owner and r.slot_id == slot_id and r.status == PENDING
+        )
+
+    def view(self, email: str, slot_id: int | None = None) -> dict[str, Any]:
+        """O que o painel mostra: pedidos e acessos da vaga escolhida (sem vaga: a principal) e
+        as instâncias dos outros."""
         self._prune()
         is_admin = email in self._settings.admin_email_set
-        own = self._slots.for_email(email)
+        own = self._slots.for_owner(email, slot_id)
         payload: dict[str, Any] = {
             "admin": is_admin,
             "role": "admin" if is_admin else "jogador",
@@ -485,7 +501,7 @@ class AccessService:
                     "expires_at": iso(r.expires_at),
                 }
                 for r in self._requests
-                if r.owner == email and r.status == PENDING
+                if r.owner == email and r.slot_id == own.record.id and r.status == PENDING
             ]
             payload["granted"] = [
                 {
@@ -520,7 +536,7 @@ class AccessService:
         status = runtime.supervisor.status()
         access: dict[str, Any] = {"state": "nenhum"}
         grant = self._best_grant(email, record.id)
-        req = self._pair_request(email, record.email)
+        req = self._pair_request(email, record.id)
         if grant is not None:
             access = {
                 "state": "liberado",
@@ -558,6 +574,12 @@ class AccessService:
         name = "" if runtime is None else runtime.supervisor.status().game_username
         return name or None
 
+    def _slot_hunter(self, slot_id: int) -> str | None:
+        """O caçador da vaga (a conta extra do dono tem o dela, não o da principal)."""
+        runtime = self._slots.for_id(slot_id)
+        name = "" if runtime is None else runtime.supervisor.status().game_username
+        return name or None
+
     def _audience_label(self, audience: str) -> str:
         return "todos os jogadores" if audience == EVERYONE else self.label(audience)
 
@@ -572,7 +594,12 @@ class AccessService:
         """Cria ou troca o acesso (dono, destino). Chamar com o lock."""
         now = self._clock()
         current = next(
-            (g for g in self._grants if g.owner == owner and g.audience == audience), None
+            (
+                g
+                for g in self._grants
+                if g.owner == owner and g.slot_id == slot_id and g.audience == audience
+            ),
+            None,
         )
         if current is None and len(self._grants) >= MAX_GRANTS:
             raise AccessError("acessos_demais")
@@ -641,13 +668,14 @@ class AccessService:
             return None
         return max(found, key=lambda g: math.inf if g.expires_at is None else g.expires_at)
 
-    def _pair_request(self, requester: str, owner: str) -> AccessRequest | None:
+    def _pair_request(self, requester: str, slot_id: int) -> AccessRequest | None:
+        """O pedido desta pessoa a esta vaga (por vaga: o dono tem duas, a principal e a extra)."""
         now = self._clock()
         return next(
             (
                 r
                 for r in self._requests
-                if r.requester == requester and r.owner == owner and r.expires_at > now
+                if r.requester == requester and r.slot_id == slot_id and r.expires_at > now
             ),
             None,
         )
@@ -692,7 +720,7 @@ class AccessService:
     async def _notify_owner(self, req: AccessRequest, token: str, runtime: SlotRuntime) -> None:
         phone = self._settings.phone_for(req.owner)
         link = f"{self._settings.public_origin}/acesso/{token}"
-        own_hunter = self._hunter(req.owner)
+        own_hunter = self._slot_hunter(req.slot_id)
         whose = f"da sua instância ({own_hunter})" if own_hunter else "da sua instância"
         text = (
             "*Leveling Keeper*\n"
@@ -729,9 +757,11 @@ class AccessService:
         link = f"{self._settings.public_origin}/remota?slot={grant.slot_id}"
         whom = "para todos os jogadores" if grant.audience == EVERYONE else "para você"
         verb = "aceitou seu pedido e liberou" if grant.origin == ORIGIN_REQUEST else "abriu"
+        hunter = self._slot_hunter(grant.slot_id)
+        owner = f"{hunter} ({grant.owner})" if hunter else grant.owner
         text = (
             "*Leveling Keeper*\n"
-            f"{self.label(grant.owner)} {verb} a tela remota da instância {whom}, "
+            f"{owner} {verb} a tela remota da instância {whom}, "
             f"{self._until(grant)}.\n"
             f"Motivo: {grant.reason}\n\n"
             f"Para abrir, entre com a sua conta Google do painel:\n{link}"

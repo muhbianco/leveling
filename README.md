@@ -14,14 +14,29 @@ para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores lib
   proxy SOCKS5 nosso (`app/egress.py`) preso a um IP: as vagas 1 e 2 pelo `egress-main` (IP
   principal), as 3 e 4 pelo `egress` (floating IP da Hetzner). Nenhuma sai direto: a saída
   padrão dos containers é o 1º endereço da `eth0` (em 19/12, o floating IP), e até essa data as
-  4 vagas apareciam para o jogo com o mesmo IP. Isso vale para **pessoas diferentes, uma
-  conta cada, sem troca de itens ou gold entre as contas**: foi o que o dev do jogo (Jumpy, Discord,
-  06/11/2026) disse que não é multi-conta; o limite deles é por pessoa e eles verificam
-  comportamento. Não é para uma pessoa com várias contas.
+  4 vagas apareciam para o jogo com o mesmo IP. Isso vale para **pessoas diferentes, sem troca de
+  itens ou gold entre as contas**: foi o que o dev do jogo (Jumpy, Discord, 06/11/2026) disse que
+  não é multi-conta; o limite deles é de 2 contas por pessoa e eles verificam comportamento (passar
+  ouro para uma conta só). Por isso só o dono tem uma 2ª conta (a conta extra, abaixo), e o keeper
+  nunca passa nada de uma conta para outra. O IP sai do **número da vaga**, nunca de quem é o dono:
+  a conta extra entra na regra de 2 por IP como qualquer vaga.
 - **Várias contas do jogo por instância.** O jogador cadastra até 20 contas (caçador + senha) e
   escolhe qual a instância usa. Trocar de conta fecha o Chromium e apaga o perfil da instância
   (o token da conta anterior mora nele), então a próxima abertura entra com a conta nova. A chave
   liga/desliga não muda na troca. Salvar um caçador que já está na lista só troca a senha dele.
+- **2ª conta do dono no mesmo login (`OWNER_SLOTS=2`, desde 21/12).** O dono não precisa entrar com
+  dois e-mails para cuidar de duas contas: o painel mostra abas "Conta 1 · Conta 2" e
+  "+ Adicionar 2ª conta" (caçador e senha da outra conta do jogo). A 2ª conta ocupa uma vaga como
+  qualquer outra (hoje a 4, pelo floating IP com a 3) e tem chave, rotinas (masmorras, minas,
+  cartas), tela remota, eventos e "assumido" próprios. **Não tem** mercado, Chaves e pedras,
+  cérebro nem a conta do arquivo de segredos (essas ficam só na principal, a vaga 1). A aba
+  escolhida fica na URL (`?vaga=4`) e vai em toda chamada no cabeçalho `X-Keeper-Slot`; o servidor
+  só aceita uma vaga do próprio e-mail (de outra pessoa: `sem_instancia`, nunca a principal no
+  lugar). A vez das masmorras continua uma instância por vez, contando as duas do dono. Apagar: a
+  2ª conta sai pelo botão da aba dela; a principal só sai depois dela. No `slots.json` a vaga extra
+  guarda o e-mail com o prefixo `extra:`, para uma versão antiga (rollback) deixá-la parada e
+  ocupada em vez de ligar mercado e a conta do servidor nela. Com `OWNER_SLOTS=1` a vaga extra
+  fica guardada e parada.
 - **Uma conta ativa em uma instância só.** Se a conta já é a ativa da outra vaga (nome comparado
   sem diferenciar maiúsculas), ativar é recusado, e criar a instância com ela também: duas vagas na
   mesma conta gastariam as duas vagas de IP e uma derrubaria a outra.
@@ -34,10 +49,12 @@ para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores lib
 
 Papéis (dono, 20/12/2026):
 
-- **Dono** (o primeiro de `ADMIN_EMAILS`, vaga 1): é admin e o único com mercado e cérebro.
+- **Dono** (o primeiro de `ADMIN_EMAILS`, vaga 1, e a 2ª conta dele): é admin e o único com mercado
+  e cérebro, só na vaga 1. Pedidos e acessos são por vaga: os outros veem as duas contas do dono
+  como duas instâncias e pedem cada uma em separado; o dono responde na aba de cada conta.
 - **Admin** (`ADMIN_EMAILS`, vagas 2 e 3): vê o card "Instâncias dos outros jogadores", pede acesso
   e entra pelos dois modos abaixo.
-- **Jogador** (`PLAYER_EMAILS`, vaga 4): vê o mesmo card e pede acesso como o admin, mas **só
+- **Jogador** (`PLAYER_EMAILS`; nenhum desde 21/12): vê o mesmo card e pede acesso como o admin, mas **só
   entra pelo pedido que o dono aceitou**. "Abrir minha instância" nunca o cobre, nem "para todos":
   ele não vê esse acesso, não é avisado e não aparece em "Para quem".
 
@@ -86,8 +103,8 @@ Regras:
   abrir/fechar da tela por outro jogador.
 - **Só a tela remota.** Ligar ou desligar, contas e apagar a instância continuam só com o dono.
   Enquanto alguém está na tela remota, o robô daquela instância só observa.
-- **A conta do jogo do arquivo de segredos é só do dono** (o primeiro de `ADMIN_EMAILS`), mesmo
-  com todos os jogadores admin.
+- **A conta do jogo do arquivo de segredos é só do dono** (o primeiro de `ADMIN_EMAILS`), na vaga
+  principal dele, mesmo com todos os jogadores admin. A 2ª conta do dono usa as contas dela.
 - **Sem troca de itens ou gold entre as contas.** É a condição combinada com o dev do jogo
   (ver "Slots e IPs"). Usar o acesso para isso transforma pessoas diferentes em multi-conta.
 
@@ -708,7 +725,8 @@ wsl -e docker build -t leveling-keeper:local .
 - **Volume:** `leveling_data` fica **fora do backup B2** de propósito. É só perfil, chave, eventos e
   credenciais cifradas; um login novo recupera tudo.
 - **Env da stack:** `LEVELING_TAG`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS` (o dono primeiro),
-  `PLAYER_EMAILS` e `PLAYER_PHONES` (`email=telefone`, vírgula). Mudar jogadores ou telefones:
+  `PLAYER_EMAILS` e `PLAYER_PHONES` (`email=telefone`, vírgula). `OWNER_SLOTS` (vagas do dono no
+  mesmo login, 1 ou 2) fica fixo no `infra/docker-stack.yml`, como `MAX_SLOTS` e `DIRECT_SLOTS`. Mudar jogadores ou telefones:
   `portainer-stack-update.py --stack leveling --yaml ... --set-env PLAYER_EMAILS=...` (reinicia o
   container; as instâncias ligadas voltam sozinhas).
 - **WhatsApp do pedido de acesso:** `install-secrets.sh --wuzapi` copia `WUZAPI_BASE_URL` e
@@ -749,7 +767,8 @@ wsl -e docker build -t leveling-keeper:local .
 | Liberar a vaga de alguém | o próprio jogador em "Apagar minha instância"; tirar o e-mail de `PLAYER_EMAILS` só para de rodar a instância |
 | Liberar ou tirar o painel compartilhado de alguém | mover o e-mail entre `ADMIN_EMAILS` e `PLAYER_EMAILS` (o dono fica sempre primeiro em `ADMIN_EMAILS`) |
 | Pedido de acesso sem WhatsApp | conferir `PLAYER_PHONES` do dono da instância e os `WUZAPI_*` do arquivo; o evento do dono diz qual foi ("sem WhatsApp cadastrado", "o WhatsApp falhou"…) |
-| Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
+| Liberar a vaga da 2ª conta do dono | o dono, na aba da 2ª conta, "Apagar esta 2ª conta" |
+| Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Uma imagem de antes da 2ª conta (antes de 21/12) deixa a vaga extra parada e ocupada (e-mail `extra:` fora da lista); para liberar a vaga, apagar a 2ª conta antes do rollback. Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
 | Desligar tudo | `docker service scale leveling_keeper=0` (religar com `=1`) |
 | Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 5,5 CPU / 7 GB desde 19/12, com a 4ª vaga (`infra/docker-stack.yml`) |
 | Logs | `docker service logs leveling_keeper`. Nunca contêm senha; o login loga só o tipo do erro |

@@ -58,6 +58,8 @@ function showWhose(info) {
   if (info.own) {
     whoseLabel = "";
     el.hidden = true;
+    // A conta extra do dono (?slot= da vaga dela): o painel volta nessa conta.
+    if (slotParam) $("back").href = `/?vaga=${slotParam}`;
     return;
   }
   const name = info.name || info.email;

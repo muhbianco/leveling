@@ -94,16 +94,18 @@ class TakeoverService:
         self._clock = clock
         self._monotonic = monotonic
         self._offers: dict[int, Offer] = {}
-        self._panel_seen: dict[str, float] = {}
+        self._panel_seen: dict[tuple[str, int], float] = {}
         self._tasks: set[asyncio.Task[None]] = set()
 
     # --- presença do painel -----------------------------------------------------------------
 
-    def panel_seen(self, email: str) -> None:
-        self._panel_seen[email] = self._monotonic()
+    def panel_seen(self, email: str, slot_id: int) -> None:
+        """O painel desta vaga consultou o status (por vaga: com a conta extra, o dono pode estar
+        com a aba de uma conta aberta e a da outra fechada)."""
+        self._panel_seen[(email, slot_id)] = self._monotonic()
 
-    def _panel_open(self, email: str) -> bool:
-        seen = self._panel_seen.get(email)
+    def _panel_open(self, email: str, slot_id: int) -> bool:
+        seen = self._panel_seen.get((email, slot_id))
         return seen is not None and self._monotonic() - seen < PANEL_FRESH_SECONDS
 
     # --- oferta -----------------------------------------------------------------------------
@@ -117,7 +119,7 @@ class TakeoverService:
         owner = runtime.record.email
         token = secrets.token_urlsafe(24)
         now = self._clock()
-        panel = self._panel_open(owner)
+        panel = self._panel_open(owner, slot_id)
         offer = Offer(
             slot_id=slot_id,
             owner=owner,
@@ -137,9 +139,9 @@ class TakeoverService:
         else:
             self._spawn(self._notify(offer, token, runtime))
 
-    def view(self, email: str) -> dict[str, Any] | None:
-        """A oferta aberta para o painel do dono, ou None."""
-        offer = self._offer_for(email)
+    def view(self, email: str, slot_id: int | None = None) -> dict[str, Any] | None:
+        """A oferta aberta da vaga escolhida (sem vaga: a principal), ou None."""
+        offer = self._offer_for(email, slot_id)
         if offer is None:
             return None
         return {
@@ -158,10 +160,15 @@ class TakeoverService:
             raise TakeoverError("outra_conta")
         return offer
 
-    async def retake(self, email: str, token: str | None = None) -> SlotRuntime:
+    async def retake(
+        self, email: str, token: str | None = None, slot_id: int | None = None
+    ) -> SlotRuntime:
         """O dono mandou o keeper assumir: religa a chave (o login a seguir derruba o outro
-        aparelho, e é isso que o dono pediu)."""
-        offer = self.resolve(email, token) if token is not None else self._offer_for(email)
+        aparelho, e é isso que o dono pediu). Com o token do link, a vaga é a da oferta."""
+        if token is not None:
+            offer: Offer | None = self.resolve(email, token)
+        else:
+            offer = self._offer_for(email, slot_id)
         if offer is None:
             raise TakeoverError("oferta_expirada")
         runtime = self._slots.for_id(offer.slot_id)
@@ -173,9 +180,9 @@ class TakeoverService:
         logger.info("slot %s retaken by the owner", offer.slot_id)
         return runtime
 
-    async def dismiss(self, email: str) -> None:
+    async def dismiss(self, email: str, slot_id: int | None = None) -> None:
         """'Estou jogando': fecha o aviso antes dos 5 min (o link do WhatsApp deixa de valer)."""
-        offer = self._offer_for(email)
+        offer = self._offer_for(email, slot_id)
         if offer is None:
             return
         self._offers.pop(offer.slot_id, None)
@@ -185,9 +192,9 @@ class TakeoverService:
                 "assumido", "Você confirmou que está jogando: o keeper fica desligado"
             )
 
-    def clear(self, email: str) -> None:
+    def clear(self, email: str, slot_id: int | None = None) -> None:
         """A chave foi ligada por outro caminho: a oferta não serve mais."""
-        offer = self._offer_for(email)
+        offer = self._offer_for(email, slot_id)
         if offer is not None:
             self._offers.pop(offer.slot_id, None)
 
@@ -214,8 +221,8 @@ class TakeoverService:
             and not runtime.store.power.desired_on
         )
 
-    def _offer_for(self, email: str) -> Offer | None:
-        runtime = self._slots.for_email(email)
+    def _offer_for(self, email: str, slot_id: int | None = None) -> Offer | None:
+        runtime = self._slots.for_owner(email, slot_id)
         if runtime is None:
             return None
         offer = self._offers.get(runtime.record.id)

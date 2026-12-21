@@ -2,8 +2,9 @@
 
 Cada slot tem pasta própria em /data/slots/<id>/ (perfil do Chromium, state.json e as contas do
 jogo cifradas), tela própria (Xvfb + X0tigervnc) e supervisor próprio. O slot de uma requisição sai
-da sessão Google (e-mail -> slot), nunca de um id vindo do navegador: um jogador não alcança a
-instância do outro.
+da sessão Google (e-mail -> slot): um jogador não alcança a instância do outro. O dono pode ter uma
+2ª vaga no mesmo login (OWNER_SLOTS, a "conta extra"): o navegador diz qual das duas, e o servidor
+só aceita uma vaga do próprio e-mail.
 
 O jogo derruba todas as contas acima de 2 pelo mesmo IP: os slots acima de DIRECT_SLOTS saem
 por outro IP (app/egress.py). Uma conta do jogo só fica ativa em uma vaga: duas vagas na mesma
@@ -19,7 +20,7 @@ import os
 import shutil
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -36,6 +37,11 @@ logger = logging.getLogger(__name__)
 SOURCE_PANEL = "painel"  # conta cadastrada pelo próprio jogador no painel
 SOURCE_SERVER = "servidor"  # conta do dono no arquivo de segredos
 SOURCE_NONE = "nenhuma"
+
+# No slots.json a vaga extra guarda o e-mail com este prefixo. Uma versão de antes dela (rollback)
+# lê um e-mail fora da lista e deixa a vaga parada e ocupada; com o e-mail puro ela veria duas
+# vagas do dono e ligaria mercado e a conta do servidor na 2ª.
+EXTRA_EMAIL_PREFIX = "extra:"
 
 # A conta do arquivo de segredos não mora no accounts.json; no painel ela tem este id fixo.
 SERVER_ACCOUNT_ID = "servidor"
@@ -91,11 +97,31 @@ class ServerAccountError(SlotError):
     code = "conta_do_servidor"
 
 
+class ExtraSlotError(SlotError):
+    """Conta extra só para o dono, com a principal criada e abaixo de OWNER_SLOTS."""
+
+    code = "sem_conta_extra"
+
+
+class ExtraFirstError(SlotError):
+    """A principal não sai enquanto houver a extra: a extra não vira a principal."""
+
+    code = "apague_a_extra_antes"
+
+
 @dataclass(frozen=True, slots=True)
 class SlotRecord:
     id: int
     email: str
     created_at: str
+    # A 2ª vaga do dono no mesmo login (OWNER_SLOTS, 21/12): sem mercado, cérebro nem a conta do
+    # arquivo de segredos.
+    extra: bool = False
+
+
+def _stored(record: SlotRecord) -> dict[str, Any]:
+    email = EXTRA_EMAIL_PREFIX + record.email if record.extra else record.email
+    return {"id": record.id, "email": email, "created_at": record.created_at}
 
 
 # --- registro ---------------------------------------------------------------------------------
@@ -117,7 +143,16 @@ class SlotRegistry:
         return sorted(self._records.values(), key=lambda r: r.id)
 
     def by_email(self, email: str) -> SlotRecord | None:
-        return next((r for r in self._records.values() if r.email == email), None)
+        """A vaga principal deste e-mail (a extra do dono fica de fora)."""
+        return next((r for r in self._records.values() if r.email == email and not r.extra), None)
+
+    def get(self, slot_id: int) -> SlotRecord | None:
+        return self._records.get(slot_id)
+
+    def owned_by(self, email: str) -> list[SlotRecord]:
+        """As vagas deste e-mail: a principal primeiro, depois a extra."""
+        mine = (r for r in self._records.values() if r.email == email)
+        return sorted(mine, key=lambda r: (r.extra, r.id))
 
     def load(self, owner_email: str | None) -> None:
         try:
@@ -126,7 +161,10 @@ class SlotRegistry:
             self._migrate_legacy(owner_email)
             return
         for item in raw.get("slots", []):
-            record = SlotRecord(int(item["id"]), str(item["email"]), str(item["created_at"]))
+            email = str(item["email"])
+            extra = email.startswith(EXTRA_EMAIL_PREFIX)
+            email = email.removeprefix(EXTRA_EMAIL_PREFIX)
+            record = SlotRecord(int(item["id"]), email, str(item["created_at"]), extra)
             self._records[record.id] = record
 
     def _migrate_legacy(self, owner_email: str | None) -> None:
@@ -149,10 +187,18 @@ class SlotRegistry:
         existing = self.by_email(email)
         if existing is not None:
             return existing
+        return self._new(email, extra=False)
+
+    def add_extra(self, email: str) -> SlotRecord:
+        """Mais uma vaga do mesmo e-mail (quem chama confere o dono e o OWNER_SLOTS). Pega o menor
+        número livre como qualquer vaga: o IP de saída vem do número (Settings.egress_for)."""
+        return self._new(email, extra=True)
+
+    def _new(self, email: str, extra: bool) -> SlotRecord:
         free = [i for i in range(1, self._max + 1) if i not in self._records]
         if not free:
             raise SlotFullError
-        record = SlotRecord(free[0], email, utcnow_iso())
+        record = SlotRecord(free[0], email, utcnow_iso(), extra)
         self._records[record.id] = record
         self.slot_dir(record.id).mkdir(parents=True, exist_ok=True)
         self.save()
@@ -164,7 +210,7 @@ class SlotRegistry:
         shutil.rmtree(self.slot_dir(slot_id), ignore_errors=True)
 
     def save(self) -> None:
-        payload = {"slots": [asdict(r) for r in self.records()]}
+        payload = {"slots": [_stored(r) for r in self.records()]}
         write_json_atomic(self._path, payload)
 
 
@@ -230,11 +276,18 @@ def resolve_active(book: AccountBook, server_user: str | None) -> ActiveAccount 
 
 
 def server_username(settings: Settings, record: SlotRecord, secrets: Secrets) -> str | None:
-    """A conta do arquivo de segredos vale só para o dono (o primeiro de ADMIN_EMAILS): os outros
-    admins veem as instâncias alheias, mas não usam a conta do dono."""
-    if record.email == settings.owner_email and secrets.has_game_credentials:
+    """A conta do arquivo de segredos vale só para a vaga principal do dono (o primeiro de
+    ADMIN_EMAILS): os outros admins veem as instâncias alheias, mas não usam a conta do dono, e a
+    conta extra do dono tem as contas dela."""
+    if not record.extra and record.email == settings.owner_email and secrets.has_game_credentials:
         return secrets.game_username
     return None
+
+
+def has_market(settings: Settings, record: SlotRecord) -> bool:
+    """Mercado e cérebro: só na vaga principal do dono (Settings.market_enabled_for). A conta extra
+    nunca (dono, 21/12: "essa conta 4 vai continuar sem acesso ao mercado e cerebro")."""
+    return not record.extra and settings.market_enabled_for(record.email)
 
 
 class AccountStore:
@@ -504,15 +557,60 @@ class SlotManager:
         await asyncio.to_thread(self._registry.load, self._settings.owner_email)
         for record in self._registry.records():
             await asyncio.to_thread(self._accounts.migrate_legacy, record.id)
-            if record.email not in self._settings.allowed_email_set:
-                # E-mail saiu da lista: a vaga fica guardada, mas a instância não roda.
+            if not self._may_run(record):
+                # E-mail saiu da lista (ou a extra não é mais do dono, ou OWNER_SLOTS voltou a 1):
+                # a vaga fica guardada, mas a instância não roda.
                 logger.warning("slot %s belongs to a non-allowed account; not started", record.id)
                 continue
             self._runtimes[record.id] = await self._factory(record)
 
+    def _may_run(self, record: SlotRecord) -> bool:
+        if record.email not in self._settings.allowed_email_set:
+            return False
+        if record.extra:
+            return record.email == self._settings.owner_email and self._settings.owner_slots > 1
+        return True
+
     def for_email(self, email: str) -> SlotRuntime | None:
+        """A instância principal deste e-mail."""
         record = self._registry.by_email(email)
         return None if record is None else self._runtimes.get(record.id)
+
+    def for_owner(self, email: str, slot_id: int | None = None) -> SlotRuntime | None:
+        """A instância que esta sessão escolheu: sem vaga, a principal; com vaga, só se a vaga for
+        deste e-mail (nunca a de outra pessoa, nem a principal no lugar de uma vaga alheia)."""
+        if slot_id is None:
+            return self.for_email(email)
+        runtime = self._runtimes.get(slot_id)
+        if runtime is None or runtime.record.email != email:
+            return None
+        return runtime
+
+    def owned(self, email: str) -> list[SlotRuntime]:
+        """As instâncias rodando deste e-mail: a principal primeiro."""
+        records = self._registry.owned_by(email)
+        return [self._runtimes[r.id] for r in records if r.id in self._runtimes]
+
+    def can_add_extra(self, email: str) -> bool:
+        """O painel oferece "Adicionar 2ª conta": só o dono, com a principal e vaga livre."""
+        return self._extra_allowed(email) and self.capacity_left() > 0
+
+    def _extra_allowed(self, email: str) -> bool:
+        return (
+            email == self._settings.owner_email
+            and email in self._settings.allowed_email_set
+            and self._registry.by_email(email) is not None
+            and len(self._registry.owned_by(email)) < self._settings.owner_slots
+        )
+
+    def _chosen(self, email: str, slot_id: int | None) -> SlotRecord | None:
+        """A vaga que esta sessão escolheu, se é dela e pode rodar."""
+        if slot_id is None:
+            return self._registry.by_email(email)
+        record = self._registry.get(slot_id)
+        if record is None or record.email != email or not self._may_run(record):
+            return None
+        return record
 
     def for_id(self, slot_id: int) -> SlotRuntime | None:
         """Instância rodando no slot. Quem chama confere o dono (record.email) antes de usar."""
@@ -526,19 +624,32 @@ class SlotManager:
 
     # --- contas (todas as gravações sob self._lock) -----------------------------------------
 
-    async def save_account(self, email: str, username: str, password: str) -> SlotRuntime:
+    async def save_account(
+        self,
+        email: str,
+        username: str,
+        password: str,
+        slot_id: int | None = None,
+        new_extra: bool = False,
+    ) -> SlotRuntime:
         """Cadastra uma conta (ou a senha nova de uma que já está na lista). Sem instância, cria
-        a instância com essa conta ativa. Sem conta ativa, a nova vira a ativa."""
+        a instância com essa conta ativa. Sem conta ativa, a nova vira a ativa. `slot_id`: a vaga
+        escolhida (a extra do dono); `new_extra`: cria a conta extra do dono com esta conta."""
         secrets = await asyncio.to_thread(read_secrets, self._settings.secrets_file)
         _fernet(secrets.data_key)  # sem chave válida, nada é criado
         async with self._lock:
-            record = self._registry.by_email(email)
+            record = None if new_extra else self._chosen(email, slot_id)
+            if record is None and slot_id is not None and not new_extra:
+                raise NoInstanceError
             new_slot = record is None
             if record is None:
+                if new_extra and not self._extra_allowed(email):
+                    raise ExtraSlotError
                 # Recusa antes de ocupar a vaga: uma instância sem conta usável não serve.
                 if await self._active_elsewhere(username, None, secrets):
                     raise AccountInUseError
-                record = await asyncio.to_thread(self._registry.add, email)
+                add = self._registry.add_extra if new_extra else self._registry.add
+                record = await asyncio.to_thread(add, email)
             account, created = await asyncio.to_thread(
                 self._accounts.upsert, record.id, username, password, secrets.data_key
             )
@@ -560,12 +671,14 @@ class SlotManager:
         await runtime.supervisor.credentials_changed()
         return runtime
 
-    async def activate_account(self, email: str, account_id: str) -> SlotRuntime:
+    async def activate_account(
+        self, email: str, account_id: str, slot_id: int | None = None
+    ) -> SlotRuntime:
         """Troca a conta da instância. Fecha o navegador e apaga o perfil (o token da conta
         anterior mora nele); a chave fica como estava, então ligada reabre já na conta nova."""
         secrets = await asyncio.to_thread(read_secrets, self._settings.secrets_file)
         async with self._lock:
-            record, runtime = self._owned(email)
+            record, runtime = self._owned(email, slot_id)
             book = await asyncio.to_thread(self._accounts.load, record.id)
             server = server_username(self._settings, record, secrets)
             target = _target(book, server, account_id)
@@ -588,12 +701,14 @@ class SlotManager:
         logger.info("slot %s switched account", record.id)
         return runtime
 
-    async def remove_account(self, email: str, account_id: str) -> SlotRuntime:
+    async def remove_account(
+        self, email: str, account_id: str, slot_id: int | None = None
+    ) -> SlotRuntime:
         if account_id == SERVER_ACCOUNT_ID:
             raise ServerAccountError
         secrets = await asyncio.to_thread(read_secrets, self._settings.secrets_file)
         async with self._lock:
-            record, runtime = self._owned(email)
+            record, runtime = self._owned(email, slot_id)
             book = await asyncio.to_thread(self._accounts.load, record.id)
             account = book.get(account_id)
             if account is None:
@@ -628,8 +743,8 @@ class SlotManager:
 
         return await asyncio.to_thread(build)
 
-    def _owned(self, email: str) -> tuple[SlotRecord, SlotRuntime]:
-        record = self._registry.by_email(email)
+    def _owned(self, email: str, slot_id: int | None) -> tuple[SlotRecord, SlotRuntime]:
+        record = self._chosen(email, slot_id)
         runtime = None if record is None else self._runtimes.get(record.id)
         if record is None or runtime is None:
             raise NoInstanceError
@@ -650,17 +765,25 @@ class SlotManager:
 
     # --- vaga --------------------------------------------------------------------------------
 
-    async def delete(self, email: str) -> bool:
+    async def delete(self, email: str, slot_id: int | None = None) -> SlotRecord | None:
+        """Apaga a vaga escolhida (sem vaga: a principal) e devolve o registro dela, ou None se a
+        sessão não tem essa vaga. A principal não sai antes da extra (ExtraFirstError)."""
         async with self._lock:
-            record = self._registry.by_email(email)
+            if slot_id is None:
+                record = self._registry.by_email(email)
+            else:
+                record = self._registry.get(slot_id)
+                record = record if record is not None and record.email == email else None
             if record is None:
-                return False
+                return None
+            if not record.extra and any(r.extra for r in self._registry.owned_by(email)):
+                raise ExtraFirstError
             runtime = self._runtimes.pop(record.id, None)
             if runtime is not None:
                 await runtime.stop()
             await asyncio.to_thread(self._registry.remove, record.id)
         logger.info("slot %s deleted", record.id)
-        return True
+        return record
 
     def healthy(self) -> bool:
         return all(r.healthy() for r in self._runtimes.values())

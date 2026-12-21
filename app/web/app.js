@@ -31,6 +31,9 @@ const ERRORS = {
   sem_vaga: "Sem vaga: o servidor já roda o máximo de instâncias.",
   sem_chave: "O servidor ainda não tem a chave para guardar senhas. Avise o dono.",
   sem_instancia: "Sua instância não existe mais. Atualize a página.",
+  sem_conta_extra: "A 2ª conta é só do dono, depois da instância principal e com uma vaga livre.",
+  apague_a_extra_antes:
+    "Apague a 2ª conta antes: a instância principal não sai enquanto ela existir.",
   contas_demais: "Limite de contas cadastradas. Remova uma antes de adicionar outra.",
   conta_em_uso:
     "Essa conta já está ativa na outra instância deste servidor: o jogo derrubaria as duas. Troque a conta de lá antes.",
@@ -73,6 +76,14 @@ const DURATIONS = {
 const $ = (id) => document.getElementById(id);
 let csrf = "";
 let current = null;
+let slotSwitchSig = "";
+
+// Conta do dono escolhida nesta aba (OWNER_SLOTS, 21/12): `?vaga=N` vai em toda chamada no
+// cabeçalho X-Keeper-Slot (o servidor só aceita uma vaga da própria sessão); `?vaga=nova` mostra o
+// cadastro da 2ª conta. Sem `vaga`: a instância principal, como sempre.
+const VAGA = new URLSearchParams(location.search).get("vaga") || "";
+const chosenSlot = /^[1-8]$/.test(VAGA) ? VAGA : "";
+const addingExtra = VAGA === "nova";
 let lastShot = 0;
 let busy = false;
 let eventsSig = "";
@@ -108,6 +119,7 @@ function fmtSeconds(s) {
 
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
+  if (chosenSlot) headers["X-Keeper-Slot"] = chosenSlot;
   if (options.method && options.method !== "GET") {
     headers["X-CSRF-Token"] = csrf;
     if (options.body) headers["Content-Type"] = "application/json";
@@ -129,10 +141,43 @@ function showError(id, message) {
 function renderSetup(s) {
   const full = s.capacity.used >= s.capacity.max;
   const free = s.capacity.max - s.capacity.used;
-  $("setup-capacity").textContent = full
-    ? `Sem vaga: o servidor já roda ${s.capacity.max} instâncias.`
-    : `Informe o caçador e a senha do jogo para criar sua instância (${free} de ${s.capacity.max} vagas livres).`;
+  $("setup-title").textContent = addingExtra ? "Sua 2ª conta" : "Sua instância";
+  $("setup-submit").textContent = addingExtra ? "Criar 2ª conta" : "Criar minha instância";
+  let text = `Informe o caçador e a senha do jogo para criar sua instância (${free} de ${s.capacity.max} vagas livres).`;
+  if (addingExtra) {
+    text =
+      `Informe o caçador e a senha da sua 2ª conta do jogo (${free} de ${s.capacity.max} vagas livres). ` +
+      "Ela ganha chave, rotinas e tela remota próprias, sem mercado nem cérebro.";
+  }
+  $("setup-capacity").textContent = full ? `Sem vaga: o servidor já roda ${s.capacity.max} instâncias.` : text;
   for (const el of $("setup-form").elements) el.disabled = full;
+}
+
+// Abas das contas do dono (aparecem com 2 contas, ou com a 2ª ainda por criar).
+function renderSlotSwitch(s) {
+  const own = s.owner_slots || [];
+  const active = addingExtra || !s.slot ? null : s.slot.id;
+  const sig = JSON.stringify([own, s.can_add_extra, active, addingExtra]);
+  if (sig === slotSwitchSig) return;
+  slotSwitchSig = sig;
+  const nav = $("slot-switch");
+  nav.hidden = own.length < 2 && !s.can_add_extra;
+  if (nav.hidden) return;
+  const tabs = own.map((o, i) => {
+    const tab = el("a", `slot-tab${o.id === active ? " active" : ""}`);
+    tab.href = o.extra ? `/?vaga=${o.id}` : "/";
+    tab.append(el("span", "name", o.name ? `Conta ${i + 1} · ${o.name}` : `Conta ${i + 1}`));
+    tab.append(el("span", "state", o.desired_on ? "ligada" : "desligada"));
+    if (o.pending) tab.append(el("span", "badge warn", o.pending === 1 ? "1 pedido" : `${o.pending} pedidos`));
+    if (o.id === active) tab.setAttribute("aria-current", "page");
+    return tab;
+  });
+  if (s.can_add_extra) {
+    const add = el("a", `slot-tab add${addingExtra ? " active" : ""}`, "+ Adicionar 2ª conta");
+    add.href = "/?vaga=nova";
+    tabs.push(add);
+  }
+  nav.replaceChildren(...tabs);
 }
 
 function renderPanel(s) {
@@ -201,10 +246,17 @@ function renderAccounts(slot) {
 }
 
 function render(s) {
+  // A vaga da URL não é (mais) desta sessão, ou a 2ª conta não cabe: volta para a principal.
+  if ((chosenSlot && !s.slot) || (addingExtra && !s.can_add_extra)) {
+    window.location.replace("/");
+    return;
+  }
   current = s;
   csrf = s.csrf;
   $("who").textContent = s.access && s.access.admin ? `${s.email} · admin` : s.email;
-  const hasSlot = Boolean(s.slot);
+  renderSlotSwitch(s);
+  $("delete-slot").textContent = s.slot && s.slot.extra ? "Apagar esta 2ª conta" : "Apagar minha instância";
+  const hasSlot = Boolean(s.slot) && !addingExtra;
   $("setup").hidden = hasSlot;
   $("panel").hidden = !hasSlot;
   if (hasSlot) renderPanel(s);
@@ -1408,13 +1460,21 @@ function bindCredentialsForm(formId, errorId) {
     event.preventDefault();
     showError(errorId, "");
     const data = new FormData(form);
+    const extra = addingExtra && formId === "setup-form";
     const res = await send("/api/accounts", "POST", {
       username: String(data.get("username") || ""),
       password: String(data.get("password") || ""),
+      new_extra: extra,
     });
     if (!res) return;
     if (!res.ok) {
       showError(errorId, await errorFrom(res));
+      return;
+    }
+    if (extra) {
+      // A 2ª conta nasceu: esta aba passa a ser dela.
+      const body = await res.json();
+      window.location.replace(`/?vaga=${body.slot.id}`);
       return;
     }
     form.reset();
@@ -1474,6 +1534,7 @@ function bindEventsBox() {
 async function tick(force = false) {
   // O status roda mesmo com a aba escondida (é leve): é ele que abre o aviso de assumir.
   await refreshStatus();
+  if (addingExtra) return; // só o cadastro da 2ª conta na tela
   if (document.hidden && !force) return;
   await refreshEvents();
   await refreshMarket();
@@ -1599,13 +1660,17 @@ document.addEventListener("DOMContentLoaded", () => {
     await tick(true);
   });
   $("delete-slot").addEventListener("click", async () => {
+    const extra = Boolean(current && current.slot && current.slot.extra);
     const ok = window.confirm(
-      "Apagar sua instância? O navegador do servidor fecha, o cadastro do jogo é apagado e a vaga fica livre.",
+      extra
+        ? "Apagar esta 2ª conta? O navegador dela no servidor fecha, as contas cadastradas nela são apagadas e a vaga fica livre. A conta principal continua."
+        : "Apagar sua instância? O navegador do servidor fecha, o cadastro do jogo é apagado e a vaga fica livre.",
     );
     if (!ok) return;
     const res = await send("/api/slot", "DELETE");
-    if (res && res.ok) render(await res.json());
-    else if (res) showError("account-error", "Não foi possível apagar. Tente de novo.");
+    if (res && res.ok && extra) window.location.replace("/");
+    else if (res && res.ok) render(await res.json());
+    else if (res) showError("account-error", await errorFrom(res, "Não foi possível apagar. Tente de novo."));
   });
   $("logout").addEventListener("click", async () => {
     await send("/auth/logout", "POST");

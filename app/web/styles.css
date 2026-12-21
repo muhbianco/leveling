@@ -241,6 +241,17 @@ details.how .hint { margin-top: 6px; }
 .accounts .origin { color: var(--muted); font-size: 0.8rem; flex: 1; min-width: 8rem; }
 .accounts .row-actions { display: flex; gap: 6px; margin-left: auto; }
 .accounts .empty { color: var(--muted); border-style: dashed; }
+
+/* Contas do dono no mesmo login (OWNER_SLOTS): abas no topo do painel. */
+.slot-switch { display: flex; flex-wrap: wrap; gap: 8px; }
+.slot-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+  color: inherit; text-decoration: none;
+}
+.slot-tab.active { border-color: var(--accent); font-weight: 600; }
+.slot-tab.add { border-style: dashed; color: var(--muted); }
+.slot-tab .state { color: var(--muted); font-size: 0.8rem; font-weight: 400; }
 .button.small { padding: 5px 10px; font-size: 0.85rem; border-radius: 8px; }
 
 body.login { display: grid; place-items: center; min-height: 100vh; padding: 16px; }

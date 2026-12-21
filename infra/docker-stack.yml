@@ -85,6 +85,9 @@ services:
       # (o config recusa mais de 2 por IP).
       MAX_SLOTS: "4"
       DIRECT_SLOTS: "2"
+      # O dono no mesmo login com 2 contas do jogo (dono, 21/12): a 2ª ocupa uma vaga como as outras
+      # (o IP sai do número da vaga), sem mercado, cérebro nem a conta do arquivo de segredos.
+      OWNER_SLOTS: "2"
       EGRESS_PROXY_MAIN: socks5://172.17.0.1:1081
       EGRESS_PROXY: socks5://172.17.0.1:1080
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID obrigatorio}
