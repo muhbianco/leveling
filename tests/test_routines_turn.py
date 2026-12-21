@@ -14,12 +14,14 @@ from typing import Any, cast
 import pytest
 
 import app.routines.flags as flags_module
+from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.routines.flags import Flags, FlagStore
 from app.routines.manager import CardsBusy, KeeperOff, Routines, RoutineUnavailable
 from app.routines.mine import MineLeaveAsk
 from app.routines.turn import DungeonBusy, DungeonTurn
 from app.state import OffReason, StateStore
+from tests.market_fixtures import frame, schema
 
 
 @dataclass
@@ -56,7 +58,11 @@ def world(tmp_path: Path) -> Iterator[Any]:
     ledgers: list[Ledger] = []
 
     async def slot(
-        slot_id: int, market: bool = False, on: bool = True, store: StateStore | None = None
+        slot_id: int,
+        market: bool = False,
+        on: bool = True,
+        store: StateStore | None = None,
+        feed: MarketFeed | None = None,
     ) -> Routines:
         base = tmp_path / str(slot_id)
         base.mkdir()
@@ -69,11 +75,44 @@ def world(tmp_path: Path) -> Iterator[Any]:
             await store.set_power(True)  # rotina só liga com o keeper ligado (02/12)
         return Routines(flags, cast(Any, FakeMarket()) if market else None,
                         cast(Any, FakeDungeons()), store,
-                        slot_id=slot_id, ledger=ledger, turn=turn)  # fmt: skip
+                        slot_id=slot_id, ledger=ledger, turn=turn, feed=feed)  # fmt: skip
 
     yield turn, slot
     for ledger in ledgers:
         ledger.close()
+
+
+async def test_every_slot_shows_its_own_currency_card(world: Any) -> None:
+    # Dono, 21/12: "o painel mostra o que está acontecendo in-game. coloque-o em todas as vagas".
+    # A vaga sem mercado monta o cartão com o que o jogo dela mandou; sem robô, nada é dele.
+    _turn, slot = world
+    feed = MarketFeed()
+    feed.schema = schema()
+    feed.on_frame(frame("character_patch_inventory"))
+    two = await slot(2, feed=feed)
+    card = two.status()["currencies"]
+    assert (card["diamonds"], card["gold"]) == (323, 38_516_201)
+    assert {c["id"]: c["qty"] for c in card["items"]} == {
+        "pedra-encantamento": 25,
+        "nucleo-monarca": 1,
+    }
+    assert card["market"] is None  # o jogo só manda as ordens com o mercado aberto
+    assert 0 <= card["age_s"] <= 5
+    # Ainda sem nada do jogo: o cartão aparece com "—", nunca zero.
+    blank = (await slot(3, feed=MarketFeed())).status()["currencies"]
+    assert blank["diamonds"] is None and blank["age_s"] is None
+    # Sem feed (MARKET_MODE=off não chega aqui, mas o contrato fica): sem cartão.
+    assert "currencies" not in (await slot(4)).status()
+
+
+async def test_market_slot_keeps_the_card_from_the_market(world: Any) -> None:
+    # A vaga do mercado segue com o cartão do MarketRunner (com as ordens do robô marcadas).
+    _turn, slot = world
+    feed = MarketFeed()
+    feed.schema = schema()
+    feed.on_frame(frame("character_patch_inventory"))
+    one = await slot(1, market=True, feed=feed)
+    assert "currencies" not in one.status()  # o FakeMarket não manda: o Routines não sobrepõe
 
 
 async def test_first_switch_on_blocks_the_other_slots(world: Any) -> None:

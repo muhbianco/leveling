@@ -1147,8 +1147,9 @@ const MATERIAL_NAMES = {
 const fmtInt = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleString("pt-BR"));
 let marketSig = "";
 
-// Moedas do jogo na lateral (08/12). Só a vaga que lê o jogo (a do mercado) tem o cartão; sem ele
-// a página volta a uma coluna. Quantidade nula = o jogo ainda não mandou o item: "—", nunca zero.
+// Moedas do jogo na lateral (08/12), em toda vaga desde 21/12 (antes só na do mercado). Sem o
+// cartão a página volta a uma coluna. Quantidade nula = o jogo ainda não mandou o item: "—", nunca
+// zero.
 let coinsSig = "";
 let coinsShown = false;
 let heldSig = "";
@@ -1309,7 +1310,7 @@ async function refreshMarket() {
     const hasMarket = m.has_market !== false;
     for (const btn of card.querySelectorAll(".market-only")) btn.hidden = !hasMarket;
     $("market-detail").hidden = !hasMarket;
-    renderCurrencies(hasMarket ? m.currencies || null : null);
+    renderCurrencies(m.currencies || null);
     $("dungeon-hint").hidden = hasMarket;
     const holder = m.dungeon_turn && m.dungeon_turn.blocked_by;
     const turn = $("dungeon-turn");

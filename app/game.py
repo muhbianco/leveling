@@ -9,7 +9,8 @@ Exceção (29/11/2026, só nos slots de MARKET_EMAILS): a rotina de mercado (`ap
 quadros do WebSocket e o bundle do esquema por `market`, e navega no Mercado por `evaluate`
 (funções JS de uma execução, cliques sintéticos `isTrusted=false`; nada fica na página).
 Desde 01/12 toda vaga tem a rotina de masmorras (uma vaga por vez, ligada pelo jogador da vaga),
-que clica do mesmo jeito. O `market` (quadros e esquema) continua só nos slots de MARKET_EMAILS.
+que clica do mesmo jeito. Desde 21/12 o `market` (quadros e esquema, só leitura) vai para toda
+vaga, pelo cartão de Moedas; o mercado e o cérebro continuam só nos slots de MARKET_EMAILS.
 """
 
 from __future__ import annotations

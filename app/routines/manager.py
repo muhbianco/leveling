@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
 from typing import Any, Literal, NamedTuple
 
 from app.brain.runner import BrainRunner
+from app.market import currencies
+from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.market.materials import KEY_TARGET, STONE_KEEP_SHARE
 from app.market.runner import MarketRunner
@@ -86,9 +89,11 @@ class Routines:
         turn: DungeonTurn | None = None,
         mine: MineRunner | None = None,
         cards: CardRunner | None = None,
+        feed: MarketFeed | None = None,
     ) -> None:
         self.flags = flags
         self.cards = cards
+        self.feed = feed
         self.market = market
         self.dungeons = dungeons
         self.mine = mine
@@ -225,6 +230,10 @@ class Routines:
         idle: dict[str, Any] = {"state": "", "reason": ""}  # vaga sem mercado
         payload = idle if self.market is None else self.market.status()
         payload["has_market"] = self.market is not None
+        if self.market is None and self.feed is not None:
+            # Cartão de Moedas em toda vaga (dono, 21/12): o que o jogo desta vaga mandou. Sem
+            # robô aqui, toda ordem no mercado é "à mão".
+            payload["currencies"] = currencies.snapshot(self.feed.view, time.time())
         payload["flags"] = {
             "market": flags.market,
             "dungeons": flags.dungeons,

@@ -108,9 +108,10 @@ def runtime_factory(
             await display.start()
         # Rotinas (MARKET_MODE diferente de off): masmorras em toda vaga (01/12); mercado e cérebro
         # só na vaga principal do dono em MARKET_EMAILS, nunca na conta extra dele (o caçador é
-        # conferido a cada ciclo do runner). O feed só
-        # recebe os quadros do jogo na vaga do mercado: nas outras ele fica solto (sem caçador nem
-        # contagem de Pedra), para não decodificar o jogo dos outros no processo do mercado.
+        # conferido a cada ciclo do runner). O feed recebe os quadros do jogo em toda vaga desde
+        # 21/12 (dono: "o painel mostra o que está acontecendo in-game. coloque-o em todas as
+        # vagas"): o cartão de Moedas de cada vaga, que só o dono da vaga vê, e a Pedra contada na
+        # corrida das masmorras. Só lê; mercado e cérebro continuam só na vaga do mercado.
         has_market = slot_has_market(cfg, record)
         feed = MarketFeed() if cfg.market_mode != "off" else None
         driver = GameDriver(
@@ -119,7 +120,7 @@ def runtime_factory(
             slot_dir / "profile",
             display_name,
             proxy_pac=cfg.proxy_pac(record.id),
-            market=feed if has_market else None,
+            market=feed,
         )
         store = StateStore(slot_dir / "state.json")
         await store.load()
@@ -196,7 +197,8 @@ def runtime_factory(
                                     cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
                 await brain.load()
             routines = Routines(flags, market, dungeons, store, brain, slot_id=record.id,
-                                ledger=ledger, turn=turn, mine=mine, cards=cards)  # fmt: skip
+                                ledger=ledger, turn=turn, mine=mine, cards=cards,
+                                feed=feed)  # fmt: skip
             if not store.power.desired_on:
                 # Desligou antes de as rotinas ouvirem (o supervisor já roda) ou o arquivo é de
                 # antes de 02/12 (keeper desligado com rotina ligada): tudo desliga junto.

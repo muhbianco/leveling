@@ -292,8 +292,11 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   (o mercado e o cérebro do dono seguem ligados enquanto outro jogador faz masmorra: fica acima da
   sessão, abaixo do mercado); as só de sessão em 19. A vaga muda de nível quando liga ou desliga a
   masmorra: `ulimits: nice: 20` no serviço deixa o nice descer sem privilégio (até 0, nunca
-  abaixo). Nas vagas sem mercado o feed não recebe os quadros do jogo (sem contagem de Pedra na
-  corrida), para não decodificar o jogo dos outros no processo do mercado.
+  abaixo). O feed recebe os quadros do jogo em toda vaga desde 21/12 (dono: "o painel mostra o
+  que está acontecendo in-game. coloque-o em todas as vagas"): cartão de Moedas em toda vaga, só
+  para o dono da vaga, e a Pedra contada na corrida. Só leitura: sem mercado nem cérebro fora da
+  vaga do mercado. Custo medido antes: o Python do keeper inteiro em ~1,3% de um núcleo com a vaga
+  1 decodificando (o Chromium é que pesa).
 - **Mina (`app/routines/mine.py`, `mine_ui.py`; 08/12, portal azul e minérios em 13/12):** dono:
   "um toogle que vai fazer os portais vermelho de madrugada, onde tem menos players", "o foco vai
   ser o veio vermelho" e, em 13/12, "criar toogle pra fazer o portal azul tbm" e "sub toogles pra
