@@ -84,3 +84,16 @@ body.holding #screen { outline: 2px solid var(--warn); outline-offset: -2px; }
 }
 .whose[hidden] { display: none; }
 .state:has(+ .whose:not([hidden])) { margin-right: 0; }
+
+/* Barra com alvos maiores e contraste para os controles ativos. */
+:root {--bar-h:52px;--bar:#191d2a;--line:#424b62;--accent:#c4a7ff;--text:#f5f7fc;--muted:#b4bdd0}
+body {font-size:15px}
+.bar {scrollbar-width:thin;touch-action:pan-x}
+.bar button,.bar select,.show-bar {min-width:40px;height:38px}
+.bar button[aria-pressed="true"] {color:#171127}
+.bar select {color-scheme:dark;background:var(--bar)}
+:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+@media(pointer:coarse) {
+  :root {--bar-h:56px}
+  .bar button,.bar select,.show-bar {min-width:44px;height:44px}
+}

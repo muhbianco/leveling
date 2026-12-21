@@ -1147,8 +1147,8 @@ const MATERIAL_NAMES = {
 const fmtInt = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleString("pt-BR"));
 let marketSig = "";
 
-// Moedas do jogo na lateral (08/12), em toda vaga desde 21/12 (antes só na do mercado). Sem o
-// cartão a página volta a uma coluna. Quantidade nula = o jogo ainda não mandou o item: "—", nunca
+// Moedas do jogo (08/12), em toda vaga desde 21/12 (antes só na do mercado): na seção Inventário,
+// com os principais saldos na Visão geral. Sem o cartão as duas somem. Quantidade nula = o jogo ainda não mandou o item: "—", nunca
 // zero.
 let coinsSig = "";
 let coinsShown = false;
@@ -1168,7 +1168,6 @@ function setCoin(id, qty) {
 function renderCurrencies(c) {
   const show = !!c;
   $("currencies").hidden = !show;
-  document.body.classList.toggle("with-side", show);
   if (!show) return;
   setCoin("diamonds", c.diamonds);
   setCoin("gold", c.gold);
@@ -1697,4 +1696,282 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   tick(true);
   setInterval(() => tick(false), STATUS_EVERY_MS);
+});
+
+// Camada de apresentação. Mantém os elementos que já recebem dados e comandos.
+document.addEventListener("DOMContentLoaded", () => {
+  const main = document.querySelector("main");
+  const panel = $("panel");
+  const market = $("market");
+  const coins = $("currencies");
+  const power = panel.querySelector(".power");
+  const shot = panel.querySelector(".shot");
+  const make = (tag, cls, label) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (label) el.textContent = label;
+    return el;
+  };
+  function button(label, run, cls = "ux-button") {
+    const btn = make("button", cls, label);
+    btn.type = "button";
+    btn.addEventListener("click", run);
+    return btn;
+  }
+  const titles = {
+    inicio: "Visão geral", rotinas: "Rotinas", mercado: "Mercado",
+    inventario: "Inventário", cerebro: "Cérebro", eventos: "Eventos",
+    contas: "Contas e acesso"
+  };
+  const nav = make("nav", "ux-nav");
+  nav.setAttribute("aria-label", "Seções do Keeper");
+  const pages = {};
+  const links = {};
+  const heading = make("h2", "ux-title");
+  heading.tabIndex = -1;
+  for (const [key, name] of Object.entries(titles)) {
+    links[key] = button(name, () => go(key));
+    nav.append(links[key]);
+    const wrap = make("div", "ux-page");
+    wrap.hidden = true;
+    wrap.setAttribute("aria-label", name);
+    wrap.setAttribute("role", "region");
+    pages[key] = wrap;
+    panel.append(wrap);
+  }
+  const top = document.querySelector(".top");
+  const rail = make("aside", "ux-rail");
+  main.before(rail);
+  rail.append(top, nav);
+  const themes = { system: "Sistema", dark: "Escuro", light: "Claro" };
+  const theme = make("select", "ux-button");
+  theme.setAttribute("aria-label", "Tema de cores");
+  for (const [value, name] of Object.entries(themes)) theme.add(new Option("Tema · " + name, value));
+  try {
+    const saved = localStorage.getItem("keeper.theme");
+    if (Object.hasOwn(themes, saved)) theme.value = saved;
+  } catch {}
+  function setTheme() { document.documentElement.dataset.theme = theme.value; }
+  setTheme();
+  theme.onchange = () => {
+    setTheme();
+    try { localStorage.setItem("keeper.theme", theme.value); } catch {}
+  };
+  rail.append(theme);
+  panel.prepend(heading);
+  const home = pages.inicio;
+  const facts = panel.querySelector(".facts");
+  const hero = make("div", "ux-hero");
+  hero.append(power.querySelector(".phase"), $("vnc"), $("toggle"));
+  power.prepend(hero);
+  $("vnc").classList.add("primary");
+  const summary = make("details", "ux-help");
+  summary.append(make("summary", "", "Como alternar entre o Keeper e o jogo"), power.querySelector(".hint"));
+  power.append(facts.querySelector("dl"), summary);
+  facts.remove();
+  power.classList.add("facts");
+  const notice = button("Sugestão do Cérebro pendente · Revisar →", () => go("cerebro"), "ux-notice");
+  const stats = make("section", "card ux-stats");
+  stats.append(make("h2", "", "Rotinas"));
+  const balances = make("section", "card ux-balances");
+  balances.append(make("h2", "", "Saldos"));
+  const mirrors = [];
+  function mirror(id, cls) {
+    const value = make("span", cls);
+    mirrors.push([$(id), value, cls]);
+    return value;
+  }
+  const routines = [
+    ["dungeon", "Masmorras", "dungeon-now"],
+    ["mine", "Mina", "mine-now"],
+    ["cards", "Cartas", "cards-target-now"]
+  ];
+  for (const [key, name, metric] of routines) {
+    const row = button("", () => { choose(key); go("rotinas"); }, "ux-row");
+    const description = make("span", "ux-description");
+    description.append(make("strong", "", name), mirror(metric, "muted"));
+    row.append(make("span", "ux-gem " + key), description, mirror(key + "-state", "badge"));
+    stats.append(row);
+  }
+  for (const [id, label] of [["diamonds","Diamantes"],["gold","Ouro"],["pedra-encantamento","Pedras"],["keys","Chaves"]]) {
+    const row = make("div", "ux-row");
+    row.append(make("span", "ux-gem " + id), make("span", "", label), mirror("coin-" + id, "coin-qty"));
+    balances.append(row);
+  }
+  balances.append(mirror("coins-age","ux-age"));
+  balances.append(button("Ver inventário →", () => go("inventario"), "link"));
+  const recent = make("section", "card ux-recent");
+  recent.append(make("h2", "", "Último evento"), mirror("events-last","muted"),
+    button("Ver eventos →", () => go("eventos"), "link"));
+  shot.prepend(make("h2", "", "Tela do jogo"));
+  const requests = button("Pedido de acesso pendente · Revisar →", () => go("contas"), "ux-notice");
+  home.append(power, notice, requests, stats, balances, recent, shot);
+  pages.inventario.append(coins);
+  pages.contas.append($("account"), $("my-access"));
+  // O bloco compartilhado também precisa funcionar antes de criar a primeira vaga.
+  const events = $("events-box");
+  const search = make("input", "ux-search");
+  search.type = "search";
+  search.placeholder = "Buscar nos eventos carregados";
+  search.setAttribute("aria-label", search.placeholder);
+  const empty = make("p", "muted", "Nenhum evento encontrado.");
+  events.querySelector("summary").after(search, empty);
+  pages.eventos.append(events);
+  function filterEvents() {
+    const needle = search.value.trim().toLocaleLowerCase("pt-BR");
+    let count = 0;
+    for (const li of $("events").children) {
+      li.hidden = !li.textContent.toLocaleLowerCase("pt-BR").includes(needle);
+      if (!li.hidden) count++;
+    }
+    empty.hidden = !needle || !!count;
+  }
+  search.oninput = filterEvents;
+  new MutationObserver(filterEvents).observe($("events"), { childList: true });
+  filterEvents();
+
+  // Os controles continuam dentro de #market para preservar permissões e erros.
+  const tabs = make("div", "ux-tabs");
+  const controls = market.querySelector(".actions");
+  const groups = {};
+  const tabButtons = {};
+  let selected = "dungeon";
+  function choose(key) {
+    selected = key;
+    for (const [id, group] of Object.entries(groups)) {
+      group.hidden = id !== key;
+      tabButtons[id].setAttribute("aria-pressed", String(id === key));
+    }
+  }
+  const details = $("market-detail");
+  const brain = $("brain");
+  for (const [key, name] of routines) {
+    const group = make("div", "ux-group");
+    const start = $(key + "-state").closest("h2");
+    let next = start.nextElementSibling;
+    group.append(start);
+    while (next && !next.matches("h2, #market-detail, #dungeon-hint")) {
+      const after = next.nextElementSibling;
+      group.append(next);
+      next = after;
+    }
+    groups[key] = group;
+    tabButtons[key] = button(name, () => choose(key));
+    tabs.append(tabButtons[key]);
+    market.append(group);
+  }
+  groups.dungeon.append($("dungeon-hint"));
+  const actions = {};
+  for (const [key, host] of Object.entries({...groups, market: details, brain})) {
+    const box = make("div", "actions ux-actions");
+    host.querySelector("h2").after(box);
+    actions[key] = box;
+  }
+  for (const item of Array.from(controls.children)) {
+    const id = item.id || item.htmlFor || "";
+    const key = id.includes("brain") ? "brain" : item.matches(".market-only") ? "market"
+      : id.includes("dungeon") ? "dungeon" : id.includes("cards") ? "cards" : "mine";
+    actions[key].append(item);
+  }
+  controls.replaceWith(tabs);
+  market.querySelector("h2").remove();
+  const tradeTabs = make("div", "ux-tabs");
+  const trades = [];
+  for (const [name, elements] of [
+    ["Resumo", [details.querySelector("dl"), $("market-reason")]],
+    ["Estratégia", [$("market-plan").previousElementSibling, $("market-plan")]],
+    ["Lotes", [$("market-lots").previousElementSibling, $("market-lots")]]
+  ]) {
+    const btn = button(name, () => {
+      for (const [other, nodes] of trades) {
+        other.setAttribute("aria-pressed", String(btn === other));
+        for (const node of nodes) node.hidden = other !== btn;
+      }
+    });
+    trades.push([btn, elements]);
+    tradeTabs.append(btn);
+  }
+  const orders = button("Ordens ↗", () => {
+    go("inventario");
+    $("coin-orders-box").open = true;
+    $("coin-orders-box").querySelector("summary").focus();
+  });
+  tradeTabs.append(orders);
+  actions.market.after(tradeTabs);
+  tradeTabs.firstChild.click();
+  choose(selected);
+  const marketHost = make("div", "ux-market");
+  marketHost.append(market);
+  panel.append(marketHost);
+  const dialog = make("dialog", "card ux-dialog");
+  dialog.setAttribute("aria-label", "Ir para uma seção");
+  document.body.append(dialog);
+  const menu = button("Seções · Ctrl K", openMenu);
+  rail.append(menu);
+  function openMenu() {
+    if (!$("takeover-modal").hidden || panel.hidden) return;
+    dialog.replaceChildren(make("h2", "", "Ir para"));
+    for (const [key, link] of Object.entries(links)) {
+      if (!link.hidden) dialog.append(button(titles[key], () => { dialog.close(); go(key); }));
+    }
+    dialog.append(button("Fechar", () => dialog.close(), "link"));
+    dialog.showModal();
+  }
+  document.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !panel.hidden) {
+      e.preventDefault();
+      if (dialog.open) dialog.close(); else openMenu();
+    }
+  });
+  let active = "inicio";
+  function go(key) {
+    if (links[key].hidden) return;
+    active = key;
+    sync();
+    if (key === "eventos") events.open = true;
+    heading.focus({preventScroll:true});
+    window.scrollTo(0, 0);
+    if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = links[key].offsetLeft - 16;
+  }
+  function sync() {
+    const ready = !panel.hidden;
+    const enabled = ready && !market.hidden;
+    const trade = enabled && !details.hidden;
+    const advice = trade && !brain.hidden;
+    if (!ready || !$("takeover-modal").hidden) dialog.close();
+    nav.hidden = menu.hidden = !ready;
+    links.rotinas.hidden = stats.hidden = !enabled;
+    links.mercado.hidden = !trade;
+    links.cerebro.hidden = !advice;
+    orders.hidden = coins.hidden;
+    links.inventario.hidden = balances.hidden = !ready || coins.hidden;
+    requests.hidden = !$("incoming").childElementCount;
+    notice.hidden = !advice || $("brain-pending").hidden;
+    if (!ready || links[active].hidden) active = "inicio";
+    for (const [key, page] of Object.entries(pages)) {
+      page.hidden = key !== active || ["rotinas","mercado","cerebro"].includes(key);
+      if (key === active) links[key].setAttribute("aria-current", "page");
+      else links[key].removeAttribute("aria-current");
+    }
+    if (heading.textContent !== titles[active]) heading.textContent = titles[active];
+    marketHost.hidden = !["rotinas","mercado","cerebro"].includes(active);
+    market.dataset.view = active;
+    $("shared").classList.toggle("ux-away", ready && active !== "contas");
+    for (const [source, dest, cls] of mirrors) {
+      const value = source.textContent || "—";
+      if (dest.textContent !== value) dest.textContent = value;
+      if (cls === "ux-age") dest.classList.toggle("stale",source.classList.contains("stale"));
+      if (cls === "badge") dest.className = source.className;
+    }
+  }
+  const observer = new MutationObserver(sync);
+  for (const node of [panel, market, details, brain, coins, $("brain-pending"), $("takeover-modal")]) {
+    observer.observe(node, {attributes:true, attributeFilter:["hidden"]});
+  }
+  observer.observe($("incoming"), {childList:true});
+  for (const [node] of mirrors) {
+    observer.observe(node, {childList:true, characterData:true, subtree:true, attributes:true, attributeFilter:["class"]});
+  }
+  document.body.classList.add("ux");
+  sync();
 });
