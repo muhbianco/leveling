@@ -201,8 +201,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   `/data/slots/<n>/routines.json` e desligadas até o dono ligar:
   - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro.
   - **Chaves e pedras** (`materials`, sub-rotina do mercado, só na vaga do dono; 20/12): chaves das
-    4 masmorras de Pedra até 400 no total e a Pedra à venda, deixando 30% na bolsa, com preços pelo
-    histórico de vendas (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
+    4 masmorras de Pedra até 400 no total e a Pedra à venda, com a guarda (30% de cada entrada)
+    na bolsa e preços pelo histórico de vendas (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
   - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
@@ -512,13 +512,26 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       últimas 72 h (7 dias se forem menos de 5 vendas); o piso é o 1º quartil, nunca abaixo de
       50.000. Chaves: as 4 juntas, mediana de 7 dias.
     - **Pedra à venda** (dono, 20/12: "deixa 30% das pedras na bag, pois agora o repair
-      automatico do jogo, gasta pedra de encantamento"): 30% de (bolsa + anunciadas pelo robô)
-      ficam na bolsa; o resto vai num anúncio em ouro, 1 abaixo do menor anúncio de outro jogador
+      automatico do jogo, gasta pedra de encantamento"): fica a guarda na bolsa; o resto vai num
+      anúncio em ouro, 1 abaixo do menor anúncio de outro jogador
       (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta: a isca de 1 pedra).
       Abaixo do piso, nada vai à venda. Sem anúncio de outro jogador, sai na mediana do histórico.
       O anúncio do robô não é reposicionado: vence em 1 dia, as pedras voltam pelo correio e saem
       de novo no preço do dia (dono: "nao precisa reposcionar pedra"). De 10 a 20/12 a Pedra ficou
       fora da venda.
+    - **Guarda das pedras** (dono, 21/12: "hoje entrou na bag 100. eu vendi 70 e fiquei com 30.
+      desses 30 o keeper nao mexe nunca mais. é guarda. amanha entrou mais 500, eu vendo 70% e
+      deixo a sobra guardada junto com os 30 de ontem"): um número gravado no livro (`meta`
+      `stone_guard`) que cresce 30% de cada entrada. Entrada = bolsa + anunciadas pelo robô, menos
+      as da olhada que gravou, mais o que os anúncios do robô venderam nesse meio (os fills). A
+      pedra que sai (o reparo do jogo, o dono) não mexe na guarda, mas ela nunca passa das pedras da
+      bolsa. A olhada com pedra talvez a caminho pelo correio (correio desta olhada não ficou limpo,
+      anúncio do robô fechado depois dele, ou um anúncio contado na olhada anterior sumido do jogo
+      sem o livro fechar) não grava: conta a entrada como se essa pedra ainda estivesse fora e vende
+      menos. A 1ª guarda refaz a conta pelo livro desde a regra dos 30% (20/12 20:40 UTC); sem
+      histórico, começa em 30% da bolsa e das anunciadas. O painel mostra "N pedras na bolsa, G na
+      guarda, L à venda". Até 21/12 a conta era 30% de (bolsa + anunciadas) a cada olhada e a
+      guarda ia esvaziando: na vaga 1 foram à venda 29 e depois 6 e 6 pedras dela.
     - **Chaves até 400** (dono, 20/12: "teto de 400 chaves no total. se eu gastar 50. tu compra
       mais 50. meta sempre 400 chaves"): as 4 somadas, bolsa + o que falta chegar dos pedidos do
       robô (eram 200). Teto = 0,818 × Pedra pelo histórico (1 Pedra por chave, taxa de 10% e 10% de
@@ -566,6 +579,13 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Em masmorra** é só com o contador do HUD ("luta X de Y", "corrida N"). O botão "Sair da
     caçada" aparece também na caçada comum: em 29/11 a rotina leu a caçada do dono em grupo como
     masmorra e tirou o personagem dela.
+  - **Jogo reaberto no meio do auto-masmorra** (21/12, vaga 1: o deploy reabriu o jogo com 74
+    chaves por gastar e a rotina parou em "não consegui sair da caçada: o botão Sair não
+    apareceu"): o herói volta na masmorra com o "Sair" e sem o contador, e ela parece uma caçada
+    fora dos atlas. Com a volta guardada (a viagem estava em andamento), a rotina espera ela
+    acabar sem clicar em Sair, por até 10 min; depois sai como de uma caçada. O "Sair" que some
+    entre a leitura e o clique não é erro (quem confere a saída é o HUD), e a saída que falha não
+    apaga mais a volta guardada (era assim que a Fenda se perdia).
   - **Personagem numa caçada qualquer** (comum, Fenda, qualquer uma; dono, 30/11: "o robô precisa
     ser onipotente"):
     - com chave na bolsa: guarda de onde saiu (`/data/slots/<n>/hunt-return.json`, sobrevive a

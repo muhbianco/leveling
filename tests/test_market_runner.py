@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -985,6 +986,93 @@ async def test_materials_sell_70_percent_of_the_stones_and_ask_keys_at_the_bid(
     w.clock.now += 31 * 60
     await w.runner.tick()
     assert not [c for c in w.browser.calls if c.startswith(("anunciar:", "pedir:"))]
+
+
+def bag(w: World, stones: int) -> None:
+    w.feed.view.materials["pedra-encantamento"] = stones
+
+
+def sells(w: World) -> list[str]:
+    return [c.split(":")[2] for c in w.browser.calls if c.startswith("anunciar:")]
+
+
+def guard_kept(w: World) -> int:
+    stored = w.ledger.stone_guard()
+    assert stored is not None
+    return math.ceil(stored[0] - 1e-9)
+
+
+async def next_look(w: World) -> None:
+    w.browser.calls.clear()
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+
+
+async def test_the_stone_guard_grows_with_each_entry_and_sold_stones_do_not_drain_it(
+    keys: World,
+) -> None:
+    # Dono, 21/12: "hoje entrou na bag 100. eu vendi 70 e fiquei com 30. desses 30 o keeper nao
+    # mexe nunca mais. é guarda. amanha entrou mais 500, eu vendo 70% e deixo a sobra guardada
+    # junto com os 30 de ontem". Até 21/12, cada olhada vendia 70% do que sobrou (29 e depois 6
+    # da guarda na vaga 1).
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 100)
+    await w.runner.tick()
+    assert sells(w) == ["70x254.999"]
+    assert guard_kept(w) == 30
+    assert any("guarda das pedras começou com 30" in m for m in events(w))
+    # As 70 venderam.
+    listing = w.browser.extra_mine[-1]
+    listing["status"] = "MARKET_STATUS_SOLD"
+    w.feed.on_frame(encode({"market_push": {"sold": {
+        "listing_id": listing["id"], "kind": "MARKET_KIND_ITEM", "def_id": "pedra-encantamento",
+        "quantity": "70", "currency": "MARKET_CURRENCY_GOLD", "total": str(70 * 254_999),
+        "net": str(63 * 254_999),
+    }}}))  # fmt: skip
+    await next_look(w)
+    assert sells(w) == []  # as 30 são guarda
+    assert (
+        "30 pedras na bolsa (0 à venda), 30 na guarda: nada a anunciar"
+        in (w.runner.status()["materials_notes"])
+    )
+    assert w.runner.status()["materials_info"]["stones_guard"] == 30
+    # Entram 500: 150 vão para a guarda e 350 à venda.
+    bag(w, 530)
+    await next_look(w)
+    assert sells(w) == ["350x254.999"]
+    assert guard_kept(w) == 180
+
+
+async def test_stones_back_from_an_expired_listing_are_not_counted_as_an_entry(
+    keys: World,
+) -> None:
+    # O anúncio do robô venceu e as 70 voltaram pelo correio: não é entrada (a guarda segue 30).
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 100)
+    await w.runner.tick()
+    assert sells(w) == ["70x254.999"] and guard_kept(w) == 30
+    w.browser.extra_mine[-1]["status"] = "MARKET_STATUS_EXPIRED"
+    w.browser.mail_pending = True
+    original = w.browser.evaluate
+
+    async def claim(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        out = await original(script, arg, wait_s)
+        if script == ui.CLAIM_MAIL_JS and out.get("why") == "tudo":
+            bag(w, 100)  # a carta do anúncio vencido trouxe as 70
+        return out
+
+    w.browser.evaluate = claim  # type: ignore[method-assign]
+    # Fechado depois do correio desta olhada: a olhada não grava e conta a volta como se ainda
+    # estivesse fora (vende menos, nunca a guarda).
+    await next_look(w)
+    assert guard_kept(w) == 30
+    assert sells(w) == ["49x254.999"]
+    # Na olhada seguinte, assentada: a guarda segue 30 e o resto vai à venda.
+    await next_look(w)
+    assert guard_kept(w) == 30
+    assert sells(w) == ["21x254.999"]
 
 
 async def test_materials_switch_off_stops_keys_and_stones(keys: World) -> None:

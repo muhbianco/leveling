@@ -571,6 +571,13 @@ function materialsText(info, notes) {
   if (info.stone_ref) {
     parts.push(`Pedra vendida a ${fmtInt(info.stone_ref)} (piso ${fmtInt(info.stone_floor || 0)})`);
   }
+  // A guarda das pedras (21/12): cresce 30% de cada entrada e não vai à venda.
+  if (info.stones !== null && info.stones !== undefined) {
+    const hasGuard = info.stones_guard !== null && info.stones_guard !== undefined;
+    const guard = hasGuard ? `, ${fmtInt(info.stones_guard)} na guarda` : "";
+    const listed = fmtInt(info.stones_listed || 0);
+    parts.push(`${fmtInt(info.stones)} pedras na bolsa${guard}, ${listed} à venda`);
+  }
   if (info.key_ceiling) {
     const ref = info.key_ref ? `chave vendida a ${fmtInt(info.key_ref)}, ` : "";
     parts.push(`${ref}pedido a partir de ${fmtInt(info.key_floor || 0)}, teto ${fmtInt(info.key_ceiling)}`);

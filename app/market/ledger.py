@@ -259,6 +259,9 @@ class Lot:
     credit_gold: int = 0
 
 
+STONE_GUARD_KEY = "stone_guard"
+# Teto das leituras de histórico da guarda das pedras (uma olhada a cada 2 a 30 min: meses).
+HISTORY_LIMIT = 50_000
 GOOD_LISTING = "anuncio"  # anúncio de Pedra na vitrine (id do anúncio)
 GOOD_REQUEST = "pedido"  # pedido de compra de chave (id do pedido; outro espaço de ids)
 
@@ -941,6 +944,53 @@ class Ledger:
                  int(r["expires_ms"]))
             for r in rows
         ]  # fmt: skip
+
+    def closed_goods_quantity(self, kind: str, def_id: str, since: float) -> int:
+        """Quanto havia nos anúncios ou pedidos do robô de `def_id` fechados (cancelados, vencidos)
+        desde `since`. O que sobrou neles volta pelo correio (21/12: a guarda das pedras não conta
+        como entrada a pedra que volta)."""
+        rows = self._query(
+            "SELECT COALESCE(SUM(quantity), 0) AS n FROM goods WHERE kind = ? AND def_id = ? "
+            "AND status = ? AND closed_at >= ?",
+            (kind, def_id, OrderStatus.CLOSED.value, since),
+        )
+        return int(rows[0]["n"])
+
+    # --- guarda das pedras (21/12) ---------------------------------------------------------------
+
+    def stone_guard(self) -> tuple[float, int, float, frozenset[int]] | None:
+        """(guarda, bolsa + anunciadas, hora, anúncios do robô contados) da última olhada que
+        gravou; None = nunca gravou."""
+        raw = self.meta(STONE_GUARD_KEY)
+        if raw is None:
+            return None
+        data = json.loads(raw)
+        ids = frozenset(int(x) for x in data.get("ids", []))
+        return float(data["kept"]), int(data["seen"]), float(data["at"]), ids
+
+    def set_stone_guard(self, kept: float, seen: int, at: float, ids: Sequence[int]) -> None:
+        value = json.dumps({"kept": kept, "seen": seen, "at": at, "ids": sorted(ids)})
+        with self._tx() as c:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                      (STONE_GUARD_KEY, value))  # fmt: skip
+
+    def robot_sold(self, kind: str, def_id: str, since: float) -> list[tuple[float, int]]:
+        """(hora, quantidade) das vendas dos anúncios do robô de `def_id` depois de `since`."""
+        rows = self._query(
+            "SELECT at, quantity FROM fills WHERE robot = 1 AND kind = ? AND def_id = ? "
+            "AND at > ? ORDER BY at LIMIT ?",
+            (kind, def_id, since, HISTORY_LIMIT),
+        )
+        return [(float(r["at"]), int(r["quantity"])) for r in rows]
+
+    def stone_points(self, since: float) -> list[tuple[float, int, int]]:
+        """(hora, pedras na bolsa, anunciadas pelo robô) de cada olhada desde `since`."""
+        rows = self._query(
+            "SELECT at, stones, listed_stones FROM wallet WHERE at >= ? AND stones IS NOT NULL "
+            "AND listed_stones IS NOT NULL ORDER BY at LIMIT ?",
+            (since, HISTORY_LIMIT),
+        )
+        return [(float(r["at"]), int(r["stones"]), int(r["listed_stones"])) for r in rows]
 
     def recent_activity(self, since: float) -> Activity:
         """O que o robô fez no câmbio desde `since` (teto por hora da trava e guerra de +1 do

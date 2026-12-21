@@ -1088,7 +1088,6 @@ class MarketRunner:
         (`materials.check`) e age. Só ao vivo, com a chave Chaves e pedras, a cada 30 min."""
         view = self.feed.view
         wallet = view.wallet
-        stones = view.materials.get(model.STONE, 0) if view.materials_at else None
         since = now - self._materials_at
         # Sem a olhada de 5 min com pedra na bolsa desde 10/12: a Pedra não vai mais à venda.
         if wallet is None or since < MATERIALS_EVERY_S:
@@ -1099,7 +1098,7 @@ class MarketRunner:
             await self._set("erro", f"tela do mercado: {say(opened.why)}")
             return
         try:
-            snap = await self._materials_read(now, stones)
+            snap = await self._materials_read(now)
             if snap is None:
                 return
             proposed = materials.plan(snap)
@@ -1117,7 +1116,7 @@ class MarketRunner:
         if done:
             await self._event("Mercado: materiais: " + "; ".join(done))
 
-    async def _materials_read(self, now: float, stones: int | None) -> materials.Snapshot | None:
+    async def _materials_read(self, now: float) -> materials.Snapshot | None:
         bk = self._knobs(now)
         view = self.feed.view
         stone_page = await self._vitrine(model.STONE_NAME)
@@ -1160,7 +1159,12 @@ class MarketRunner:
             if o.name in model.STONE_KEYS.values() and o.def_id:
                 self._key_ids[o.name] = o.def_id
         requests = await self._robot_requests(now, mine_ok)
-        listings = await self._robot_listings()
+        listings, goods = await self._robot_listings_seen()
+        # A bolsa no mesmo instante dos anúncios do robô (sem `await` entre os dois): a guarda das
+        # pedras compara a soma com a da olhada anterior e com as vendas gravadas até agora.
+        at = self._clock()
+        stones = view.materials.get(model.STONE, 0) if view.materials_at else None
+        guard = await self._stone_guard(stones, listings, goods, at)
         lots = await asyncio.to_thread(self.ledger.lots)
         # Chaves primeiro (dono, 20/12): o ouro da carteira (sem base desde 03/12; com
         # `MARKET_BASE_GOLD`, o que passa dela) é das chaves, fora o que a venda rendeu às
@@ -1209,7 +1213,59 @@ class MarketRunner:
             keys_unconfirmed=unconfirmed,
             requests_fresh=mine_ok,
             key_seen=frozenset(self._key_ids[n] for n in looked if n in self._key_ids),
+            stone_guard=guard,
         )
+
+    async def _stone_guard(
+        self, bag: int | None, listings: Sequence[materials.Mine], goods: Sequence[Good],
+        at: float,
+    ) -> int | None:  # fmt: skip
+        """A guarda das pedras desta olhada (dono, 21/12; a regra em `materials`). Grava só a olhada
+        sem pedra a caminho pelo correio: com o correio desta olhada limpo, nenhum anúncio do robô
+        fechado (vencido, cancelado) depois dele e nenhum dos anúncios contados na olhada que
+        gravou sumido do jogo sem o livro fechar. Nas outras, a guarda conta a entrada como se a
+        pedra desses anúncios ainda estivesse fora e não grava."""
+        if bag is None:
+            return None
+        stored = await asyncio.to_thread(self.ledger.stone_guard)
+        prev = materials.StoneGuard(*stored[:3]) if stored else None
+        counted = stored[3] if stored else frozenset()
+        listed = sum(m.quantity for m in listings)
+        active = {m.ref for m in listings}
+        since = prev.at if prev else at
+        sold = await self._stones_sold(since)
+        vanished = sum(
+            g.quantity for g in goods if g.game_id in counted and g.game_id not in active
+        )
+        late = await asyncio.to_thread(self.ledger.closed_goods_quantity, GOOD_LISTING,
+                                       model.STONE, self._mail_at)  # fmt: skip
+        if not self._mail_clean or vanished or late:
+            back = await asyncio.to_thread(self.ledger.closed_goods_quantity, GOOD_LISTING,
+                                           model.STONE, since)  # fmt: skip
+            logger.info("materials: stone guard not written (mail clean %s, %s vanished, %s "
+                        "closed since the mail)", self._mail_clean, vanished, late)  # fmt: skip
+            return materials.guard_peek(prev, bag, listed + vanished + back, sold)
+        replayed = None
+        if prev is None:
+            points = await asyncio.to_thread(self.ledger.stone_points, materials.STONE_GUARD_FROM)
+            history = await asyncio.to_thread(self.ledger.robot_sold, model.ITEM, model.STONE,
+                                              materials.STONE_GUARD_FROM)  # fmt: skip
+            prev = replayed = materials.guard_replay(points, history)
+            if prev is not None:
+                sold = await self._stones_sold(prev.at)
+        new = (materials.guard_start(bag, listed, at) if prev is None
+               else materials.guard_step(prev, bag, listed, sold, at))  # fmt: skip
+        await asyncio.to_thread(self.ledger.set_stone_guard, new.kept, new.seen, new.at,
+                                sorted(active))  # fmt: skip
+        if stored is None:
+            how = ("30% de cada entrada desde a regra dos 30%, em 20/12 às 17:40 de Brasília"
+                   if replayed else "30% da bolsa e das anunciadas")  # fmt: skip
+            await self._event(f"Mercado: guarda das pedras começou com {new.stones} ({how})")
+        return new.stones
+
+    async def _stones_sold(self, since: float) -> int:
+        rows = await asyncio.to_thread(self.ledger.robot_sold, model.ITEM, model.STONE, since)
+        return sum(q for _, q in rows)
 
     async def _history(self, now: float) -> materials.History:
         """As vendas em ouro de Pedra e das 4 chaves dos últimos 7 dias (o estudo grava o histórico
@@ -1286,16 +1342,22 @@ class MarketRunner:
         return tuple(out)
 
     async def _robot_listings(self) -> tuple[materials.Mine, ...]:
+        return (await self._robot_listings_seen())[0]
+
+    async def _robot_listings_seen(self) -> tuple[tuple[materials.Mine, ...], list[Good]]:
+        """Os anúncios do robô ativos no jogo e os abertos no livro. O jogo é lido depois do livro,
+        sem `await` até quem chamou: a bolsa lida logo em seguida é do mesmo instante."""
+        goods = await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING)
         mine = {x.id: x for x in self.feed.view.mine}
         out: list[materials.Mine] = []
-        for good in await asyncio.to_thread(self.ledger.open_goods, GOOD_LISTING):
+        for good in goods:
             listing = mine.get(good.game_id)
             if listing is None or not listing.active:
                 continue
             out.append(materials.Mine(good.game_id, good.def_id, model.STONE_NAME, good.unit,
                                       listing.quantity, good.created_ms,
                                       listing.currency))  # fmt: skip
-        return tuple(out)
+        return tuple(out), goods
 
     async def _materials_execute(
         self, actions: list[materials.Action], snap: materials.Snapshot
@@ -1709,6 +1771,8 @@ def _materials_info(plan: materials.Plan, snap: materials.Snapshot) -> dict[str,
         "keys_coming": sum(m.quantity for m in snap.requests),
         "stones": snap.stones, "stones_listed": sum(m.quantity for m in snap.listings),
         "stones_sellable": materials.stones_sellable(snap),
+        "stones_guard": (snap.stone_guard if snap.stone_guard is not None
+                         else materials.stones_kept(snap)),
         "key_bids": dict(plan.key_bids), "gold_for_keys": snap.gold_budget,
         "hold_gold": plan.hold_gold,
     }  # fmt: skip

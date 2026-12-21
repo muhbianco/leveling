@@ -17,7 +17,7 @@ quantidade, sem as vendas fora de metade a dobro da mediana por venda (o despejo
   por dias, mas não um anúncio isolado.
 - Chaves (as 4 juntas): mediana das vendas dos últimos 7 dias.
 
-**Pedra à venda:** fica 30% das pedras (bolsa + anunciadas pelo robô) na bolsa; o resto vai à
+**Pedra à venda:** fica a guarda na bolsa (abaixo); o resto vai à
 vitrine em ouro, num anúncio, a 1 abaixo do menor anúncio de outro jogador (lido em "Menor preço")
 que não esteja isolado bem abaixo dos outros (mais de 10% abaixo da mediana dos 5 mais baratos: a
 isca de 1 pedra). Abaixo do piso, nada vai à venda e a pedra espera. Sem anúncio de outro jogador, o
@@ -44,6 +44,17 @@ Chave cujo id na bolsa ainda não foi confirmado pelo protocolo não é comprada
 bolsa leria 0 e o robô compraria sem parar), mas conta para as 400. Bolsa + pedidos acima de 400:
 um pedido encolhe por olhada.
 
+**Guarda das pedras** (dono, 21/12: "hoje entrou na bag 100. eu vendi 70 e fiquei com 30. desses
+30 o keeper nao mexe nunca mais. é guarda. amanha entrou mais 500, eu vendo 70% e deixo a sobra
+guardada junto com os 30 de ontem"): a guarda é um número gravado que cresce 30% de cada entrada
+(`StoneGuard`); só o que passa dela vai à venda. Entrada = bolsa + anunciadas pelo robô, menos o
+da olhada anterior, mais o que os anúncios do robô venderam nesse meio. A pedra que sai (o reparo
+do jogo, o dono) não mexe na guarda, mas a guarda nunca passa das pedras da bolsa. Pedra que
+pode estar a caminho pelo correio (anúncio do robô vencido ou cancelado, carta que não saiu)
+não conta como entrada: a olhada usa a guarda sem gravar (`guard_peek`). Até 21/12 a conta era
+30% de (bolsa + anunciadas) a cada olhada, e a guarda ia esvaziando (29 pedras e depois 6 da
+guarda foram à venda na vaga 1).
+
 Função pura, como `engine.py`; `check` é a trava e confere tudo de novo.
 """
 
@@ -66,6 +77,9 @@ KEY_HISTORY_MARGIN = 1.10
 # A Pedra pelo histórico não passa de 10% acima do menor anúncio de agora.
 VITRINE_STRETCH = 1.10
 STONE_KEEP_SHARE = 0.30
+# Começo da regra dos 30% (deploy #86, 20/12 20:40 UTC): a 1ª guarda gravada refaz a conta desde
+# aqui pelo livro (`guard_replay`).
+STONE_GUARD_FROM = 1_797_799_200.0
 STONE_FLOOR_MIN = 50_000
 STONE_HOURS = 72
 HISTORY_DAYS = 7
@@ -181,6 +195,9 @@ class Snapshot:
     # def_id das chaves cuja vitrine em "Menor preço" voltou nesta olhada: só elas recebem pedido
     # (dono, 20/12: "olhe o 'menor preço' antes de comprar chave"). None = todas.
     key_seen: frozenset[str] | None = None
+    # A guarda das pedras desta olhada (`StoneGuard`, 21/12). None = sem guarda: fica 30% de
+    # (bolsa + anunciadas).
+    stone_guard: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,13 +231,84 @@ def key_looked(s: Snapshot, def_id: str) -> bool:
     return s.key_seen is None or def_id in s.key_seen
 
 
-def stones_sellable(s: Snapshot) -> int:
-    """Pedras da bolsa que podem ir à venda: o que passa de 30% de (bolsa + anunciadas)."""
+def stones_kept(s: Snapshot) -> int:
+    """Pedras da bolsa que ficam: a guarda (nunca mais que a bolsa)."""
     if not s.stones:
         return 0
+    if s.stone_guard is not None:
+        return min(s.stones, max(0, s.stone_guard))
     listed = sum(m.quantity for m in s.listings)
-    keep = math.ceil((s.stones + listed) * STONE_KEEP_SHARE)
-    return max(0, s.stones - keep)
+    return min(s.stones, math.ceil((s.stones + listed) * STONE_KEEP_SHARE))
+
+
+def stones_sellable(s: Snapshot) -> int:
+    """Pedras da bolsa que podem ir à venda: o que passa da guarda."""
+    return max(0, (s.stones or 0) - stones_kept(s))
+
+
+@dataclass(frozen=True, slots=True)
+class StoneGuard:
+    """A guarda das pedras gravada (21/12)."""
+
+    # 30% de cada entrada, com a fração (sem ela, entradas de 1 pedra ficariam inteiras).
+    kept: float
+    # Bolsa + anunciadas pelo robô na olhada que gravou; e a hora dela (as vendas dos anúncios do
+    # robô depois dela contam na próxima).
+    seen: int
+    at: float
+
+    @property
+    def stones(self) -> int:
+        return math.ceil(self.kept - 1e-9)
+
+
+def guard_start(bag: int, listed: int, at: float) -> StoneGuard:
+    """A 1ª guarda sem histórico: 30% de (bolsa + anunciadas), como a regra antiga."""
+    total = bag + listed
+    return StoneGuard(float(min(bag, math.ceil(total * STONE_KEEP_SHARE))), total, at)
+
+
+def guard_step(
+    prev: StoneGuard, bag: int, listed: int, sold: int, at: float, cap: int | None = None
+) -> StoneGuard:
+    """A guarda depois de uma olhada que conta: 30% do que entrou desde `prev` (bolsa + anunciadas
+    - o de antes + `sold`, o que os anúncios do robô venderam nesse meio). O que saiu não mexe
+    nela; ela só não passa de `cap` (as pedras da bolsa)."""
+    total = bag + listed
+    came = total - prev.seen + sold
+    kept = prev.kept + STONE_KEEP_SHARE * max(0, came)
+    return StoneGuard(min(kept, float(bag if cap is None else cap)), total, at)
+
+
+def guard_peek(prev: StoneGuard | None, bag: int, listed: int, sold: int) -> int:
+    """A guarda de uma olhada que não grava (pedra talvez a caminho pelo correio): a entrada conta,
+    a saída não."""
+    if prev is None:
+        return guard_start(bag, listed, 0.0).stones
+    return guard_step(prev, bag, listed, sold, prev.at).stones
+
+
+def guard_replay(
+    points: Sequence[tuple[float, int, int]], sold: Sequence[tuple[float, int]]
+) -> StoneGuard | None:
+    """A guarda refeita pelo livro: `points` (hora, bolsa, anunciadas pelo robô) de cada olhada
+    desde `STONE_GUARD_FROM`, `sold` (hora, pedras) das vendas dos anúncios do robô. Até 21/12 a
+    regra antiga anunciava pedra da guarda: o teto aqui é bolsa + anunciadas, para a guarda não
+    cair com a pedra que ela mesma pôs à venda."""
+    guard: StoneGuard | None = None
+    i = 0
+    for at, bag, listed in points:
+        if guard is None:
+            guard = guard_start(bag, listed, at)
+            while i < len(sold) and sold[i][0] <= at:
+                i += 1
+            continue
+        between = 0
+        while i < len(sold) and sold[i][0] <= at:
+            between += sold[i][1]
+            i += 1
+        guard = guard_step(guard, bag, listed, between, at, cap=bag + listed)
+    return guard
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,9 +493,10 @@ def _stones(s: Snapshot, p: Prices, actions: list[Action], notes: list[str]) -> 
     listed = sum(m.quantity for m in s.listings)
     sellable = stones_sellable(s)
     kept = s.stones - sellable
-    head = f"{s.stones} pedras na bolsa ({listed} à venda), ficam {kept}"
+    head = f"{s.stones} pedras na bolsa ({listed} à venda), {kept} na guarda"
     if sellable < MIN_LISTING:
-        notes.append(f"{s.stones} pedras na bolsa ({listed} à venda): nada a anunciar")
+        notes.append(f"{s.stones} pedras na bolsa ({listed} à venda), {kept} na guarda: "
+                     "nada a anunciar")  # fmt: skip
         return
     if s.offers is None:
         notes.append(f"{head}: a vitrine da Pedra não voltou, a venda espera")
@@ -424,7 +513,7 @@ def _stones(s: Snapshot, p: Prices, actions: list[Action], notes: list[str]) -> 
     why = ("1 abaixo do menor anúncio" if from_low
            else "sem anúncio de outro jogador: preço das vendas")  # fmt: skip
     actions.append(Action(Kind.SELL, STONE, "Pedra de Encantamento", sellable, p.stone_sell,
-                          f"{why}; ficam {kept} na bolsa"))  # fmt: skip
+                          f"{why}; ficam {kept} na guarda"))  # fmt: skip
 
 
 def _keys(
@@ -671,7 +760,7 @@ def _problem(
         if p.stone_floor is None or action.unit < p.stone_floor:
             return "G4", "Pedra abaixo do piso do histórico"
         if action.quantity > st.sellable:
-            return "G4", f"passaria dos {1 - STONE_KEEP_SHARE:.0%} das pedras da bolsa"
+            return "G4", "passaria da guarda das pedras"
         if st.slots < 1:
             return "G8", "sem vaga de anúncio"
         return None

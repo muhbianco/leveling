@@ -111,9 +111,10 @@ Botões que você pode mexer (resposta em JSON; campo sem mudança vem vazio, []
     chaves podem segurar ({KEY_GOLD_RANGE[0]} a {KEY_GOLD_RANGE[1]}; 1,0 = chaves primeiro até as
     {KEY_TARGET}, o padrão do dono). Baixe só se o câmbio precisa do ouro para girar;
   - horas: a validade dos três.
-  A Pedra volta à venda (dono, 20/12): {STONE_KEEP_SHARE:.0%} fica na bolsa (o reparo automático
-  do jogo gasta Pedra), o resto vai à vitrine a 1 abaixo do menor anúncio (sem a isca isolada),
-  nunca abaixo do piso (1º quartil das vendas de 72 h);
+  A Pedra volta à venda (dono, 20/12): a guarda (21/12) cresce {STONE_KEEP_SHARE:.0%} de cada
+  pedra que entra e fica na bolsa (o reparo automático do jogo gasta Pedra); o que passa dela vai
+  à vitrine a 1 abaixo do menor anúncio (sem a isca isolada), nunca abaixo do piso (1º quartil das
+  vendas de 72 h);
 - nota: o porquê, em português, curto (até 500 caracteres; numa pergunta do dono, a resposta).
 
 Janela desconhecida (campo "janela" do estado): um modal do jogo parou o robô. Escolha em

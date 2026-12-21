@@ -171,7 +171,7 @@ def test_thirty_percent_of_the_stones_stay_in_the_bag() -> None:
     plan = materials.plan(snap(stones=100))
     stones = [a for a in plan.actions if a.kind is Kind.SELL]
     assert [(a.quantity, a.unit, a.currency) for a in stones] == [(70, 111_999, GOLD)]
-    assert stones[0].reason == "1 abaixo do menor anúncio; ficam 30 na bolsa"
+    assert stones[0].reason == "1 abaixo do menor anúncio; ficam 30 na guarda"
     # As anunciadas pelo robô contam: 30% de 120 = 36 ficam.
     listed = (mine(9, STONE, 120_000, 20, 5),)
     plan = materials.plan(snap(stones=100, listings=listed))
@@ -179,14 +179,78 @@ def test_thirty_percent_of_the_stones_stay_in_the_bag() -> None:
     # Pouca pedra: nada a anunciar.
     plan = materials.plan(snap(stones=6))
     assert not [a for a in plan.actions if a.kind is Kind.SELL]
-    assert "6 pedras na bolsa (0 à venda): nada a anunciar" in plan.notes
+    assert "6 pedras na bolsa (0 à venda), 2 na guarda: nada a anunciar" in plan.notes
+
+
+def test_the_guard_written_in_the_book_decides_what_stays() -> None:
+    # 21/12: com a guarda gravada, fica ela, não 30% da olhada.
+    plan = materials.plan(snap(stones=100, stone_guard=55))
+    assert [a.quantity for a in plan.actions if a.kind is Kind.SELL] == [45]
+    assert materials.stones_kept(snap(stones=20, stone_guard=55)) == 20  # nunca mais que a bolsa
+    plan = materials.plan(snap(stones=55 + materials.MIN_LISTING - 1, stone_guard=55))
+    assert not [a for a in plan.actions if a.kind is Kind.SELL]
+    assert check([sell(46, 111_999)], stones=100, stone_guard=55) == ["G4"]
+
+
+def test_the_guard_grows_thirty_percent_of_each_entry_and_never_shrinks_by_itself() -> None:
+    # Dono, 21/12: "hoje entrou na bag 100. eu vendi 70 e fiquei com 30. desses 30 o keeper nao
+    # mexe nunca mais. é guarda. amanha entrou mais 500, eu vendo 70% e deixo a sobra guardada
+    # junto com os 30 de ontem".
+    day1 = materials.guard_start(100, 0, at=1.0)
+    assert day1.stones == 30
+    # Vendeu as 70 (saíram da bolsa para o anúncio e venderam): nada entrou, a guarda segue 30.
+    sold = materials.guard_step(day1, 30, 0, 70, at=2.0)
+    assert (sold.stones, sold.seen) == (30, 30)
+    # Amanhã entram 500: a guarda vai a 30 + 150.
+    day2 = materials.guard_step(sold, 530, 0, 0, at=3.0)
+    assert day2.stones == 180
+    assert materials.stones_sellable(snap(stones=530, stone_guard=day2.stones)) == 350
+    # O reparo do jogo gastou 20 e a bolsa ficou abaixo da guarda: a guarda é o que há.
+    spent = materials.guard_step(replace(day2, seen=180), 160, 0, 0, at=4.0)
+    assert spent.stones == 160
+    # Entradas de 1 pedra somam a fração: 10 entradas de 1 = 3 na guarda, não 10.
+    g = materials.guard_start(0, 0, at=0.0)
+    for n in range(1, 11):
+        g = materials.guard_step(g, n, 0, 0, at=float(n))
+    assert g.stones == 3
+
+
+def test_stones_back_from_an_expired_listing_are_not_an_entry() -> None:
+    # A olhada em que o anúncio do robô venceu e a pedra ainda está no correio não grava
+    # (`guard_peek`): na olhada seguinte, a pedra de volta na bolsa empata com o anúncio de antes.
+    g = materials.guard_start(100, 0, at=1.0)  # 30 de guarda
+    g = materials.guard_step(g, 30, 70, 0, at=2.0)  # o robô anunciou 70
+    assert materials.guard_peek(g, 30, 0, 0) == 30  # venceu, as 70 no correio: nada muda
+    back = materials.guard_step(g, 100, 0, 0, at=3.0)  # chegaram na bolsa
+    assert back.stones == 30
+    assert materials.stones_sellable(snap(stones=100, stone_guard=back.stones)) == 70
+    # O que entra numa olhada que não grava já conta nela.
+    assert materials.guard_peek(g, 130, 70, 0) == 60
+
+
+def test_the_first_guard_is_rebuilt_from_the_book_since_the_30_percent_rule() -> None:
+    # A vaga 1 de 20/12 20:42 a 21/12 13:49 (o livro do mercado): 129 na bolsa e o robô anunciou
+    # 90; a regra antiga anunciou depois 29 e 6 e 6 da guarda; às 13:21 entraram 202.
+    h = 3600.0
+    points = [(0.0, 129, 0), (0.2 * h, 39, 90), (1.2 * h, 40, 90), (1.6 * h, 41, 90),
+              (2.0 * h, 41, 0), (2.2 * h, 42, 0), (2.5 * h, 12, 29), (3.0 * h, 13, 29),
+              (4.2 * h, 22, 29), (4.3 * h, 16, 35), (4.4 * h, 16, 29), (4.6 * h, 17, 29),
+              (5.0 * h, 18, 29), (5.1 * h, 19, 29), (5.4 * h, 21, 29), (5.5 * h, 15, 35),
+              (5.6 * h, 15, 29), (7.4 * h, 16, 29), (8.1 * h, 17, 29), (16.7 * h, 219, 29),
+              (17.1 * h, 220, 29)]  # fmt: skip
+    sold = [(1.9 * h, 90), (4.35 * h, 6), (5.55 * h, 6)]
+    g = materials.guard_replay(points, sold)
+    assert g is not None and g.at == 17.1 * h and g.seen == 249
+    # 39 do começo + 30% de 223 entradas (as 202 e as de 1 em 1).
+    assert g.stones == 106
+    assert materials.guard_replay([], sold) is None
 
 
 def test_stones_wait_below_the_floor_without_history_or_the_vitrine() -> None:
     low = (Offer(100_000, 50, "a"), Offer(101_000, 50, "b"))
     plan = materials.plan(snap(stones=100, offers=low))
     assert not [a for a in plan.actions if a.kind is Kind.SELL]
-    assert ("100 pedras na bolsa (0 à venda), ficam 30: venda espera (menor anúncio abaixo do "
+    assert ("100 pedras na bolsa (0 à venda), 30 na guarda: venda espera (menor anúncio abaixo do "
             "piso de 105.000)") in plan.notes  # fmt: skip
     plan = materials.plan(snap(stones=100, offers=None))
     assert not [a for a in plan.actions if a.kind is Kind.SELL]
@@ -198,7 +262,7 @@ def test_stones_wait_below_the_floor_without_history_or_the_vitrine() -> None:
     plan = materials.plan(snap(stones=100, offers=()))
     sold = next(a for a in plan.actions if a.kind is Kind.SELL)
     assert (sold.unit, sold.reason) == (110_000, "sem anúncio de outro jogador: preço das vendas; "
-                                                 "ficam 30 na bolsa")  # fmt: skip
+                                                 "ficam 30 na guarda")  # fmt: skip
 
 
 def test_robot_stone_listings_stay_until_they_expire() -> None:
@@ -346,7 +410,7 @@ def test_without_the_stone_vitrine_the_key_vitrine_or_history_no_key_is_asked() 
 def test_guard_on_stones() -> None:
     assert check([sell(70, 111_999)], stones=100) == ["ok"]
     assert check([sell(70, 104_999)], stones=100) == ["G4"]  # abaixo do piso do histórico
-    assert check([sell(71, 111_999)], stones=100) == ["G4"]  # passaria dos 70% da bolsa
+    assert check([sell(71, 111_999)], stones=100) == ["G4"]  # passaria da guarda
     assert check([sell(70, 111_999)], stones=100, history=History()) == ["G4"]  # sem piso
     assert check([sell(70, 111_999)], stones=100, listing_headroom=0) == ["G8"]
     in_diamonds = Action(Kind.SELL, STONE, "Pedra de Encantamento", 20, 120_000, "t",
