@@ -441,14 +441,7 @@ body.ux {
 .ux-row+.ux-row {border-top:1px solid var(--line);border-radius:0}
 .ux-description {display:grid;gap:2px}
 .ux-description .muted {font-size:.9375rem}
-.ux-gem {
-  display:block;width:16px;height:16px;background:var(--accent);margin:4px;
-  box-shadow:inset 4px 4px rgb(255 255 255 /.3),inset -4px -4px rgb(0 0 0 /.25);
-  transform:rotate(45deg);border-radius:3px;
-}
-.ux-gem:is(.diamonds,.cards) {background:var(--crystal)}
-.ux-gem:is(.gold,.mine) {background:var(--gold);border-radius:50%}
-.ux-gem.keys {background:var(--ok)}
+
 .ux-recent h2 {margin:0}
 .ux-recent .muted {flex:1 1 240px}
 .ux .shot img {max-height:62vh;object-fit:contain;background:#0c0e15}
@@ -525,3 +518,101 @@ body.ux {
   background:var(--bg);color:var(--text);border:1px solid var(--line);
 }
 .ux #routines-off {margin-bottom:14px}
+
+/* Identidade visual do Keeper */
+.ux .line-icon {width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.stamp {display:block;width:26px;height:26px;shape-rendering:crispEdges;flex:none;filter:drop-shadow(0 2px 2px #08061733)}
+.ux .top h1 {display:flex;gap:12px;align-items:center;color:var(--text);font-size:1.95rem;font-weight:750}
+.ux .castle {color:var(--accent);width:40px;height:40px}
+.ux .profile {margin:12px 0;border:1px solid var(--line);border-radius:13px;background:var(--bg);padding:0 12px}
+.profile summary {display:flex;gap:12px;align-items:center;list-style:none;min-height:80px}
+.profile summary::-webkit-details-marker {display:none}
+.profile[open] summary .line-icon {transform:rotate(180deg)}
+.profile .avatar,.ux-stats .stamp {width:44px;height:44px}
+.identity {display:grid;flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.4}
+.identity strong {font-size:1.15rem}
+.identity .badge {justify-self:start}
+.identity .badge[hidden] {display:none}
+.profile #who {font-size:.9rem;overflow-wrap:anywhere}
+.profile .slot-tab {width:100%;min-width:0;overflow-wrap:anywhere;white-space:normal}
+.ux-nav .ux-button {display:flex;align-items:center;gap:14px;font-size:1.07rem;min-height:50px}
+.ux-nav [aria-current] {box-shadow:none;background:color-mix(in srgb,var(--accent) 22%,var(--card));color:var(--text)}
+.ux .title-row,.section-heading {display:flex;justify-content:space-between;align-items:center;gap:10px}
+.ux .ux-title {font-size:clamp(1.65rem,2.8vw,2.55rem);letter-spacing:-.035em}
+.ux .title-row #toggle {width:auto;flex-direction:row-reverse;border-radius:12px;font-size:1rem;padding:11px 15px;background:var(--card);border:1px solid var(--line)}
+.ux #toggle.on .knob::after {background:white}
+.ux .power {padding:0;position:relative;overflow:hidden;background:linear-gradient(105deg,var(--card) 23%,var(--wash));isolation:isolate}
+.ux .ux-hero {position:relative;isolation:isolate;padding:24px 26px 12px}
+.horizon {position:absolute;width:84%;height:100%;right:0;bottom:-45px;z-index:-1;pointer-events:none;opacity:.66;mask-image:linear-gradient(90deg,transparent,#000 64%,#0008)}
+.ux .phase {display:grid;gap:4px;min-width:0;flex:1 1 280px}
+.ux .phase #phase {font-size:clamp(1.4rem,2.1vw,2rem);background:none;color:var(--text);padding:0;letter-spacing:-.02em;white-space:normal}
+.ux #phase::before {width:14px;height:14px;color:var(--tone);margin:0 12px 3px 0}
+.ux #phase-since:not(:empty)::before {content:"Estado atual "}
+.ux #signal {font-weight:600}
+.ux-stats .ux-description .muted {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.ux .last-signal {color:var(--muted);padding-left:27px;font-size:1.05rem}
+.ux #vnc {display:inline-flex;gap:12px;align-items:center;justify-content:center;padding:14px 20px;font-size:1.12rem;border-radius:10px}
+.ux .power .reason {padding:0 26px;position:relative}
+/* Com motivo embaixo, o desenho termina no topo do texto. */
+.ux-hero:has(+ .reason:not(:empty)) .horizon {bottom:0}
+.ux .ux-help {padding:0 26px;position:relative}
+.ux .ux-help summary {font-size:.9rem;width:fit-content}
+.ux .ux-help[open] {background:var(--card);padding-bottom:20px}
+.ux .ux-help dl {grid-template-columns:repeat(3,minmax(0,1fr))}
+.ux .ux-notice {display:flex;align-items:center;gap:12px;padding:14px 20px;border-radius:12px;border-color:color-mix(in srgb,var(--warn) 42%,var(--card))}
+.ux-notice strong {margin-left:auto;white-space:nowrap}
+.ux .ux-page:has(.power) {grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:18px}
+.ux .ux-stats:has(+ .ux-balances[hidden]),.ux .ux-balances:has(+ .ux-recent):first-child {grid-column:1/-1}
+.ux .section-heading h2,.ux .ux-balances h2 {font-size:1.55rem;margin:0;line-height:44px}
+.ux .section-heading .link {font-weight:600}
+.ux .ux-row {padding:12px 4px;gap:16px}
+.ux .ux-stats .ux-row {min-height:84px}
+.ux .ux-description strong {font-size:1.17rem}
+.ux .ux-stats .badge {background:transparent;color:var(--text);white-space:normal;text-align:right;padding-inline:0;max-width:145px}
+.ux .ux-stats .badge:before {background:var(--tone);width:10px;height:10px}
+.ux .ux-balances .ux-row {font-size:1.06rem;padding:9px 4px}
+.ux .ux-age:empty {display:none}
+.ux .ux-recent {display:block}
+.ux .ux-recent li {color:var(--text);gap:22px}
+.ux .ux-recent li:last-child {border-bottom:none;padding-bottom:0}
+.ux .ux-recent time {font-weight:600}
+.ux .ux-rail {background:linear-gradient(165deg,var(--card),var(--bg))}
+@media(min-width:1101px) {
+  body.ux {grid-template-columns:clamp(248px,20vw,300px) minmax(0,1fr)}
+  .ux .ux-rail {padding:30px 18px 18px}
+}
+@media(max-width:1100px) {
+  .ux .ux-page:has(.power) {grid-template-columns:minmax(0,1fr)}
+  .ux .profile {padding-inline:8px}
+  .ux-nav .ux-button {font-size:1rem;padding:10px;gap:10px}
+}
+@media(max-width:800px) {
+  .ux .top h1 {font-size:1.45rem}
+  .ux .castle {width:30px;height:30px}
+  .ux .ux-rail {display:grid;grid-template-columns:1fr auto;gap:8px;padding:10px 16px}
+  .ux .top {padding:0}
+  .ux .profile {margin:0;grid-row:2;grid-column:1/-1}
+  .ux .profile summary {min-height:56px;padding:6px}
+  .ux .identity {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .ux .profile .avatar {width:34px;height:34px}
+  .ux .ux-rail select {grid-row:1;grid-column:2;padding:6px;font-size:.9rem}
+  .ux .ux-rail > button {display:none}
+  .ux .ux-nav {justify-content:space-between}
+  .ux-nav .ux-button {flex-direction:column;font-size:.8rem;gap:3px;min-width:max-content;padding:6px 9px}
+  body.ux {padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+  .ux .title-row {flex-wrap:wrap}
+  .ux .title-row #toggle {gap:7px;font-size:.875rem;padding:7px}
+  .ux .ux-hero {padding:18px 16px 8px}
+  .ux .ux-help,.ux .power .reason {padding-inline:16px}
+  .ux .ux-help dl {grid-template-columns:1fr}
+  .ux .ux-notice {flex-wrap:wrap;padding:12px;gap:6px;font-size:.93rem}
+  .ux .ux-notice strong {margin-left:0}
+  .ux .ux-stats .badge {max-width:none;text-align:left}
+  .ux .ux-stats .ux-row {gap:4px 14px}
+  .ux .ux-stats .stamp {grid-row:1/3}
+  .ux .ux-recent li {gap:6px}
+  .ux .section-heading h2,.ux .ux-balances h2 {font-size:1.25rem;line-height:1.25}
+  .ux .ux-title {font-size:1.35rem}
+  .ux .ux-page:has(.power) {gap:12px}
+}
+@media(min-width:521px) and (max-width:800px) {.ux .ux-stats .stamp {grid-row:auto}}

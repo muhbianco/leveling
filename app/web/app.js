@@ -14,7 +14,7 @@ const PHASES = {
   desligado: ["Desligado", "off"],
   abrindo: ["Abrindo o jogo", "busy"],
   entrando: ["Entrando", "busy"],
-  jogando: ["Jogando", "ok"],
+  jogando: ["Jogo conectado", "ok"],
   reconectando: ["Conexão em dúvida", "warn"],
   manutencao: ["Jogo em manutenção", "warn"],
   precisa_login: ["Precisa de login", "bad"],
@@ -185,7 +185,7 @@ function renderPanel(s) {
   const toggle = $("toggle");
   toggle.setAttribute("aria-pressed", String(s.desired_on));
   toggle.classList.toggle("on", s.desired_on);
-  $("toggle-label").textContent = s.desired_on ? "Ligado no servidor" : "Desligado";
+  $("toggle-label").textContent = s.desired_on ? "Keeper ligado" : "Keeper desligado";
   const badge = $("phase");
   badge.textContent = label;
   badge.className = `badge ${tone}`;
@@ -1718,6 +1718,70 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", run);
     return btn;
   }
+  // Ilustrações vetoriais locais. Os desenhos não dependem de recursos do jogo.
+  const drawings = {
+    inicio:"M3 10 12 3l9 7v11h-6v-7H9v7H3Z",
+    rotinas:"M4 6h16v15H4zM8 3v6m8-6v6M4 11h16M8 15l3 3 5-5",
+    mercado:"M4 10v11h16V10M2 10l2-6h16l2 6q-2 5-5 1-2 4-5 0-3 4-5 0-3 4-5-1M9 21v-6h6v6",
+    inventario:"M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10M8 5l9 4",
+    cerebro:"M12 5C10 1 5 3 6 7c-4 0-5 6-2 8-1 5 5 8 8 4 3 4 9 1 8-4 3-2 2-8-2-8 1-4-4-6-6-2v14M6 7l2 2m10-2-2 2M4 15l4-2m12 2-4-2",
+    eventos:"M3 12a9 9 0 1 0 2-6L3 9m0-6v6h6m3-2v6l4 2",
+    contas:"M16 21v-2a6 6 0 0 0-6-6H8a6 6 0 0 0-6 6v2M9 3a4 4 0 1 0 .01 0M16 4q6 3 0 7m2 3q4 1 4 7",
+    monitor:"M2 4h20v13H2zM12 17v4m-5 0h10",
+    chevron:"M6 9l6 6 6-6",
+    attention:"M12 2a10 10 0 1 0 .01 0M12 7v6m0 3v1"
+  };
+  function svgNode(tag, attrs) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for (const [key,value] of Object.entries(attrs)) n.setAttribute(key,value);
+    return n;
+  }
+  function icon(key) {
+    const svg = svgNode("svg",{viewBox:"0 0 24 24","aria-hidden":true,class:"line-icon"});
+    svg.append(svgNode("path",{d:drawings[key]}));
+    return svg;
+  }
+  const stamps = {
+    castle:[".....a.....","....aaa....",".....a.....","..a.aaa.a..",".aaa.aa.aa.",".aaaaaaaaa.",".aaaabaaaa.","aaaabbbaaaa","aaaabbbaaaa","aaa.....aaa"],
+    avatar:[".....aaa.....","...aaccca...d","..acccccca.d.","..accbbbccad.",".accbbbbbcad.",".acbbbbbcbda.",".acbewbewbda.",".accbbbbccda.","..aaccaccad..",".accccwccda..","aacbcacbcdaa."],
+    dungeon:["....aaa....","..aaccaaa..",".acwwcwcca.",".awcbbbcwa.","accbpppbcca","acbpwpcpbca","aabpcbpabaa","acbppccpbca","acbbpppbbca","aawccccccaa","bccaaaaaccb"],
+    mine:["...sss.....","..swwss..g.","....swwsgd.",".....swss..",".....gdws..","....gd.sws.","...gd...ss.","..gd....s..",".gd...s....","gd...sssss."],
+    cards:["...aaaaaa..","...awwwwacd","..saaaaaacd",".swnnnnnacd","swnnnwnnacd","swnnwwwnacd","swnnnwnnacd",".snnnnnnacd","..swwwwwa.d","...aaaaaa.."],
+    diamonds:["..nnnnn..",".nwwhwwn.","nhwhhhnhn",".nhhhnhn.","..nnhnn..","...nhn...","....n...."],
+    gold:["..ggggg..",".gwwwwwg.","gwwgggggd","gwggwgggd","gwggwgggd",".ggggggd.","..ddddd.."],
+    "pedra-encantamento":["....c....","...cwc...","..cwcca..",".cwcccaa.","cwccccaaa",".ccaaaaa.","..aaaaa.."],
+    keys:[".....ggg.","....gw.wg","....g..dg","....gggg.","...gg....","g.gg.....",".ggg.....","gg..g...."]
+  };
+  const colors = {a:"#9061df",b:"#241739",c:"#cd99ff",d:"#94501d",g:"#ffc44b",w:"#fff6d9",s:"#9daacb",p:"#7944cd",e:"#ffd799",h:"#65e3ff",n:"#3285e8"};
+  function stamp(key) {
+    const map = stamps[key];
+    const svg = svgNode("svg",{viewBox:"0 0 "+map[0].length+" "+map.length,class:"stamp "+key,"aria-hidden":true});
+    const paths = {};
+    map.forEach((row,y)=>[...row].forEach((color,x)=>{
+      if (color !== ".") paths[color] = (paths[color] || "")+"M"+x+" "+y+"h1v1h-1Z";
+    }));
+    for (const [color,d] of Object.entries(paths)) {
+      svg.append(svgNode("path",{d,fill:key==="castle" ? "currentColor" : colors[color]}));
+    }
+    return svg;
+  }
+  function horizon() {
+    const svg = svgNode("svg",{viewBox:"0 0 320 60",preserveAspectRatio:"none",class:"horizon","aria-hidden":true});
+    const peaks = [[2,6,4,13,8,25,18,27,20,40,28,32,21,29,11,19,14],
+      [0,0,2,6,9,11,7,16,15,24,41,29,49,31,25,9,11],
+      [0,0,0,3,6,4,12,9,16,11,15,28,21,18,10,24,14]];
+    peaks.forEach((values,i)=>{
+      let path = "M0 60";
+      for (let x=0; x<320; x+=2) {
+        const k = Math.floor(x/20);
+        const y = values[k] + (values[k+1]-values[k])*(x%20)/20;
+        path += "V"+(60-Math.round(y+Math.sin(x*8)*1.3))+"h2";
+      }
+      svg.append(svgNode("path",{d:path+"V60Z",fill:["#63559d","#473d80","#282650"][i]}));
+    });
+    return svg;
+  }
+
   const titles = {
     inicio: "Visão geral", rotinas: "Rotinas", mercado: "Mercado",
     inventario: "Inventário", cerebro: "Cérebro", eventos: "Eventos",
@@ -1731,6 +1795,7 @@ document.addEventListener("DOMContentLoaded", () => {
   heading.tabIndex = -1;
   for (const [key, name] of Object.entries(titles)) {
     links[key] = button(name, () => go(key));
+    links[key].prepend(icon(key));
     nav.append(links[key]);
     const wrap = make("div", "ux-page");
     wrap.hidden = true;
@@ -1742,14 +1807,27 @@ document.addEventListener("DOMContentLoaded", () => {
   const top = document.querySelector(".top");
   const rail = make("aside", "ux-rail");
   main.before(rail);
-  rail.append(top, nav);
+  top.querySelector("h1").replaceChildren(stamp("castle"),"Keeper");
+  const profile = make("details","profile");
+  const person = make("summary");
+  const identity = make("span","identity");
+  const player = make("strong");
+  const slotName = make("span","muted");
+  // Pedido de acesso à outra conta: as abas ficam fechadas aqui dentro, então o aviso vem para fora.
+  const elsewhere = make("span","badge warn");
+  elsewhere.hidden = true;
+  elsewhere.title = "Pedido de acesso na outra conta";
+  identity.append(player, slotName, elsewhere);
+  person.append(stamp("avatar"),identity,icon("chevron"));
+  profile.append(person,$("slot-switch"),$("who"),$("logout"));
+  rail.append(top, profile, nav);
   const themes = { system: "Sistema", dark: "Escuro", light: "Claro" };
   const theme = make("select", "ux-button");
   theme.setAttribute("aria-label", "Tema de cores");
   for (const [value, name] of Object.entries(themes)) theme.add(new Option("Tema · " + name, value));
   try {
     const saved = localStorage.getItem("keeper.theme");
-    if (Object.hasOwn(themes, saved)) theme.value = saved;
+    theme.value = Object.hasOwn(themes, saved) ? saved : "dark";
   } catch {}
   function setTheme() { document.documentElement.dataset.theme = theme.value; }
   setTheme();
@@ -1758,21 +1836,37 @@ document.addEventListener("DOMContentLoaded", () => {
     try { localStorage.setItem("keeper.theme", theme.value); } catch {}
   };
   rail.append(theme);
-  panel.prepend(heading);
+  const titleRow = make("div","title-row");
+  titleRow.append(heading, $("toggle"));
+  panel.prepend(titleRow);
   const home = pages.inicio;
   const facts = panel.querySelector(".facts");
   const hero = make("div", "ux-hero");
-  hero.append(power.querySelector(".phase"), $("vnc"), $("toggle"));
+  const connection = power.querySelector(".phase");
+  const signal = make("span","last-signal");
+  const elapsed = make("span","",$("signal").textContent);
+  $("signal").removeAttribute("id");
+  elapsed.id = "signal";
+  signal.append("Último sinal ",elapsed);
+  connection.append(signal);
+  $("vnc").prepend(icon("monitor"));
+  hero.append(horizon(),connection, $("vnc"));
   power.prepend(hero);
   $("vnc").classList.add("primary");
   const summary = make("details", "ux-help");
   summary.append(make("summary", "", "Como alternar entre o Keeper e o jogo"), power.querySelector(".hint"));
-  power.append(facts.querySelector("dl"), summary);
+  const info = facts.querySelector("dl");
+  info.firstElementChild.remove();
+  summary.querySelector("summary").textContent = "Detalhes da conexão e ajuda";
+  summary.prepend(summary.querySelector("summary"),$("phase-since"),info);
+  power.append(summary);
   facts.remove();
   power.classList.add("facts");
   const notice = button("Sugestão do Cérebro pendente · Revisar →", () => go("cerebro"), "ux-notice");
   const stats = make("section", "card ux-stats");
-  stats.append(make("h2", "", "Rotinas"));
+  const routineHeader = make("div","section-heading");
+  routineHeader.append(make("h2", "", "Rotinas"),button("Configurar",()=>go("rotinas"),"link"));
+  stats.append(routineHeader);
   const balances = make("section", "card ux-balances");
   balances.append(make("h2", "", "Saldos"));
   const mirrors = [];
@@ -1790,21 +1884,36 @@ document.addEventListener("DOMContentLoaded", () => {
     const row = button("", () => { choose(key); go("rotinas"); }, "ux-row");
     const description = make("span", "ux-description");
     description.append(make("strong", "", name), mirror(metric, "muted"));
-    row.append(make("span", "ux-gem " + key), description, mirror(key + "-state", "badge"));
+    row.append(stamp(key), description, mirror(key + "-state", "badge"));
     stats.append(row);
   }
   for (const [id, label] of [["diamonds","Diamantes"],["gold","Ouro"],["pedra-encantamento","Pedras"],["keys","Chaves"]]) {
     const row = make("div", "ux-row");
-    row.append(make("span", "ux-gem " + id), make("span", "", label), mirror("coin-" + id, "coin-qty"));
+    row.append(stamp(id), make("span", "", label), mirror("coin-" + id, "coin-qty"));
     balances.append(row);
   }
   balances.append(mirror("coins-age","ux-age"));
   balances.append(button("Ver inventário →", () => go("inventario"), "link"));
   const recent = make("section", "card ux-recent");
-  recent.append(make("h2", "", "Último evento"), mirror("events-last","muted"),
-    button("Ver eventos →", () => go("eventos"), "link"));
+  const eventHeading = make("div","section-heading");
+  eventHeading.append(make("h2","","Eventos recentes"),button("Ver todos →",()=>go("eventos"),"link"));
+  const latest = make("ol","events");
+  function refreshRecent() {
+    const rows = Array.from($("events").children).slice(0,3);
+    latest.replaceChildren(...rows.map(row=>{
+      const item = row.cloneNode(true);
+      item.hidden = false;
+      return item;
+    }));
+    if (!rows.length) latest.append(make("li","muted","Sem eventos recentes."));
+  }
+  new MutationObserver(refreshRecent).observe($("events"),{childList:true});
+  refreshRecent();
+  recent.append(eventHeading,latest);
   shot.prepend(make("h2", "", "Tela do jogo"));
   const requests = button("Pedido de acesso pendente · Revisar →", () => go("contas"), "ux-notice");
+  notice.replaceChildren(icon("attention"),"Sugestão do Cérebro aguarda aprovação",make("strong","","Revisar →"));
+  requests.prepend(icon("attention"));
   home.append(power, notice, requests, stats, balances, recent, shot);
   pages.inventario.append(coins);
   pages.contas.append($("account"), $("my-access"));
@@ -1933,8 +2042,25 @@ document.addEventListener("DOMContentLoaded", () => {
     window.scrollTo(0, 0);
     if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = links[key].offsetLeft - 16;
   }
+  // "Próxima viagem" traz a hora ou o motivo de não haver uma (keeper desligado, chave desligada).
+  function nextTrip(text) {
+    if (/^[-—…]?$/.test(text)) return "Sem viagem agendada";
+    if (/^(hoje|amanhã|às) /.test(text)) return "Próxima viagem: " + text;
+    return text[0].toLocaleUpperCase("pt-BR") + text.slice(1);
+  }
   function sync() {
     const ready = !panel.hidden;
+    const owner = current?.owner_slots?.find(o=>o.id===current?.slot?.id);
+    const name = addingExtra ? "Nova conta"
+      : current?.slot?.accounts?.find(a=>a.active)?.username || owner?.name || "Minha conta";
+    const pending = (current?.owner_slots || []).filter(o=>o.id!==owner?.id).reduce((n,o)=>n+o.pending,0);
+    const asks = pending ? (pending === 1 ? "1 pedido" : `${pending} pedidos`) : "";
+    if (elsewhere.textContent !== asks) elsewhere.textContent = asks;
+    elsewhere.hidden = !pending;
+    if (player.textContent !== name) player.textContent = name;
+    slotName.textContent = ready ? (current?.slot?.extra ? "Conta 2" : "Conta 1") : "Acesso";
+    $("toggle").hidden = !ready;
+    if (!ready && !profile.open && !$("slot-switch").hidden) profile.open = true;
     const enabled = ready && !market.hidden;
     const trade = enabled && !details.hidden;
     const advice = trade && !brain.hidden;
@@ -1958,7 +2084,13 @@ document.addEventListener("DOMContentLoaded", () => {
     market.dataset.view = active;
     $("shared").classList.toggle("ux-away", ready && active !== "contas");
     for (const [source, dest, cls] of mirrors) {
-      const value = source.textContent || "—";
+      let value = source.textContent || "—";
+      if (/^[-—…]$/.test(value)) {
+        if (source.id === "dungeon-now") value = "Na sessão: " + $("dungeon-done").textContent;
+        if (source.id === "mine-now") value = nextTrip($("mine-next").textContent);
+        if (source.id === "cards-target-now") value = "Fusões: " + $("cards-done").textContent;
+        if (cls === "ux-age") value = "";
+      }
       if (dest.textContent !== value) dest.textContent = value;
       if (cls === "ux-age") dest.classList.toggle("stale",source.classList.contains("stale"));
       if (cls === "badge") dest.className = source.className;
@@ -1968,7 +2100,11 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const node of [panel, market, details, brain, coins, $("brain-pending"), $("takeover-modal")]) {
     observer.observe(node, {attributes:true, attributeFilter:["hidden"]});
   }
-  observer.observe($("incoming"), {childList:true});
+  // Conta, abas e pedidos aparecem no perfil do menu.
+  for (const id of ["incoming","accounts","slot-switch"]) observer.observe($(id), {childList:true});
+  for (const metric of ["dungeon-done","mine-next","cards-done"]) {
+    observer.observe($(metric),{childList:true,subtree:true,characterData:true});
+  }
   for (const [node] of mirrors) {
     observer.observe(node, {childList:true, characterData:true, subtree:true, attributes:true, attributeFilter:["class"]});
   }
