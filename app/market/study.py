@@ -19,7 +19,13 @@ rollback de imagem continua livre e o arquivo pode ser apagado sem perda nenhuma
   sem venda, foi cancelada ou trocada. O volume do câmbio inteiro também sai daqui;
 - `tape_reads`: cada leitura do histórico, para saber se 100 vendas bastam entre uma e outra;
 - `our_fills`: as nossas ordens de câmbio vendidas, com quem levou (o anúncio vendido de "Minhas
-  vendas" traz o comprador). É daqui que sai a isca: quem soltou uma ordem e depois encheu a nossa.
+  vendas" traz o comprador). É daqui que sai a isca: quem soltou uma ordem e depois encheu a nossa;
+- `item_reads` e `item_orders` (dono, 22/12: "nossa missao é pescar insignias baratas no mercado pra
+  gerar nucleos e vender nucleos"; "avalie tanto a vitrine como tbm os pedidos de compras"): a cada
+  30 min, os anúncios da vitrine e os pedidos de compra abertos da cadeia das insígnias
+  (`model.CORE_ITEMS`), em ouro e em 💎, da 1ª à última vez vistos. Com a `tape` (o `listing_id` do
+  anúncio e o `buy_order_id` do pedido) dá para dizer o que vendeu, em quanto tempo e a que preço.
+  O relatório é o `core_report.py`.
 
 Métodos síncronos (o runner chama com `asyncio.to_thread`), uma conexão com lock, como o livro.
 """
@@ -123,7 +129,37 @@ CREATE TABLE IF NOT EXISTS our_fills (
     seen_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS our_fills_closed ON our_fills (closed_ms);
+CREATE TABLE IF NOT EXISTS item_reads (
+    at REAL NOT NULL,
+    place TEXT NOT NULL CHECK (place IN ('vitrine', 'pedido')),
+    def_id TEXT NOT NULL,
+    orders INTEGER NOT NULL,
+    units INTEGER NOT NULL,
+    truncated INTEGER NOT NULL,
+    PRIMARY KEY (at, place, def_id)
+);
+CREATE TABLE IF NOT EXISTS item_orders (
+    place TEXT NOT NULL CHECK (place IN ('vitrine', 'pedido')),
+    id INTEGER NOT NULL,
+    def_id TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    unit_price INTEGER NOT NULL,
+    first_quantity INTEGER NOT NULL,
+    quantity INTEGER NOT NULL,
+    player TEXT NOT NULL,
+    mine INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    gone_at REAL,
+    PRIMARY KEY (place, id)
+);
+CREATE INDEX IF NOT EXISTS item_orders_item ON item_orders (def_id, last_seen);
 """
+
+VITRINE = "vitrine"
+REQUEST = "pedido"
 
 
 def real_level(
@@ -153,6 +189,20 @@ def _top(orders: Sequence[ExchangeOrder], side: Side) -> float | None:
 
 def _int(value: float | None) -> int | None:
     return None if value is None else round(value)
+
+
+@dataclass(frozen=True, slots=True)
+class ItemOrder:
+    """Um anúncio da vitrine ou um pedido de compra aberto, para o estudo das insígnias."""
+
+    id: int
+    currency: str
+    unit_price: int
+    quantity: int  # o que resta à venda, ou o que falta chegar do pedido
+    player: str
+    mine: bool
+    created_ms: int
+    expires_ms: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +347,40 @@ class MarketStudy:
             sql = f"SELECT def_id, unit_price, quantity, sold_at_ms FROM tape WHERE {where} ORDER BY sold_at_ms DESC LIMIT ?"  # noqa: S608, E501
             rows = self._conn.execute(sql, (since_ms, ITEM, GOLD, *def_ids, limit)).fetchall()
         return [(str(d), int(u), int(q), int(ms)) for d, u, q, ms in rows]
+
+    def record_items(
+        self, at: float, place: str, def_id: str, orders: Sequence[ItemOrder], truncated: bool
+    ) -> int:
+        """Uma leitura dos anúncios (`VITRINE`) ou dos pedidos (`REQUEST`) de um item. Como no book:
+        a ordem vista de novo avança `last_seen` e o que resta dela; com a lista inteira, a que não
+        veio sumiu agora (vendida, cancelada ou vencida: a `tape` diz). Devolve quantas sumiram."""
+        ids = {o.id for o in orders}
+        with self._tx() as c:
+            open_before = {int(r["id"]) for r in c.execute(
+                "SELECT id FROM item_orders WHERE place = ? AND def_id = ? AND gone_at IS NULL",
+                (place, def_id),
+            )}  # fmt: skip
+            c.executemany(
+                "INSERT INTO item_orders (place, id, def_id, currency, unit_price, "
+                "first_quantity, quantity, player, mine, created_ms, expires_ms, first_seen, "
+                "last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(place, id) DO UPDATE SET last_seen = excluded.last_seen, "
+                "gone_at = NULL, quantity = excluded.quantity, unit_price = excluded.unit_price, "
+                "expires_ms = excluded.expires_ms",
+                [(place, o.id, def_id, o.currency, o.unit_price, o.quantity, o.quantity, o.player,
+                  int(o.mine), o.created_ms, o.expires_ms, at, at) for o in orders],
+            )  # fmt: skip
+            gone = [] if truncated else sorted(open_before - ids)
+            c.executemany("UPDATE item_orders SET gone_at = ? WHERE place = ? AND id = ?",
+                          [(at, place, i) for i in gone])  # fmt: skip
+            c.execute(
+                "INSERT OR REPLACE INTO item_reads (at, place, def_id, orders, units, truncated) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (at, place, def_id, len(orders), sum(o.quantity for o in orders), int(truncated)),
+            )
+            c.execute("DELETE FROM item_reads WHERE at < ?", (at - KEEP_S,))
+            c.execute("DELETE FROM item_orders WHERE last_seen < ?", (at - KEEP_S,))
+        return len(gone)
 
     def record_fills(self, at: float, mine: Sequence[Listing]) -> int:
         """As nossas ordens de câmbio vendidas que "Minhas vendas" mostra, com quem levou. A mesma

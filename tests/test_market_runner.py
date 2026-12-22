@@ -75,6 +75,8 @@ class FakeBrowser:
     # filtrada (01/12 17:08, logo depois do reinício).
     stray_last: bool = False
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # As buscas que mexeram na moeda (22/12): vitrine em "Todas" e pedidos em ouro e 💎.
+    both_coins: list[str] = field(default_factory=list)
     my_orders: list[dict[str, Any]] = field(default_factory=list)
     # O jogo cria o anúncio de item nesta moeda, seja qual for a pedida (o pior caso: a Pedra
     # sair em 💎 com o preço de ouro, ou a 1 de ouro com o preço de 💎).
@@ -159,6 +161,8 @@ class FakeBrowser:
             return {"ok": True}
         if script == ui.SEARCH_VITRINE_JS:
             self.calls.append(f"vitrine:{arg['name']}")
+            if arg["coin"] != "Ouro":
+                self.both_coins.append(f"vitrine:{arg['name']}")
             if not self.vitrine_ok:
                 return {"ok": False, "why": "sem_busca"}
             if self.vitrine is None:
@@ -183,6 +187,8 @@ class FakeBrowser:
             return {"ok": True}
         if script == ui.SEARCH_ORDERS_JS:
             self.calls.append(f"pedidos:{arg['name']}")
+            if arg["both"]:
+                self.both_coins.append(f"pedidos:{arg['name']}")
             rows = self.order_rows.get(arg["name"], [])
             self.feed.on_frame(encode({"market_response": {"order_page": {"orders": rows}}}))
             return {"ok": True}
@@ -478,6 +484,149 @@ async def test_the_study_keeps_every_book_read_and_the_history_every_10_min(
     assert [r[0] for r in study_rows(db, "SELECT new FROM tape_reads ORDER BY at")] == [1, 1]
     assert study_rows(db, "SELECT value FROM meta WHERE key = 'hunter'") == [("mear",)]
     assert study_rows(db, "SELECT COUNT(*) FROM book_orders")[0][0] > 0
+
+
+# --- insígnias e núcleos (22/12) ------------------------------------------------------------------
+# Dono: "nossa missao é pescar insignias baratas no mercado pra gerar nucleos e vender nucleos ...
+# avalie tanto a vitrine como tbm os pedidos de compras". Só coleta; os números são da tela.
+CORES = ("Insígnia de Comandante", "Insígnia de Marechal", "Núcleo do Monarca", "Núcleo Absoluto")
+
+
+def core_offer(oid: int, def_id: str, name: str, unit: int, qty: int, who: str,
+               coin: str = "GOLD") -> dict[str, Any]:  # fmt: skip
+    return {"id": str(oid), "kind": "MARKET_KIND_ITEM", "status": "MARKET_STATUS_ACTIVE",
+            "def_id": def_id, "name": name, "currency": f"MARKET_CURRENCY_{coin}",
+            "unit_price": str(unit), "quantity": str(qty), "seller_name": who,
+            "created_at_ms": "1799990000000", "expires_at_ms": "1800160000000"}  # fmt: skip
+
+
+def core_request(oid: int, unit: int, qty: int, left: int, who: str,
+                 coin: str = "GOLD") -> dict[str, Any]:  # fmt: skip
+    return {"id": str(oid), "status": "MARKET_ORDER_STATUS_OPEN", "def_id": "insignia-marechal",
+            "name": "Insígnia de Marechal", "currency": f"MARKET_CURRENCY_{coin}",
+            "unit_price": str(unit), "quantity": str(qty), "remaining": str(left),
+            "buyer_name": who, "created_at_ms": "1799990000000",
+            "expires_at_ms": "1800160000000"}  # fmt: skip
+
+
+async def test_the_study_follows_the_insignia_chain_every_30_min(
+    studied: World, tmp_path: Path
+) -> None:
+    w, name = studied, "Insígnia de Marechal"
+    await w.flags.set(cores=True)
+    w.browser.vitrine = {
+        name: [core_offer(1, "insignia-marechal", name, 5, 7, "lucas", "DIAMOND"),
+               core_offer(2, "insignia-marechal", name, 4_699_999, 22, "psauveur")],
+        "Núcleo do Monarca": [core_offer(3, "nucleo-monarca", "Núcleo do Monarca", 43, 6,
+                                         "dreamshow", "DIAMOND")],
+    }  # fmt: skip
+    w.browser.order_rows = {name: [core_request(7, 3_500_000, 20, 5, "lula"),
+                                   core_request(8, 2, 100, 100, "maraad", "DIAMOND")]}  # fmt: skip
+    await w.runner.tick()
+    sweep = [c for n in CORES for c in (f"vitrine:{n}", f"pedidos:{n}")]
+    assert w.browser.calls[-10:] == ["open", *sweep, "close"]
+    db = tmp_path / "study.db"
+    seen = "SELECT place, id, currency, unit_price, quantity, player FROM item_orders ORDER BY id"
+    assert study_rows(db, seen) == [
+        ("vitrine", 1, "MARKET_CURRENCY_DIAMOND", 5, 7, "lucas"),
+        ("vitrine", 2, "MARKET_CURRENCY_GOLD", 4_699_999, 22, "psauveur"),
+        ("vitrine", 3, "MARKET_CURRENCY_DIAMOND", 43, 6, "dreamshow"),
+        ("pedido", 7, "MARKET_CURRENCY_GOLD", 3_500_000, 5, "lula"),
+        ("pedido", 8, "MARKET_CURRENCY_DIAMOND", 2, 100, "maraad"),
+    ]
+    # A lista vazia também é uma leitura (Núcleo Absoluto sem anúncio nem pedido).
+    assert study_rows(db, "SELECT COUNT(*), SUM(orders = 0) FROM item_reads") == [(8, 5)]
+    # Dentro dos 30 min, nada; depois, o que vendeu em parte e o que sumiu.
+    w.browser.calls.clear()
+    w.clock.now += 900
+    await w.runner.tick()
+    assert not [c for c in w.browser.calls if c.startswith(("vitrine:", "pedidos:"))]
+    w.browser.vitrine[name] = [core_offer(2, "insignia-marechal", name, 4_699_999, 12, "psauveur")]
+    w.clock.now += 1000
+    await w.runner.tick()
+    assert study_rows(db, "SELECT id, first_quantity, quantity, gone_at IS NULL FROM item_orders "
+                          "WHERE place = 'vitrine' ORDER BY id") == [
+        (1, 7, 7, 0), (2, 22, 12, 1), (3, 6, 6, 1)]  # fmt: skip
+    # O painel mostra o melhor de cada lugar e moeda, e há quanto tempo.
+    cores = w.runner.status()["cores"]
+    assert cores["age_s"] == 0 and [c["name"] for c in cores["items"]] == list(CORES)
+    assert cores["items"][1] == {
+        "id": "insignia-marechal", "name": name, "vitrine_ouro": 4_699_999,
+        "vitrine_diamante": None, "pedido_ouro": 3_500_000, "pedido_diamante": 2,
+    }  # fmt: skip
+
+
+async def test_the_insignia_switch_off_reads_nothing(studied: World, tmp_path: Path) -> None:
+    # Dono, 22/12: "SIM, CHAVE PROPRIA". Desligada (o padrão), o mercado roda como antes.
+    w = studied
+    await w.runner.tick()
+    assert not [c for c in w.browser.calls if c.startswith(("vitrine:", "pedidos:"))]
+    assert study_rows(tmp_path / "study.db", "SELECT COUNT(*) FROM item_reads") == [(0,)]
+    assert w.runner.status()["cores"] == {"age_s": None, "items": []}
+
+
+def test_the_key_purchase_is_the_same_with_the_insignia_switch_on(tmp_path: Path) -> None:
+    # Dono, 22/12: "nao podemos comprar chaves com diamante, perderiamos dinheiro. patch 27 nao
+    # altera a compra de chaves". Mesmo mercado com e sem a chave: as mesmas buscas, na mesma
+    # ordem e só em ouro, e os mesmos pedidos; um pedido de chave em 💎 não conta como preço.
+    ogro = "Chave do Ogro Tirano"
+    asked = key_order(ogro, 195_000, 20, "lula")
+    diamond = {**asked, "id": "99002", "currency": "MARKET_CURRENCY_DIAMOND",
+               "unit_price": "199000"}  # fmt: skip
+    runs: list[tuple[list[str], list[str], Any]] = []
+    for n, on in enumerate((False, True)):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        w = build(folder)
+        study = priced(w, folder)
+        asyncio.run(w.flags.set(cores=on))
+        w.browser.vitrine = {
+            "Pedra de Encantamento": [stone(255_000, 212, "leozinho")],
+            ogro: [{**stone(3, 50, "isca"), "id": "77", "def_id": KEY_IDS[ogro], "name": ogro,
+                    "currency": "MARKET_CURRENCY_DIAMOND"}],
+        }  # fmt: skip
+        w.browser.order_rows = {ogro: [asked, diamond]}
+        asyncio.run(w.runner.tick())
+        chain = {f"{p}:{c}" for p in ("vitrine", "pedidos") for c in CORES}
+        rest = [c for c in w.browser.calls if c not in chain]
+        runs.append((rest, w.browser.both_coins, w.runner.status()["materials_info"]))
+        study.close()
+        w.ledger.close()
+    (before, coins_off, info_off), (after, coins_on, info_on) = runs
+    assert after == [*before, "open", "close"]  # a olhada das insígnias vem depois, à parte
+    # 1 de ouro acima do pedido em ouro; o de 199.000 em 💎 não entra na conta.
+    assert info_on == info_off and info_off["key_bids"] == {KEY_IDS[ogro]: 195_001}
+    assert [c for c in before if c.startswith("pedir:")]
+    assert not [c for c in after if c.startswith("comprar:")]
+    assert coins_off == []
+    assert {c.split(":")[1] for c in coins_on} == set(CORES)
+
+
+async def test_a_page_of_the_whole_market_is_not_the_insignia_reading(
+    studied: World, tmp_path: Path
+) -> None:
+    w = studied  # `vitrine` nula: a busca devolve a página do mercado inteiro
+    await w.flags.set(cores=True)
+    await w.runner.tick()
+    places = study_rows(tmp_path / "study.db", "SELECT DISTINCT place FROM item_reads")
+    assert places == [("pedido",)]
+    assert w.runner.status()["state"] == "sombra"
+
+
+async def test_an_interrupted_insignia_reading_does_not_stop_the_look(studied: World) -> None:
+    w = studied
+    await w.flags.set(cores=True)
+    original = w.browser.evaluate
+
+    async def breaks(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.SEARCH_ORDERS_JS:
+            raise PlaywrightError("Target closed")
+        return await original(script, arg, wait_s)
+
+    w.browser.evaluate = breaks  # type: ignore[method-assign]
+    await w.runner.tick()
+    assert w.runner.status()["state"] == "sombra" and w.browser.calls[-1] == "close"
+    assert not [m for m in events(w) if "interrompido" in m]
 
 
 async def test_without_the_history_tab_the_look_goes_on_with_the_book(

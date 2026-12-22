@@ -94,7 +94,10 @@ async def test_every_slot_shows_its_own_currency_card(world: Any) -> None:
     assert (card["diamonds"], card["gold"]) == (323, 38_516_201)
     assert {c["id"]: c["qty"] for c in card["items"]} == {
         "pedra-encantamento": 25,
+        "insignia-comandante": 0,
+        "insignia-marechal": 6,
         "nucleo-monarca": 1,
+        "nucleo-absoluto": 0,
     }
     assert card["market"] is None  # o jogo só manda as ordens com o mercado aberto
     assert 0 <= card["age_s"] <= 5
@@ -267,17 +270,20 @@ async def test_the_dungeons_stay_off_when_another_slot_took_the_turn(
     store = StateStore(tmp_path / "state-1.json")
     one = await slot(1, market=True, store=store)
     two = await slot(2)
-    await one.set_flags(True, True, materials=True)
+    await one.set_flags(True, True, materials=True, cores=True)
     await store.set_power(False)
+    assert not one.flags.flags.cores
     await two.set_flags(None, True)
     await store.set_power(True)
     flags = one.flags.flags
-    assert flags.market and flags.materials and not flags.dungeons and turn.holder() == 2
+    assert flags.market and flags.materials and flags.cores
+    assert not flags.dungeons and turn.holder() == 2
     messages = [e.message for e in store.events(2)]
     assert messages == ["Ficou desligada: masmorras (a vez é da instância 2)",
-                        "Rotinas religadas como estavam: mercado e chaves e pedras"]  # fmt: skip
+                        "Rotinas religadas como estavam: mercado, chaves e pedras e "
+                        "insígnias e núcleos"]  # fmt: skip
     # A lista já foi usada: desligar e religar com tudo desligado não religa nada.
-    await one.set_flags(False, None, materials=False)
+    await one.set_flags(False, None, materials=False, cores=False)
     await store.set_power(False)
     await store.set_power(True)
     assert not one.flags.flags.market and store.events(1)[0].message.startswith("Ligado")
@@ -288,6 +294,7 @@ async def test_a_routine_does_not_switch_on_with_the_keeper_off(world: Any) -> N
     one = await slot(1, market=True, on=False)
     for args, kwargs in (((True, None), {}), ((None, True), {}),
                          ((None, None), {"brain": True}),
+                         ((None, None), {"cores": True}),
                          ((None, None), {"brain_auto": True})):  # fmt: skip
         with pytest.raises(KeeperOff):
             await one.set_flags(*args, **kwargs)

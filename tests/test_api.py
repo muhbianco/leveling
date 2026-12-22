@@ -947,6 +947,7 @@ class FakeMarket:
         cards: bool | None = None,
         cards_target: str | None = None,
         materials: bool | None = None,
+        cores: bool | None = None,
     ) -> None:
         if cards is True and self.cards_refusal is not None:
             raise CardsBusy(self.cards_refusal)
@@ -970,7 +971,7 @@ class FakeMarket:
             if value is not None:
                 self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
-            v is not None for v in (market, gold_profit, brain, brain_auto, materials)
+            v is not None for v in (market, gold_profit, brain, brain_auto, materials, cores)
         ):
             raise RoutineUnavailable
         if self.keeper_off and any(v is True for v in (market, dungeons, brain, brain_auto)):
@@ -979,7 +980,8 @@ class FakeMarket:
             raise DungeonBusy(self.busy)
         for key, value in (("market", market), ("dungeons", dungeons),
                            ("gold_profit", gold_profit), ("brain", brain),
-                           ("brain_auto", brain_auto), ("materials", materials)):  # fmt: skip
+                           ("brain_auto", brain_auto), ("materials", materials),
+                           ("cores", cores)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value
 
@@ -1059,6 +1061,9 @@ def test_keys_and_stones_switch_and_cards_refused_with_the_hero_busy(
     runtime.market = market
     res = client.post("/api/routines", json={"materials": True}, headers=write(csrf))
     assert res.status_code == 200 and res.json()["flags"]["materials"] is True
+    # Insígnias e núcleos (22/12): chave própria, sem mexer na das chaves.
+    res = client.post("/api/routines", json={"cores": True}, headers=write(csrf))
+    assert res.json()["flags"]["cores"] is True and res.json()["flags"]["materials"] is True
     # Cartas com o herói na mina (20/12): 409 com o motivo, nada muda.
     market.cards_refusal = "o herói está na mina"
     res = client.post("/api/routines", json={"cards": True}, headers=write(csrf))
@@ -1067,8 +1072,9 @@ def test_keys_and_stones_switch_and_cards_refused_with_the_hero_busy(
     assert "cards" not in market.flags
     # Vaga sem mercado: a chave de chaves e pedras não existe lá.
     market.has_market = False
-    res = client.post("/api/routines", json={"materials": False}, headers=write(csrf))
-    assert res.status_code == 404
+    for key in ("materials", "cores"):
+        res = client.post("/api/routines", json={key: False}, headers=write(csrf))
+        assert res.status_code == 404
 
 
 def test_red_mine_switch_and_hour(client: TestClient, google: FakeGoogle, world: World) -> None:

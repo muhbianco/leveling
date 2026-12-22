@@ -220,6 +220,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Chaves e pedras** (`materials`, sub-rotina do mercado, só na vaga do dono; 20/12): chaves das
     4 masmorras de Pedra até 400 no total e a Pedra à venda, com a guarda (30% de cada entrada)
     na bolsa e preços pelo histórico de vendas (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
+  - **Insígnias e núcleos** (`cores`, outra sub-rotina do mercado, só na vaga do dono; 22/12): roda
+    junto com o Mercado e com Chaves e pedras. Por enquanto só acompanha os preços (ver "Insígnias e
+    núcleos" abaixo): não compra, não funde nem vende.
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
   - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
@@ -513,6 +516,19 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     o comprador, tirado de "Minhas vendas". Retenção de 60 dias. Se a gravação falhar, avisa uma vez
     e o trading segue. Relatório (só leitura, com o keeper no ar):
     `docker exec <container> python -m app.market.study_report --db /data/slots/1/study.db --days 7`.
+  - **Insígnias e núcleos (22/12, `core_report.py`; dono: "pescar insignias baratas no mercado pra
+    gerar nucleos e vender nucleos"):** também só coleta, com a chave própria (`cores`) e a do
+    Mercado ligadas. A compra de chaves não muda: segue só em ouro. Na Forja, 10 Insígnias de Comandante = 1
+    de Marechal, 10 de Marechal = 1 Núcleo do Monarca e 2 Núcleos do Monarca = 1 Absoluto, sem
+    chance de falha nem custo em ouro. A cada 30 min (~25 s) a olhada busca os 4 itens na vitrine
+    (todas as moedas, "Menor preço") e nos pedidos de compra, e o estudo segue cada anúncio e cada
+    pedido da 1ª à última vez vistos (`item_reads`, `item_orders`). O relatório cruza isso com as
+    vendas que a `tape` guarda desde 08/12: margem por dia pelos dois caminhos (10 Marechal ou 100
+    Comandante), vitrine contra pedido, quanto dá para
+    pescar a cada preço, a saída do núcleo e o teto da insígnia:
+    `docker exec <container> python -m app.market.core_report --db /data/slots/1/study.db --days 14`.
+    O painel mostra em Mercado o melhor preço de cada item na última olhada, e o Inventário, a
+    cadeia inteira (as duas insígnias e os dois núcleos).
   - **Confirmação:** cada post só entra no livro quando o jogo devolve a ordem criada (com id);
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.

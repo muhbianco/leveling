@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from app.market import currencies, model
@@ -18,23 +19,34 @@ def test_nothing_read_yet_shows_unknown_not_zero() -> None:
     feed, _ = feed_at()
     card = currencies.snapshot(feed.view, 1_000.0)
     assert card["diamonds"] is None and card["gold"] is None
-    assert [c["qty"] for c in card["items"] + card["mining"]] == [None] * 5
+    assert [c["qty"] for c in card["items"] + card["mining"]] == [None] * 8
     assert card["keys"] == {"total": None, "list": []}
     assert card["age_s"] is None
 
 
 def test_card_from_the_real_capture() -> None:
-    # Resumo de materiais de verdade (laboratório, 29/11): Pedra 25, Núcleo do Monarca 1 e as
-    # chaves de masmorra com quantidade (as zeradas vêm na lista e não aparecem).
+    # Resumo de materiais de verdade (laboratório, 29/11): Pedra 25, as insígnias e os núcleos (no
+    # painel desde 22/12; Marechal 6, Monarca 1, zero dos outros) e as chaves de masmorra com
+    # quantidade (as zeradas vêm na lista e não aparecem).
     feed, clock = feed_at()
     feed.on_frame(frame("character_patch_inventory"))
     card = currencies.snapshot(feed.view, clock[0] + 42)
     assert (card["diamonds"], card["gold"]) == (323, 38_516_201)
     assert {c["id"]: c["qty"] for c in card["items"]} == {
         "pedra-encantamento": 25,
+        "insignia-comandante": 0,
+        "insignia-marechal": 6,
         "nucleo-monarca": 1,
+        "nucleo-absoluto": 0,
     }
-    assert [c["name"] for c in card["items"]] == ["Pedra de Encantamento", "Núcleo do Monarca"]
+    assert [c["name"] for c in card["items"]] == [
+        "Pedra de Encantamento", "Insígnia de Comandante", "Insígnia de Marechal",
+        "Núcleo do Monarca", "Núcleo Absoluto",
+    ]  # fmt: skip
+    # Cada moeda do cartão tem a sua linha no painel (22/12: "o inventario ainda nao exibe").
+    html = (Path(currencies.__file__).parents[1] / "web" / "index.html").read_text("utf-8")
+    rows = card["items"] + card["mining"]
+    assert not [c["id"] for c in rows if f'id="coin-{c["id"]}"' not in html]
     # A mina é de dezembro: a captura de 29/11 não traz as pedras. Sem leitura, "—" e não zero.
     assert [(c["id"], c["qty"]) for c in card["mining"]] == [
         ("pedra-rubra", None),
@@ -94,7 +106,9 @@ def test_in_market_from_the_real_capture() -> None:
     feed.on_frame(frame("market_mine"))
     feed.on_frame(frame("market_my_orders"))
     held = currencies.snapshot(feed.view, clock[0] + 60)["market"]
-    assert (held["diamonds"], held["gold"], held["items"]) == (0, 0, [])
+    # A Insígnia de Comandante é moeda do cartão desde 22/12.
+    commander = {"id": "insignia-comandante", "name": "Insígnia de Comandante", "qty": 2}
+    assert (held["diamonds"], held["gold"], held["items"]) == (0, 0, [commander])
     assert held["listings"] == {"active": 4, "limit": 50} and held["age_s"] == 60
     rows = [(o["kind"], o["name"], o["qty"], o["unit"], o["currency"], o["robot"])
             for o in held["orders"]]  # fmt: skip

@@ -718,7 +718,7 @@ PROBE_FORMS_JS = """async ({until, orderItem, sellItems}) => {
 # ORDENAR em "Menor preço", e busca (`input.mkBuscaInput` + `button.mkBuscaBt`). `why` = "ordenado"
 # quando conseguiu ordenar: a 1ª página traz os mais baratos. Os cartões são `button.mkCard`
 # (.mkCardNome, .mkCardPreco, .mkCardPe com o vendedor).
-SEARCH_VITRINE_JS = """async ({name, until}) => {
+SEARCH_VITRINE_JS = """async ({name, coin, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
@@ -741,8 +741,13 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   }
   const todos = bs().find((x) => x.classList.contains('mkCat') && txt(x) === 'Todos');
   if (todos && !todos.classList.contains('on')) { todos.click(); await sl(400); }
-  const gold = [...w.querySelectorAll('button.mkSegMoeda')].find((b) => b.querySelector('img[alt="Ouro"]'));
-  if (gold && !gold.classList.contains('on')) { gold.click(); await sl(400); }
+  // MOEDA: "Ouro" pelo ícone; "Todas" (o estudo das insígnias e núcleos, vendidos em 💎 e em ouro)
+  // é o botão de texto do mesmo grupo, não o "Todas" das classes (`mkClasse`).
+  // Sempre procurado de novo: o clique redesenha o grupo.
+  const seg = () => (coin === 'Todas'
+    ? [...w.querySelectorAll('button.mkSegBt')].filter(vis).find((b) => txt(b) === 'Todas')
+    : [...w.querySelectorAll('button.mkSegMoeda')].find((b) => b.querySelector(`img[alt="${coin}"]`)));
+  if (seg() && !seg().classList.contains('on')) { seg().click(); await sl(400); }
   let sorted = false;
   for (const sel of [...w.querySelectorAll('select')].filter(vis)) {
     const opt = [...sel.options].find((o) => /^Menor pre[çc]o$/i.test(o.text.trim()));
@@ -762,7 +767,7 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   const go = w.querySelector('button.mkBuscaBt') || bs().find((x) => txt(x) === 'Buscar');
   if (go) go.click();
   await sl(800);
-  return {ok: true, why: sorted ? 'ordenado' : 'sem_ordem', detail: [gold && gold.classList.contains('on') ? 'ouro' : 'moeda?']};
+  return {ok: true, why: sorted ? 'ordenado' : 'sem_ordem', detail: [seg() && seg().classList.contains('on') ? coin : 'moeda?']};
 }"""
 
 # Comprar um anúncio da vitrine (só chave de Pedra abaixo do teto; G6). O cartão tem de ter o nome,
@@ -889,7 +894,7 @@ BUY_LISTING_JS = """async ({name, seller, quote, quantity, total, until}) => {
 }"""
 
 # Pedidos de compra abertos de todo mundo, buscando pelo nome do item.
-SEARCH_ORDERS_JS = """async ({name, until}) => {
+SEARCH_ORDERS_JS = """async ({name, both, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
@@ -904,8 +909,13 @@ SEARCH_ORDERS_JS = """async ({name, until}) => {
   if (!tab) return {ok: false, why: 'sem_aba'};
   tab.click();
   await sl(700);
-  const open = [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === 'Pedidos abertos');
+  const seg = (label) => [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === label);
+  const open = seg('Pedidos abertos');
   if (open) { open.click(); await sl(700); }
+  // Só o estudo das insígnias (22/12): o pedido pode ser em ouro ou em 💎, e a lista tem de trazer
+  // os dois (o padrão do jogo). A busca das chaves não mexe no filtro: chave é só em ouro.
+  const coins = both && seg('Ouro e diamante');
+  if (coins && !coins.classList.contains('on')) { coins.click(); await sl(400); }
   while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
   const inp = [...w.querySelectorAll('input[type="search"]')].find(vis);
   if (!inp) return {ok: false, why: 'sem_busca'};
@@ -1305,8 +1315,9 @@ class MarketUI:
     async def claim_mail(self) -> StepResult:
         return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)
 
-    async def search_vitrine(self, name: str) -> StepResult:
-        return await self._run(SEARCH_VITRINE_JS, {"name": name}, READ_BUDGET_S)
+    async def search_vitrine(self, name: str, coin: str = "Ouro") -> StepResult:
+        """Busca `name` em "Menor preço"; `coin`: "Ouro" (só anúncios em ouro) ou "Todas"."""
+        return await self._run(SEARCH_VITRINE_JS, {"name": name, "coin": coin}, READ_BUDGET_S)
 
     async def buy_listing(self, name: str, seller: str, unit: int, quantity: int) -> StepResult:
         """Compra `quantity` do anúncio de `seller` a `unit` cada (a busca da vitrine pelo nome
@@ -1315,8 +1326,10 @@ class MarketUI:
                "total": br_number(unit * quantity)}  # fmt: skip
         return await self._run(BUY_LISTING_JS, arg, ACT_BUDGET_S)
 
-    async def search_orders(self, name: str) -> StepResult:
-        return await self._run(SEARCH_ORDERS_JS, {"name": name}, READ_BUDGET_S)
+    async def search_orders(self, name: str, both: bool = False) -> StepResult:
+        """Busca `name` nos pedidos abertos de todo mundo; `both` garante ouro e 💎 na lista (as
+        insígnias e os núcleos). As chaves não usam: só se compram em ouro."""
+        return await self._run(SEARCH_ORDERS_JS, {"name": name, "both": both}, READ_BUDGET_S)
 
     async def my_orders(self) -> StepResult:
         return await self._run(MY_ORDERS_JS, {}, READ_BUDGET_S)

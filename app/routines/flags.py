@@ -1,7 +1,7 @@
-"""Chaves liga/desliga das rotinas do slot (mercado, chaves e pedras, masmorras, mina, cartas,
-lucro em ouro e o cérebro), gravadas em /data/slots/<n>/routines.json (600). Começam desligadas:
-ligar é sempre do dono, pelo painel. `resume` guarda as que o keeper desligado desligou junto, para
-religar como estavam quando ele volta (dono, 20/12)."""
+"""Chaves liga/desliga das rotinas do slot (mercado, chaves e pedras, insígnias e núcleos,
+masmorras, mina, cartas, lucro em ouro e o cérebro), gravadas em /data/slots/<n>/routines.json
+(600). Começam desligadas: ligar é sempre do dono, pelo painel. `resume` guarda as que o keeper
+desligado desligou junto, para religar como estavam quando ele volta (dono, 20/12)."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 # último (enche as esperas).
 ORES = ("rubra", "lunar", "ambar", "cristal")
 # As chaves que o keeper desligado desliga junto e que voltam como estavam quando ele religa.
-RESUMABLE = ("market", "materials", "dungeons", "mine", "mine_blue", "mine_gold", "cards", "brain",
-             "brain_auto")  # fmt: skip
+RESUMABLE = ("market", "materials", "cores", "dungeons", "mine", "mine_blue", "mine_gold", "cards",
+             "brain", "brain_auto")  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +77,10 @@ class Flags:
     # e venda de pedras" e "sub rotina do mercado, com toogle nova"): só na vaga do mercado, e só
     # roda com a chave Mercado ligada.
     materials: bool = False
+    # Insígnias e núcleos (22/12, dono: "é uma rotina de mercado também, vai ficar embaixo de uma
+    # toogle também. caso ativada, roda junto com mercado e compra de chaves"): só na vaga do
+    # mercado e com a chave Mercado ligada. Por enquanto só acompanha os preços (patch 27).
+    cores: bool = False
     # O que estava ligado quando o keeper desligou (dono, 20/12: "quando a gente religar a flag
     # central. é faça as flags religarem como estavam antes de desligar"): nomes de `RESUMABLE`.
     resume: tuple[str, ...] = ()
@@ -178,6 +182,7 @@ class FlagStore:
                 cards=raw.get("cards") is True,
                 cards_target=_cards_target(raw.get("cards_target")),
                 materials=raw.get("materials") is True,
+                cores=raw.get("cores") is True,
                 resume=_resume(raw.get("resume")),
             )
 
@@ -200,6 +205,7 @@ class FlagStore:
         cards: bool | None = None,
         cards_target: str | None = None,
         materials: bool | None = None,
+        cores: bool | None = None,
         resume: Sequence[str] | None = None,
     ) -> Flags:
         async with self._lock:
@@ -229,6 +235,7 @@ class FlagStore:
                 if cards_target is None
                 else _cards_target(cards_target),
                 materials=current.materials if materials is None else materials,
+                cores=current.cores if cores is None else cores,
                 resume=current.resume if resume is None else _resume(resume),
             )
             if updated != current:

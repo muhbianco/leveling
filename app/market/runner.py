@@ -29,7 +29,7 @@ import math
 import sqlite3
 import statistics
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -63,7 +63,7 @@ from app.market.model import (
     Side,
     Sold,
 )
-from app.market.study import MarketStudy
+from app.market.study import REQUEST, VITRINE, ItemOrder, MarketStudy
 from app.market.ui import TAB_EXCHANGE, TAB_HISTORY, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
 from app.reasons import explain, say
@@ -88,6 +88,9 @@ ORDER_LIMIT = 20  # pedidos de compra abertos por conta (MarketConfig.order_limi
 # olhada a cada 10 min. `tape_reads.gap` diz se 100 vendas não bastaram entre duas leituras.
 HISTORY_EVERY_S = 10 * 60.0
 HISTORY_WAIT_S = 8.0
+# Estudo das insígnias e núcleos (22/12): a vitrine e os pedidos dos 4 itens da cadeia, a cada
+# 30 min (8 buscas, uns 25 s com a tela).
+CORES_EVERY_S = 30 * 60.0
 GROWTH = 2.0
 # Post sem confirmação (estouro de tempo ou o jogo calado): o próximo ciclo procura a ordem em
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
@@ -146,6 +149,10 @@ class RunnerState:
     # Hora (epoch) da última leitura da vitrine de Pedra e chaves; a revisão diária do cérebro
     # espera uma leitura feita depois das 09:00 (01/12: sem ela, a revisão saiu sem os materiais).
     materials_read_at: float | None = None
+    # Insígnias e núcleos (22/12): o melhor preço de cada item na última olhada, por lugar e moeda
+    # (def_id -> {"vitrine_ouro": ..., "pedido_diamante": ...}), e a hora dela.
+    cores_prices: dict[str, dict[str, int | None]] = field(default_factory=dict)
+    cores_read_at: float | None = None
     last_mail_at: str | None = None
     mail_claims: int = 0
     best_ask: int | None = None
@@ -181,6 +188,7 @@ class MarketRunner:
         self._history_off = False
         self._tape_at = 0.0
         self._study_warned = False
+        self._cores_at = 0.0
         # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
         # aqui. O arquivo existindo, não roda de novo.
         self._probe_path = probe_path
@@ -333,6 +341,9 @@ class MarketRunner:
             self._key_hold = 0
             self.state.materials_notes = [MATERIALS_OFF]
             self.state.materials_info = {}
+        # Insígnias e núcleos (22/12): na chave dela, depois das chaves e pedras, sem mexer nelas.
+        if self._flags.flags.cores:
+            await self._watch_cores(self._clock())
         if self.live and self._probe_path is not None and not self._probe_path.exists():
             await self._probe_forms(self._probe_path)
         # Regra 15: carta no correio ou ordem nova no book = movimento, volta a 2 min; senão dobra.
@@ -536,11 +547,86 @@ class MarketRunner:
                 sales = [model.sale(x) for x in view.history]
                 await asyncio.to_thread(study.record_tape, view.history_at, sales)
         except (sqlite3.Error, OSError, ValueError) as exc:
-            logger.warning("market study write failed: %s", type(exc).__name__)
-            if not self._study_warned:
-                self._study_warned = True
-                await self._event(f"Estudo do mercado: não gravei ({type(exc).__name__}); o "
-                                  "trading segue igual")  # fmt: skip
+            await self._study_failed(exc)
+
+    async def _study_failed(self, exc: Exception) -> None:
+        logger.warning("market study write failed: %s", type(exc).__name__)
+        if not self._study_warned:
+            self._study_warned = True
+            await self._event(f"Estudo do mercado: não gravei ({type(exc).__name__}); o "
+                              "trading segue igual")  # fmt: skip
+
+    async def _watch_cores(self, now: float) -> None:
+        """Insígnias e núcleos (dono, 22/12): só leitura, com a chave dela, a cada 30 min. Lê na
+        vitrine (todas as moedas, "Menor preço") e nos pedidos abertos cada item da cadeia e grava
+        no `study.db`. Falhar aqui não estraga a olhada: o que não veio fica para a próxima."""
+        if self._study is None or now - self._cores_at < CORES_EVERY_S:
+            return
+        self._cores_at = now
+        try:
+            opened = await self._do("abrir o mercado", self._ui.open_market)
+            if not opened.ok:
+                logger.info("cores: market did not open (%s)", opened.why)
+                return
+            for def_id, name in model.CORE_ITEMS.items():
+                if not self._flags.flags.cores:  # desligada no meio da olhada
+                    break
+                await self._watch_item(self._study, def_id, name)
+        except (PlaywrightError, TimeoutError) as exc:
+            logger.info("cores: read interrupted at %s (%s)", self._step, type(exc).__name__)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            await self._study_failed(exc)
+        finally:
+            with contextlib.suppress(PlaywrightError, TimeoutError):
+                await self._ui.close_market()
+
+    async def _watch_item(self, study: MarketStudy, def_id: str, name: str) -> None:
+        view = self.feed.view
+        asked = self._clock()
+        search = functools.partial(self._ui.search_vitrine, name, "Todas")
+        step = await self._do(f"vitrine: {name}", search)
+        page = functools.partial(_page_for, view, asked, name)
+        if step.ok and await self._wait(page, min(self.data_wait_s, HISTORY_WAIT_S)):
+            # Sem as "só oferta" (não têm preço). Fora do "Menor preço", a página pode não trazer
+            # os mais baratos: conta como lista cortada, e nada dela some.
+            found = [
+                ItemOrder(x.id, x.currency, x.unit_price, x.quantity, x.seller, x.mine,
+                          x.created_ms, x.expires_ms)
+                for x in view.page
+                if x.active and x.kind == model.ITEM and x.def_id == def_id and not x.offer_only
+            ]  # fmt: skip
+            cut = view.page_total > len(view.page)
+            if step.why == "ordenado" or not cut:  # senão, o mais barato pode não ter vindo
+                self._note_prices(def_id, VITRINE, found, min)
+            await asyncio.to_thread(study.record_items, view.page_at, VITRINE, def_id, found, cut)
+        else:
+            logger.info("cores: vitrine %s did not arrive (%s)", name, step.why)
+        asked = self._clock()
+        step = await self._do(f"pedidos: {name}", functools.partial(
+            self._ui.search_orders, name, both=True))  # fmt: skip
+        page = functools.partial(_orders_for, view, asked, name)
+        if step.ok and await self._wait(page, min(self.data_wait_s, HISTORY_WAIT_S)):
+            wanted = [
+                ItemOrder(o.id, o.currency, o.unit_price, o.remaining, o.buyer, o.mine,
+                          o.created_ms, o.expires_ms)
+                for o in view.order_page if o.open and o.def_id == def_id and o.remaining > 0
+            ]  # fmt: skip
+            cut = view.order_page_total > len(view.order_page)
+            self._note_prices(def_id, REQUEST, wanted, max)
+            await asyncio.to_thread(study.record_items, view.order_page_at, REQUEST, def_id,
+                                    wanted, cut)  # fmt: skip
+        else:
+            logger.info("cores: requests for %s did not arrive (%s)", name, step.why)
+
+    def _note_prices(self, def_id: str, place: str, orders: Sequence[ItemOrder],
+                     best: Callable[[Iterable[int]], int]) -> None:  # fmt: skip
+        """O melhor preço dos outros jogadores nesta leitura, para o painel: o menor da vitrine ou
+        o maior dos pedidos, em cada moeda. O que não foi lido desta vez fica como estava."""
+        row = self.state.cores_prices.setdefault(def_id, {})
+        for currency, coin in ((model.GOLD, "ouro"), (model.DIAMOND, "diamante")):
+            units = [o.unit_price for o in orders if o.currency == currency and not o.mine]
+            row[f"{place}_{coin}"] = best(units) if units else None
+        self.state.cores_read_at = self._clock()
 
     async def _wait(self, ready: Callable[[], bool], seconds: float | None = None) -> bool:
         # Prazo no relógio monotônico do laço: o relógio de parede (injetável) mede o mercado,
@@ -1637,6 +1723,16 @@ class MarketRunner:
             "materials": {k: v for k, v in view.materials.items() if k in self._shown()},
             "materials_notes": s.materials_notes,
             "materials_info": s.materials_info,
+            "cores": {
+                "age_s": None
+                if s.cores_read_at is None
+                else max(0, round(self._clock() - s.cores_read_at)),
+                "items": [
+                    {"id": d, "name": name, **s.cores_prices[d]}
+                    for d, name in model.CORE_ITEMS.items()
+                    if d in s.cores_prices
+                ],
+            },
             # Painel lateral de moedas (08/12): só leitura do feed.
             "currencies": currencies.snapshot(view, self._clock(), self._owned),
             "feed": {
@@ -1747,6 +1843,12 @@ def _page_for(view: Any, at: float, name: str) -> bool:
 def _after(view: Any, at: float) -> bool:
     """A busca de pedidos voltou depois de `at`?"""
     return bool(view.order_page_at >= at)
+
+
+def _orders_for(view: Any, at: float, name: str) -> bool:
+    """Chegou, depois de `at`, a página de pedidos da busca de `name` (a lista sem o filtro, que o
+    jogo manda ao abrir a aba, não vale)."""
+    return _after(view, at) and all(_is_for(o, name) for o in view.order_page)
 
 
 def _br(value: int) -> str:

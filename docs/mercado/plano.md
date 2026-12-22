@@ -1241,6 +1241,38 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
     ou com o motivo da falha. Motivo: em 01/12 o preço da Pedra sumiu por horas e não dava para
     saber se a vitrine estava vazia ou se a busca falhava.
 
+### Insígnias e núcleos: o levantamento de 22/12 (só coleta por enquanto)
+
+Dono, 22/12: "nossa missao é pescar insignias baratas no mercado pra gerar nucleos e vender nucleos
+que está custando 40dd em media [...] avalie tanto a vitrine como tbm os pedidos de compras".
+Lido na tela da vaga 1, entre 16:25 e 16:40:
+
+- **Fusão** (Forja → Fundir → "Trocar insígnias"): 10 Comandante = 1 Marechal; 10 Marechal = 1
+  Núcleo do Monarca; 2 Núcleos do Monarca = 1 Núcleo Absoluto. Sem chance de falha nem custo.
+- **Vitrine:** Marechal a 4.699.999 (22), 4.750.000 (28) e 4.760.000 (17) de ouro, e a 5 e 6 💎;
+  Comandante de 413.821 a 434.222 (~200); Núcleo a 43 💎 (6), 45 e 48, e a 64 a 66 mi de ouro;
+  Absoluto a 150 e 160 💎.
+- **Pedidos abertos:** Marechal a 3.500.000 (5), 1.721.000 (10) e 1.720.000 (15); Comandante a
+  108.000 (50); Núcleo a 21 mi, 20 mi e 24 💎. O jogo aceita pedido em ouro ou em 💎.
+- **30 dias, pelo formulário "Novo pedido":** Marechal em ouro 1.063 vendas (mediana 4,625 mi), em
+  💎 232 (mediana 7); Núcleo em 💎 402 (mediana 61), Absoluto em 💎 11 (mediana 65).
+- **Câmbio:** 1 💎 compra a 1,699 mi e vende a ~1,62 mi (em 08/12, 0,71 mi).
+- **Conta:** 10 Marechal da vitrine custam 47 mi (29 💎); o núcleo a 42 rende 37 💎, ~60 mi: +28%.
+  A insígnia ficou parada em ouro enquanto o ouro perdeu valor; o núcleo em 💎 vem caindo atrás.
+  Com a insígnia a 4,7 mi, a conta empata com o núcleo a ~33 💎.
+- **Chave própria (dono, 22/12: "SIM, CHAVE PROPRIA"):** "Insígnias e núcleos" (`cores`), embaixo
+  de Chaves e pedras, desligada até o dono ligar; roda com a chave Mercado ligada, depois das
+  chaves e pedras.
+- **Chave só em ouro (dono, 22/12: "nao podemos comprar chaves com diamante, perderiamos
+  dinheiro"):** a busca e a compra das chaves ficam como eram; só a olhada das insígnias confere que
+  os pedidos em 💎 estão na lista (o filtro do jogo já abre em "Ouro e diamante").
+- **O caminho pelo Comandante entra na conta (dono, 22/12):** 100 Comandante fazem o mesmo núcleo.
+  Nos 3 dias até 22/12 saíram a 0,19 mi em pedido (150) e a 0,35 mi na vitrine (82); o Marechal, a
+  4,57 mi na vitrine (205) e a 2 💎 ou 1,5 a 3,5 mi em pedido (136). O núcleo saiu a 35 💎 na
+  mediana da vitrine, não a 40.
+- **O que falta saber (o estudo responde):** quantos núcleos saem por dia nos preços de agora, a
+  queda dia a dia, quanto tempo um anúncio espera e quantas insígnias caem em pedido e a quanto.
+
 ### F2c — Depois do estudo do mercado (13/12)
 
 Pedido do dono (13/12): "ao invés de só colocar ordem, começar a encher as ordens dos outros

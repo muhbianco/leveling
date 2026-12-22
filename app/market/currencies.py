@@ -1,6 +1,8 @@
 """Moedas do jogo no painel lateral do keeper (dono, 08/12/2026: "um painel novo ... que vai ficar
 na lateral" com diamante, ouro, Pedra de Encantamento, Núcleo do Monarca, as pedras da mineração —
-rubra, âmbar e lunar — e as chaves).
+rubra, âmbar e lunar — e as chaves). As insígnias e os núcleos entraram em 22/12 (dono: "é uma
+currency importante tbm" e "o inventario ainda nao exibe as currencys novas"): a cadeia inteira,
+de `model.CORE_ITEMS`.
 
 Só leitura do que o feed já decodifica na vaga do mercado: a carteira e os materiais do
 `character_state`/`character_patch` e as entregas da mochila (`inventory_delta`). Nada novo vai ao
@@ -22,8 +24,7 @@ from app.market import model
 if TYPE_CHECKING:
     from app.market.feed import MarketView
 
-CORE = "nucleo-monarca"
-ITEMS: Mapping[str, str] = {model.STONE: model.STONE_NAME, CORE: "Núcleo do Monarca"}
+ITEMS: Mapping[str, str] = {model.STONE: model.STONE_NAME, **model.CORE_ITEMS}
 MINING: Mapping[str, str] = {
     "pedra-rubra": "Pedra Rubra",
     "ambar-profundo": "Âmbar Profundo",
@@ -31,7 +32,7 @@ MINING: Mapping[str, str] = {
 }
 # Só do painel: o feed também os segue nas entregas da mochila e não os esquece quando o resumo de
 # materiais vem sem eles. A Pedra e as chaves ficam como o mercado sempre leu (fora daqui).
-PANEL_ONLY = frozenset({CORE, *MINING})
+PANEL_ONLY = frozenset({*model.CORE_ITEMS, *MINING})
 KEY_PREFIX = "chave-"
 # Nome de cada chave sem o "Chave do/da" (cabe na lateral). Chave nova do jogo: o nome sai do id.
 KEY_NAMES: Mapping[str, str] = {
@@ -124,8 +125,8 @@ def in_market(view: MarketView, now: float, owned: Owned) -> dict[str, Any] | No
                        qty=exchange.diamonds, unit=exchange.gold // exchange.diamonds,
                        total=exchange.gold, currency="ouro")  # fmt: skip
         else:
-            # No resumo só o que é moeda do cartão (Pedra, Núcleo, pedras da mina); o resto
-            # (essência, insígnia, sombra) aparece só na lista de ordens.
+            # No resumo só o que é moeda do cartão (Pedra, insígnias, núcleos, pedras da mina); o
+            # resto (essência, sombra) aparece só na lista de ordens.
             if x.def_id in ITEMS or x.def_id in MINING:
                 items[x.def_id] = items.get(x.def_id, 0) + x.quantity
             row.update(kind="anuncio", name=x.name or _name(x.def_id, ""), qty=x.quantity,

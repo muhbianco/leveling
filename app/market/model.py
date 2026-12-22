@@ -35,6 +35,17 @@ STONE_KEYS: Mapping[str, str] = {
     "chave-colosso-glacial": "Chave do Colosso Glacial",
 }
 TRACKED_MATERIALS = frozenset({STONE, *STONE_KEYS})
+# A cadeia das insígnias (dono, 22/12: "a insignia do marechal é um material que tu junta 10, funde,
+# e gera um nucleo do monarca"). Lida na Forja → Fundir → "Trocar insígnias" em 22/12, sem chance de
+# falha nem custo em ouro: 10 Comandante = 1 Marechal, 10 Marechal = 1 Núcleo do Monarca, 2 Núcleos
+# do Monarca = 1 Núcleo Absoluto. Seguidos com a chave Insígnias e núcleos
+# (`runner._watch_cores`) e no cartão de moedas.
+CORE_ITEMS: Mapping[str, str] = {
+    "insignia-comandante": "Insígnia de Comandante",
+    "insignia-marechal": "Insígnia de Marechal",
+    "nucleo-monarca": "Núcleo do Monarca",
+    "nucleo-absoluto": "Núcleo Absoluto",
+}
 
 
 def as_int(value: Any) -> int:

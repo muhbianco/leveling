@@ -641,9 +641,26 @@ function materialsText(info, notes) {
   return parts.join(" · ") || n.join(" · ") || "—";
 }
 
+// Insígnias e núcleos (22/12): o melhor preço de cada item na última olhada. Vitrine é o mais
+// barato à venda; pedido, o que mais paga.
+function coresText(cores, on) {
+  const items = (cores && cores.items) || [];
+  if (!on) return "chave Insígnias e núcleos desligada";
+  if (!items.length) return "esperando a primeira olhada (roda com o Mercado ligado, a cada 30 min)";
+  const price = (it, place) => {
+    const gold = it[`${place}_ouro`];
+    const diamond = it[`${place}_diamante`];
+    const both = [gold ? fmtInt(gold) : "", diamond ? `${fmtInt(diamond)} 💎` : ""].filter(Boolean);
+    return both.join(" ou ") || "ninguém";
+  };
+  const rows = items.map((it) => `${it.name}: vitrine ${price(it, "vitrine")}, pedido ${price(it, "pedido")}`);
+  return [...rows, `Lido ${fmtSeconds(cores.age_s)}.`].join("\n"); // um item por linha (CSS)
+}
+
 const ROUTINE_SWITCHES = [
   "routine-market",
   "routine-materials",
+  "routine-cores",
   "routine-dungeons",
   "routine-mine",
   "routine-mine-blue",
@@ -685,6 +702,7 @@ function mineLive() {
 const ROUTINE_ANCHORS = {
   market: "routine-market",
   materials: "routine-materials",
+  cores: "routine-cores",
   dungeons: "dungeon-turn",
   mine: "routine-mine",
   mine_blue: "routine-mine-blue",
@@ -1206,7 +1224,13 @@ function renderCurrencies(c) {
 
 // No mercado (dono, 15/12: "não consigo ver a currency que está dentro do mercado nem as ordens
 // que estão abertas"): o que as ordens seguram e a lista delas, do que o jogo mandou.
-const HELD_ITEM_CLASS = { "pedra-encantamento": "c-stone" };
+const HELD_ITEM_CLASS = {
+  "pedra-encantamento": "c-stone",
+  "insignia-comandante": "c-commander",
+  "insignia-marechal": "c-marshal",
+  "nucleo-monarca": "c-core",
+  "nucleo-absoluto": "c-absolute",
+};
 const fmtWhen = (ms) =>
   ms ? new Date(ms).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 function heldRow(cls, name, qty, where) {
@@ -1291,6 +1315,7 @@ async function refreshMarket() {
     lastMine = m.mine || null;
     setToggle("routine-market", current.routines.market);
     setToggle("routine-materials", !!current.routines.materials);
+    setToggle("routine-cores", !!current.routines.cores);
     setToggle("routine-dungeons", current.routines.dungeons);
     setToggle("routine-mine", !!current.routines.mine);
     setToggle("routine-mine-blue", !!current.routines.mine_blue);
@@ -1347,6 +1372,7 @@ async function refreshMarket() {
     );
     $("market-materials").textContent = mats.length ? mats.join(" · ") : "—";
     $("market-mat-notes").textContent = materialsText(m.materials_info, m.materials_notes);
+    $("market-cores").textContent = coresText(m.cores, !!current.routines.cores);
     $("market-profit").textContent = m.profit
       ? `${fmtInt(m.profit.gold)} ouro em ${fmtInt(m.profit.cycles)} ciclos`
       : "—";
@@ -1562,6 +1588,10 @@ document.addEventListener("DOMContentLoaded", () => {
   $("routine-materials").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.materials);
     setRoutine("materials", on);
+  });
+  $("routine-cores").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.cores);
+    setRoutine("cores", on);
   });
   $("routine-cards").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.cards);

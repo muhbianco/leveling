@@ -30,9 +30,23 @@
         <li class="coin c-stone"><span class="dot"></span>
           <span class="coin-name">Pedra de Encantamento</span>
           <span class="coin-qty" id="coin-pedra-encantamento">—</span></li>
+      </ul>
+      <!-- A cadeia da Forja (dono, 22/12): 10 Comandante = 1 Marechal, 10 Marechal = 1 Núcleo do
+           Monarca, 2 Núcleos do Monarca = 1 Absoluto. -->
+      <h3>Insígnias e núcleos</h3>
+      <ul class="coins">
+        <li class="coin c-commander"><span class="dot"></span>
+          <span class="coin-name">Insígnia de Comandante</span>
+          <span class="coin-qty" id="coin-insignia-comandante">—</span></li>
+        <li class="coin c-marshal"><span class="dot"></span>
+          <span class="coin-name">Insígnia de Marechal</span>
+          <span class="coin-qty" id="coin-insignia-marechal">—</span></li>
         <li class="coin c-core"><span class="dot"></span>
           <span class="coin-name">Núcleo do Monarca</span>
           <span class="coin-qty" id="coin-nucleo-monarca">—</span></li>
+        <li class="coin c-absolute"><span class="dot"></span>
+          <span class="coin-name">Núcleo Absoluto</span>
+          <span class="coin-qty" id="coin-nucleo-absoluto">—</span></li>
       </ul>
       <h3>Mineração</h3>
       <ul class="coins">
@@ -122,6 +136,12 @@
           <button type="button" id="routine-materials" class="toggle market-only" aria-pressed="false"
                   title="Com o Mercado ligado: compra as 4 chaves de Pedra até 400 (bolsa + pedidos) e vende a Pedra deixando 30% na bolsa, com preços pelo histórico de vendas">
             <span class="knob"></span><span class="label">Chaves e pedras</span>
+          </button>
+          <!-- Insígnias e núcleos (22/12, dono: "vai ficar embaixo de uma toogle também"): roda com
+               a chave Mercado ligada, junto com Chaves e pedras. -->
+          <button type="button" id="routine-cores" class="toggle market-only" aria-pressed="false"
+                  title="Com o Mercado ligado: a cada 30 min lê os preços das insígnias e dos núcleos na vitrine e nos pedidos. Por enquanto só acompanha: não compra, não funde nem vende">
+            <span class="knob"></span><span class="label">Insígnias e núcleos</span>
           </button>
           <button type="button" id="routine-dungeons" class="toggle" aria-pressed="false">
             <span class="knob"></span><span class="label">Masmorras</span>
@@ -292,6 +312,7 @@
           <div><dt>Preço do 💎 (3 dias)</dt><dd id="market-trend">—</dd></div>
           <div><dt>Pedras e chaves</dt><dd id="market-materials">—</dd></div>
           <div class="wide"><dt>Chaves e pedras</dt><dd id="market-mat-notes">—</dd></div>
+          <div class="wide"><dt>Insígnias e núcleos (só acompanha os preços)</dt><dd id="market-cores">—</dd></div>
           <div><dt>Lucro (ciclos fechados)</dt><dd id="market-profit">—</dd></div>
           <div><dt>Câmbio fora do livro</dt><dd id="market-untracked">—</dd></div>
         </dl>

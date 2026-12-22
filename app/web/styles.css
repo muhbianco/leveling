@@ -295,6 +295,9 @@ body.login .card.access-card { max-width: 440px; }
 :root {
   --c-stone: #b16cf0;
   --c-core: #5b2bb5;
+  --c-commander: #8a9a5b;
+  --c-marshal: #d9922e;
+  --c-absolute: #c2378f;
   --c-ruby: #d6303a;
   --c-amber: #e07a10;
   --c-lunar: #8fa6e8;
@@ -319,6 +322,9 @@ body.login .card.access-card { max-width: 440px; }
 .coin.c-gold { --c: var(--gold); }
 .coin.c-stone { --c: var(--c-stone); }
 .coin.c-core { --c: var(--c-core); }
+.coin.c-commander { --c: var(--c-commander); }
+.coin.c-marshal { --c: var(--c-marshal); }
+.coin.c-absolute { --c: var(--c-absolute); }
 .coin.c-ruby { --c: var(--c-ruby); }
 .coin.c-amber { --c: var(--c-amber); }
 .coin.c-lunar { --c: var(--c-lunar); }
@@ -518,6 +524,7 @@ body.ux {
   background:var(--bg);color:var(--text);border:1px solid var(--line);
 }
 .ux #routines-off {margin-bottom:14px}
+.ux #market-cores {white-space:pre-line}
 
 /* Identidade visual do Keeper */
 .ux .line-icon {width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}

@@ -91,6 +91,7 @@ class MarketView:
     page_total: int = 0  # anúncios que a busca achou (a página traz até `page_size`)
     order_page: tuple[BuyOrder, ...] = ()
     order_page_at: float = 0.0
+    order_page_total: int = 0  # pedidos que a busca achou (a página traz até 24)
 
 
 class MarketFeed:
@@ -271,6 +272,7 @@ class MarketFeed:
             )
         if "order_page" in raw:
             v.order_page = tuple(model.buy_order(x) for x in raw["order_page"].get("orders", []))
+            v.order_page_total = model.as_int(raw["order_page"].get("total")) or len(v.order_page)
             v.order_page_at = now
         if "created" in raw and "listing" in raw["created"]:
             self._push(now, model.ListingCreated(model.listing(raw["created"]["listing"])))
