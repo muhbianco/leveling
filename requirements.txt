@@ -1,4 +1,8 @@
-fastapi==0.141.1
+fastapi==0.165.2
+# Fixada junto do fastapi: ele aceita qualquer uma, e a 1.10 tinha três falhas (12/2026).
+starlette==1.11.2
+# O fastapi importa esta ao subir (telemetria, desligada): sem versão fixa, um build futuro podia não subir.
+opentelemetry-api==1.46.2
 uvicorn[standard]==0.52.0
 pydantic==2.13.4
 pydantic-settings==2.14.2
