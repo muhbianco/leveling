@@ -34,9 +34,12 @@ PAUSE_DAY_MAX_H = 12
 DAY_S = 24 * HOUR_S
 CEILING_HOURS = (1, 12)
 PIVOT_HOURS = 12
-KEY_CEILING_RANGE = (0.50, materials.KEY_CEILING_SHARE)
-# Piso do pedido de chave: fração do preço das chaves pelo histórico (20/12).
-KEY_FISH_RANGE = (0.60, 0.95)
+# Teto da chave, fração da Pedra (24/12): do preço de 1 Pedra ao empate. O planejador ainda segura
+# o teto em 90.000 (`materials.prices`): sob o que as chaves custam, o robô não compra nenhuma, como
+# em 21-24/12.
+KEY_CEILING_RANGE = (1.0, materials.KEY_CEILING_SHARE)
+# Pedido de chave: fração de `materials.KEY_BID` (24/12; até ali, do preço das chaves).
+KEY_BID_RANGE = (0.90, materials.KEY_BID_SHARE)
 # Fração do ouro total que as chaves podem segurar (20/12; 1,0 = chaves primeiro até as 400).
 KEY_GOLD_RANGE = (0.05, 1.0)
 KEY_GOLD_SHARE = 1.0
@@ -71,8 +74,8 @@ class Pivo(BaseModel):
     perda_max: float
 
 
-# Teto (fração da Pedra), piso do pedido (fração do preço das chaves) e a fatia do ouro total que
-# as chaves podem segurar. `ouro_fracao` vai obrigatório no esquema da API (`client.SCHEMA`); o
+# Teto (fração da Pedra), preço do pedido (`pesca_fracao`, fração de 90.000) e a fatia do ouro total
+# que as chaves podem segurar. `ouro_fracao` vai obrigatório no esquema da API (`client.SCHEMA`); o
 # padrão é só para os conselhos gravados antes de 20/12.
 class Chaves(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -109,7 +112,7 @@ class BrainKnobs:
     exchange: engine.Knobs = field(default_factory=engine.Knobs)
     fresh_ceiling: int | None = None
     key_ceiling_share: float = materials.KEY_CEILING_SHARE
-    key_fish_share: float = materials.KEY_FISH_SHARE
+    key_bid_share: float = materials.KEY_BID_SHARE
     key_gold_share: float = KEY_GOLD_SHARE
 
     @property
@@ -223,12 +226,13 @@ def to_rows(
         ceiling = _clamp(c.teto_fracao, KEY_CEILING_RANGE)
         if ceiling != c.teto_fracao:
             cut.append(f"chaves cortadas para teto {ceiling:.3f}")
-        add("chave_teto", "", ceiling, hours)
-        # Piso do pedido e o ouro das chaves (20/12): de volta ao efeito, com faixas novas.
-        fish = _clamp(c.pesca_fracao, KEY_FISH_RANGE)
-        if fish != c.pesca_fracao:
-            cut.append(f"piso do pedido de chave cortado para {fish:.2f}")
-        add("chave_pesca", "", fish, hours)
+        # Nomes novos em 24/12: os ajustes gravados antes eram frações de outra conta ("chave_teto"
+        # até 0,818 da Pedra, "chave_pesca" do preço das chaves) e não podem valer nesta.
+        add("chave_empate", "", ceiling, hours)
+        bid = _clamp(c.pesca_fracao, KEY_BID_RANGE)
+        if bid != c.pesca_fracao:
+            cut.append(f"preço do pedido de chave cortado para {bid:.0%}")
+        add("chave_pedido", "", bid, hours)
         gold = _clamp(c.ouro_fracao, KEY_GOLD_RANGE)
         if gold != c.ouro_fracao:
             cut.append(f"ouro das chaves cortado para {gold:.0%}")
@@ -264,8 +268,8 @@ def knobs_at(rows: Sequence[KnobRow], now: float) -> BrainKnobs:
     return BrainKnobs(
         exchange=exchange,
         fresh_ceiling=None if ceiling is None else int(ceiling),
-        key_ceiling_share=values.get("chave_teto", materials.KEY_CEILING_SHARE),
-        key_fish_share=values.get("chave_pesca", materials.KEY_FISH_SHARE),
+        key_ceiling_share=values.get("chave_empate", materials.KEY_CEILING_SHARE),
+        key_bid_share=values.get("chave_pedido", materials.KEY_BID_SHARE),
         key_gold_share=values.get("chave_ouro", KEY_GOLD_SHARE),
     )
 
@@ -294,8 +298,8 @@ def describe(advice: Advice) -> list[str]:
         )
     if advice.chaves is not None:
         c = advice.chaves
-        out.append(f"chaves: teto {c.teto_fracao:.3f} da Pedra, pedido a partir de "
-                   f"{c.pesca_fracao:.0%} do preço das chaves, até {c.ouro_fracao:.0%} do ouro, "
+        out.append(f"chaves: teto {c.teto_fracao:.3f} da Pedra, pedido a "
+                   f"{c.pesca_fracao:.0%} do preço padrão, até {c.ouro_fracao:.0%} do ouro, "
                    f"por {c.horas} h")  # fmt: skip
     return out
 
@@ -312,10 +316,12 @@ def describe_rows(rows: Sequence[KnobRow]) -> list[str]:
             )
         elif r.kind == "teto_compra" and r.value is not None:
             out.append(f"teto de compra nova {int(r.value):,}".replace(",", "."))
-        elif r.kind == "chave_teto" and r.value is not None:
+        elif r.kind in ("chave_teto", "chave_pesca"):
+            continue  # de antes de 24/12: sem efeito
+        elif r.kind == "chave_empate" and r.value is not None:
             out.append(f"teto da chave {r.value:.3f} da Pedra")
-        elif r.kind == "chave_pesca" and r.value is not None:
-            out.append(f"pedido de chave a partir de {r.value:.0%} do preço das chaves")
+        elif r.kind == "chave_pedido" and r.value is not None:
+            out.append(f"pedido de chave a {r.value:.0%} do preço padrão")
         elif r.kind == "chave_ouro" and r.value is not None:
             out.append(f"chaves com até {r.value:.0%} do ouro")
         elif r.value is not None:

@@ -783,8 +783,8 @@ Testada com casos de borda, nunca desligável pelo brain:
 - **G2** Recompra ≤ teto. Única exceção: pivô de compra pela seção 4b (≤ 3% acima, 2 lotes/dia).
 - **G3** Nenhuma ação gasta mais do que o saldo livre, garantias incluídas. Sem base desde
   03/12, o saldo livre é a carteira inteira (antes: o que passava de 100💎 + 30M de ouro).
-- **G4** Chave só até o teto pelo piso (preço da pedra de agora). Bolsa + pedidos do robô ≤
-  200 chaves, as 4 somadas (seção 4b).
+- **G4** Chave só até o teto (o empate pela Pedra de agora, até 100.000). Bolsa + pedidos do robô ≤
+  400 chaves, as 4 somadas (seção 4b).
 - **G5** Cancelar só `listing_id`/`order_id` que o robô criou (gravado no livro na hora do
   `MarketCreated`). Tudo o mais em "Minhas vendas" é do dono.
 - **G6** A única compra de ordem alheia que o código tem é anúncio de vitrine das 4 chaves de
@@ -1241,6 +1241,30 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
     ou com o motivo da falha. Motivo: em 01/12 o preço da Pedra sumiu por horas e não dava para
     saber se a vitrine estava vazia ou se a busca falhava.
 
+### Chaves: o estudo de 24/12 (substitui o teto de 0,818 × Pedra e a pesca)
+
+Dono, 24/12: "não estamos conseguindo pescar chave nenhum nesse valor... veja o historico de vendas e
+veja quão agressivo precisamos ser. vou reforçar, antes de automatizar isso no keeper, manualmente eu
+conseguia comprar chave a 90k cada..." e, depois da proposta, "Sim, implementa".
+
+- **Onde a chave sai (vitrine, 14 dias, sem repasse entre amigos):** 0 abaixo de 88.000; 1.051 a
+  88-90 mil; 1.360 a 90-100 mil; 236 a 100-115 mil; 2.681 acima. Em pedido, uns 8 momentos de venda
+  em 16 dias. As compras do dono a ~90 mil (770 Ogros em 17-18/12) foram quase todas na vitrine.
+- **Quanto a chave rende:** 0 ou 3 Pedras (o pacote é garantido na 3ª vitória seca), 1,297 na média
+  de 1.990 corridas (Ogro 1,31, Matriarca 1,21, Colosso 1,31; do Minotauro só 2). Com a taxa de
+  10%, empata em 1,167 × Pedra. Conta com as pedras da guarda pelo preço cheio; só com as vendidas
+  (70%), o caixa empata em 0,82 × Pedra.
+- **Por que não comprava:** teto de 0,818 × 89.000 = 72.802; anúncio dentro do teto ignorado com as
+  400 cobertas por pedidos; e o ouro (o das vendas de cristal fica para as recompras).
+- **Regra:** no README, "Preço das chaves". 100.000 e 90.000 são escolhas do dono, não do robô.
+- **Recusado na revisão:** teto só pelas medianas (com as compras a 90 mil saindo da janela, iria a
+  134 mil em 25/12); pedido em escada automática até 100%; seguir pedido de 5 chaves (cobrir por 1
+  deixa o rival nos levar ao teto e vender para nós); referência rápida de 12 h.
+- **O que não dá para prometer:** no replay dos 16 dias, 78% das chaves vieram de dois momentos
+  (17 e 23/12); dia comum, 15 a 28. Os parâmetros foram testados nos mesmos dias em que saíram.
+- **Risco:** 400 chaves a 100.000 perdem 2,6 mi com a Pedra a 80.000 e 11,9 mi a 60.000 (sem
+  precedente na fita).
+
 ### Insígnias e núcleos: o levantamento de 22/12 (só coleta por enquanto)
 
 Dono, 22/12: "nossa missao é pescar insignias baratas no mercado pra gerar nucleos e vender nucleos
@@ -1347,7 +1371,7 @@ Código em `app/brain/`:
   - cortes no código;
   - o motor lê `engine.Knobs` (padrão = constantes de antes);
   - o teto de compra nova entra no `fresh_ceiling` (o menor vale; a trava confere o mesmo);
-  - as chaves usam frações do preço da Pedra (no máximo 0,818).
+  - as chaves usam frações do preço da Pedra (de 1,0 a 1,167, até 100.000; desde 24/12).
 - **Modo conselho:** com a chave "Aplicar sozinho" desligada, o ajuste espera o "Aplicar" no
   painel e vence em 6 h. "Desfazer ajustes" volta o motor ao padrão.
 - **Teto:** antes de cada chamada, o gasto medido do dia e do mês (fuso do Brasil) mais US$ 0,25

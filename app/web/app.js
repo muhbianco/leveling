@@ -621,7 +621,9 @@ function materialsText(info, notes) {
   if (!info || !Object.keys(info).length) return n.length ? n.join(" · ") : "—";
   const parts = [];
   if (info.stone_ref) {
-    parts.push(`Pedra vendida a ${fmtInt(info.stone_ref)} (piso ${fmtInt(info.stone_floor || 0)})`);
+    const day = info.stone_day ? ` em 72 h e ${fmtInt(info.stone_day)} no dia` : "";
+    const cap = info.stone_cap ? ` a ${fmtInt(info.stone_cap)}` : "";
+    parts.push(`Pedra vendida a ${fmtInt(info.stone_ref)}${day} (anúncio de ${fmtInt(info.stone_floor || 0)}${cap})`);
   }
   // A guarda das pedras (21/12): cresce 30% de cada entrada e não vai à venda.
   if (info.stones !== null && info.stones !== undefined) {
@@ -632,7 +634,10 @@ function materialsText(info, notes) {
   }
   if (info.key_ceiling) {
     const ref = info.key_ref ? `chave vendida a ${fmtInt(info.key_ref)}, ` : "";
-    parts.push(`${ref}pedido a partir de ${fmtInt(info.key_floor || 0)}, teto ${fmtInt(info.key_ceiling)}`);
+    parts.push(`${ref}pedido a ${fmtInt(info.key_request || 0)}, na vitrine até ${fmtInt(info.key_ceiling)}`);
+    // Os pedidos dos outros não mudam o nosso preço; mostram quem está na frente.
+    const rival = Math.max(0, ...Object.values(info.key_rivals || {}));
+    if (rival) parts.push(`maior pedido de outro jogador ${fmtInt(rival)}`);
   }
   if (info.keys !== null && info.keys !== undefined) {
     parts.push(`${fmtInt(info.keys)} chaves + ${fmtInt(info.keys_coming || 0)} pedidas de ${fmtInt(info.key_target)}`);

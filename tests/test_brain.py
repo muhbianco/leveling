@@ -67,10 +67,10 @@ def test_rows_are_clamped_to_the_plan_ranges() -> None:
     assert ("linha_isca", "") not in by  # NaN some
     assert by[("pausa", "compra")].until == NOW + 12 * HOUR
     assert by[("teto_compra", "")].value == 861_750  # ±14,9% do meio
-    assert by[("chave_teto", "")].value == pytest.approx(0.818)
-    # 20/12: o piso do pedido (pesca) e o ouro das chaves voltam a valer, cortados nas faixas; o
+    # 24/12: o teto vai de 1,0 ao empate (1,167 da Pedra) e o pedido, de 0,90 a 1,0 de 90.000; o
     # conselho gravado antes de `ouro_fracao` vale com o padrão (1,0 = chaves primeiro).
-    assert by[("chave_pesca", "")].value == pytest.approx(0.60)
+    assert by[("chave_empate", "")].value == pytest.approx(1.0)
+    assert by[("chave_pedido", "")].value == pytest.approx(0.90)
     assert by[("chave_ouro", "")].value == pytest.approx(1.0)
     assert any("degrau_escada 0.2 cortado" in c for c in cut)
     assert any("linha_isca: valor inválido" in c for c in cut)
@@ -156,12 +156,20 @@ def test_the_key_knobs_reach_the_materials_and_the_schema_asks_for_all_of_them()
     # Dono, 20/12: "usar as chamadas do cérebro pra entender, tbm, como dividir o dinheiro e
     # comprar chaves".
     rows = [
-        adv.KnobRow("chave_teto", "", 0.7, NOW - HOUR, NOW + HOUR),
-        adv.KnobRow("chave_pesca", "", 0.8, NOW - HOUR, NOW + HOUR),
+        adv.KnobRow("chave_empate", "", 1.05, NOW - HOUR, NOW + HOUR),
+        adv.KnobRow("chave_pedido", "", 0.95, NOW - HOUR, NOW + HOUR),
         adv.KnobRow("chave_ouro", "", 0.3, NOW - HOUR, NOW + HOUR),
     ]
     k = adv.knobs_at(rows, NOW)
-    assert (k.key_ceiling_share, k.key_fish_share, k.key_gold_share) == (0.7, 0.8, 0.3)
+    assert (k.key_ceiling_share, k.key_bid_share, k.key_gold_share) == (1.05, 0.95, 0.3)
+    assert adv.describe_rows(rows) == ["teto da chave 1.050 da Pedra",
+                                       "pedido de chave a 95% do preço padrão",
+                                       "chaves com até 30% do ouro"]  # fmt: skip
+    # Ajuste gravado antes de 24/12, ainda na validade: era fração de outra conta (0,818 da Pedra
+    # voltaria ao teto que não compra nada) e não vale mais.
+    stale = [adv.KnobRow("chave_teto", "", 0.7, NOW - HOUR, NOW + HOUR),
+             adv.KnobRow("chave_pesca", "", 0.6, NOW - HOUR, NOW + HOUR)]  # fmt: skip
+    assert not adv.knobs_at(stale, NOW).any and adv.describe_rows(stale) == []
     assert adv.knobs_at([], NOW).key_gold_share == 1.0
     chaves = SCHEMA["$defs"]["Chaves"]
     assert set(chaves["required"]) == {"teto_fracao", "pesca_fracao", "ouro_fracao", "horas"}

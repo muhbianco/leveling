@@ -219,7 +219,7 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Mercado:** câmbio 💎↔ouro com lotes, trava e livro.
   - **Chaves e pedras** (`materials`, sub-rotina do mercado, só na vaga do dono; 20/12): chaves das
     4 masmorras de Pedra até 400 no total e a Pedra à venda, com a guarda (30% de cada entrada)
-    na bolsa e preços pelo histórico de vendas (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
+    na bolsa; chave na vitrine até 100.000 e pedido a 90.000 (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
   - **Insígnias e núcleos** (`cores`, outra sub-rotina do mercado, só na vaga do dono; 22/12): roda
     junto com o Mercado e com Chaves e pedras. Por enquanto só acompanha os preços (ver "Insígnias e
     núcleos" abaixo): não compra, não funde nem vende.
@@ -533,8 +533,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     cada cancelamento, quando devolve o cancelado. Sem confirmação, o ciclo para e o próximo lê
     de novo antes de agir.
   - **Chaves e pedras (`materials.py`; 30/11, refeito em 20/12):** com a chave própria (dono,
-    20/12: "sub rotina do mercado, com toogle nova"), a cada 30 min, também nas olhadas em que o
-    câmbio agiu, o robô busca a Pedra e as 4 chaves na vitrine, os pedidos de compra das 4 chaves e
+    20/12: "sub rotina do mercado, com toogle nova"), a cada 30 min (10 faltando chaves), também nas
+    olhadas em que o câmbio agiu, o robô busca a Pedra e as 4 chaves na vitrine, os pedidos de compra das 4 chaves e
     os próprios pedidos, e lê o histórico de vendas que o estudo grava (`study.db`, `tape`).
     - **Vitrine:** a busca limpa os filtros, põe a moeda em Ouro e ORDENAR em "Menor preço" (dono,
       20/12: "olhe o 'menor preço' antes de comprar chave e/ou vender pedra"). Sem conseguir
@@ -545,14 +545,16 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       base no historico. tbm não podemos cair em iscas"): vendas em ouro, com peso pela
       quantidade, sem as que ficam fora de metade a dobro da mediana por venda (o despejo de 98
       chaves a 10.000 num pedido, em 11/12, é uma venda só e não puxa nada). Pedra: mediana das
-      últimas 72 h (7 dias se forem menos de 5 vendas); o piso é o 1º quartil, nunca abaixo de
-      50.000. Chaves: as 4 juntas, mediana de 7 dias.
+      últimas 72 h e a do dia, 24 h (7 dias se forem menos de 5 vendas). Chaves: as 4 juntas,
+      mediana de 7 dias.
     - **Pedra à venda** (dono, 20/12: "deixa 30% das pedras na bag, pois agora o repair
       automatico do jogo, gasta pedra de encantamento"): fica a guarda na bolsa; o resto vai num
       anúncio em ouro, 1 abaixo do menor anúncio de outro jogador
       (o isolado mais de 10% abaixo da mediana dos 5 mais baratos não conta: a isca de 1 pedra).
-      Abaixo do piso, nada vai à venda. Sem anúncio de outro jogador, sai na mediana do histórico.
-      O anúncio do robô não é reposicionado: vence em 1 dia, as pedras voltam pelo correio e saem
+      O preço fica entre 0,90 e 1,20 da mediana do dia, nunca abaixo de 50.000 (24/12: 6 pedras
+      tinham saído a 644.999 atrás de um anúncio absurdo): menor anúncio abaixo da faixa, a pedra
+      espera; acima, sai no alto da faixa. Sem anúncio de outro jogador, sai na mediana do dia.
+      O anúncio do robô não é reposicionado: vence em 2 dias, as pedras voltam pelo correio e saem
       de novo no preço do dia (dono: "nao precisa reposcionar pedra"). De 10 a 20/12 a Pedra ficou
       fora da venda.
     - **Guarda das pedras** (dono, 21/12: "hoje entrou na bag 100. eu vendi 70 e fiquei com 30.
@@ -570,28 +572,44 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
       guarda ia esvaziando: na vaga 1 foram à venda 29 e depois 6 e 6 pedras dela.
     - **Chaves até 400** (dono, 20/12: "teto de 400 chaves no total. se eu gastar 50. tu compra
       mais 50. meta sempre 400 chaves"): as 4 somadas, bolsa + o que falta chegar dos pedidos do
-      robô (eram 200). Teto = 0,818 × Pedra pelo histórico (1 Pedra por chave, taxa de 10% e 10% de
-      margem), sem passar de 10% acima do menor anúncio de Pedra de agora nem de 10% acima do preço
-      das chaves. O pedido sai no piso (90% do preço das chaves) ou 1 acima do maior pedido de
-      outro jogador com 5 chaves ou mais (o de 1 chave lá em cima é isca), até o teto, e sempre
-      abaixo do menor anúncio da mesma chave que ficar na vitrine. Pedido acima do teto sai; com
-      1 h no book e mais de 2% abaixo do preço de agora, sobe (um por olhada). A falta se divide
-      entre as chaves sem pedido (a que tem menos na bolsa primeiro), em pedidos de 5 ou mais.
-      Chave cujo id na bolsa ainda não apareceu no protocolo não é comprada, mas conta para as 400.
-      Bolsa + pedidos acima de 400 encolhem um pedido por olhada, e o total é conferido de novo
-      antes de cada pedido ou compra.
-    - **Chave anunciada na vitrine** até o teto também é comprada, da mais barata para a mais cara,
-      dentro da falta para 400 (a única compra de anúncio alheio, G6). Anúncio mais barato que o
-      nosso pedido da mesma chave tira o pedido. No detalhe, vendedor, preço, quantidade e total
-      são conferidos antes de COMPRAR.
+      robô (eram 200). Chave cujo id na bolsa ainda não apareceu no protocolo não é comprada, mas
+      conta para as 400. Bolsa + pedidos acima de 400 encolhem um pedido por olhada, e o total é
+      conferido de novo antes de cada pedido ou compra.
+    - **Preço das chaves** (24/12; dono: "não estamos conseguindo pescar chave nenhum nesse valor",
+      "manualmente eu conseguia comprar chave a 90k cada", e o ok na proposta). O teto era 0,818 ×
+      Pedra, que supunha 1 Pedra por chave: dava 72.802, e em 14 dias nenhuma chave saiu na vitrine
+      abaixo de 88.000 (1.051 a 88-90 mil, 1.360 a 90-100 mil). A chave dá 0 ou 3 Pedras, 1,297 na
+      média de 1.990 corridas; com a taxa, empata em 1,167 × Pedra.
+      - **Teto:** 100.000 (`KEY_MAX`, só o dono sobe), sem passar de 1,167 × Pedra, com a Pedra na
+        menor entre a mediana de 72 h, a de 24 h e o menor anúncio de agora.
+      - **Vitrine primeiro:** anúncio até o teto é comprado, do mais barato para o mais caro (a
+        única compra de anúncio alheio, G6; vendedor, preço, quantidade e total conferidos antes de
+        COMPRAR). Sem vaga nas 400 ou sem ouro, pedidos nossos saem para abrir lugar, os mais
+        baratos primeiro, se a troca traz 5 chaves ou mais (ou o pedido inteiro) ou se o anúncio é
+        mais barato que o pedido. O anúncio é procurado de novo antes de o nosso pedido sair.
+      - **Pedido:** a 90.000 (`KEY_BID`), até 50 de cada chave (`KEY_LOT`), 3% abaixo do teto, nunca
+        acima da mediana das vendas das chaves nem do menor anúncio da mesma chave. Não segue o
+        pedido dos outros. Acima do teto sai; com 1 h no book, sobe se está mais de 2% abaixo do
+        preço de agora e cresce se cabem mais 20 chaves (o ouro chega aos poucos).
+      - **Conferido na hora de agir:** o ouro que cada cancelamento devolveu de verdade e as chaves
+        que ele soltou. Cancelamento que falhou não paga compra nem pedido: esse ouro seria o das
+        recompras. Chave paga que ainda está no correio conta para as 400 até chegar à
+        bolsa. O que a tela recusa (cancelar um pedido igual a um do dono, comprar um anúncio) fica
+        de lado por 2 h, e o pedido clicado sem confirmação é achado depois em "Meus pedidos".
+      - **Ritmo:** com 50 chaves ou mais faltando na bolsa, a olhada das chaves e o ciclo do
+        mercado vêm a cada 10 min (eram 30); até 6 ações por olhada, sem começar outra depois de
+        90 s. Cada olhada deixa uma linha no log (`materials look`): preços, ouro, bolsa, anúncios
+        e o maior pedido dos outros.
     - **Chaves primeiro** (dono, 20/12, depois de nenhum pedido de chave desde 14/12): o ouro da
       carteira, fora o das recompras que esperam, é das chaves até as 400; o câmbio não abre compra
       nova (nem a do lucro em cristal) com o ouro que elas ainda vão usar ("ouro guardado para as
-      chaves"). Antes, o crédito dos lotes (que com o lucro em ouro nunca é gasto) entrava na
+      chaves"), contado no teto. Olhada sem o preço das chaves não solta esse ouro, e depois de um
+      reinício ele começa no máximo (40 mi) até a primeira que sabe; com 2 h sem saber, volta todo
+      para o câmbio. Antes, o crédito dos lotes (que com o lucro em ouro nunca é gasto) entrava na
       reserva, o câmbio parecia sem ouro e o maior pedido de chave saía a cada olhada.
     - **Cérebro** (dono, 20/12: "usar as chamadas do cererbro pra entender, tbm, como dividir o
-      dinheiro e comprar chaves"): `chaves.teto_fracao` só baixa o teto (0,818 no máximo),
-      `pesca_fracao` (0,60 a 0,95) põe o piso do pedido e `ouro_fracao` (0,05 a 1,0; 1,0 = chaves
+      dinheiro e comprar chaves"): `chaves.teto_fracao` só baixa o teto (de 1,167 × Pedra
+      até 1,0), `pesca_fracao` (0,90 a 1,0) baixa o pedido de 90.000 e `ouro_fracao` (0,05 a 1,0; 1,0 = chaves
       primeiro) limita o ouro das chaves a uma fração do ouro total (livre + compras do câmbio +
       pedidos de chave). O cérebro vê o resumo da última olhada (`chaves_e_pedras`).
     - Só cancela anúncio ou pedido que ele criou (tabela `goods` do livro).
