@@ -1040,6 +1040,14 @@ Cada fase só começa com a anterior aceita.
   - **Cancelamento:** só ordem do livro, com o cancelado confirmado pelo jogo.
   - **Reconciliação:** a cada ciclo, "Minhas vendas" contra o livro. Vendida → ciclo fechado com
     lucro; cancelada/vencida → o lote volta (compra de ouro novo some).
+  - **Ordem que o jogo não mostra mais (25/12):** "Minhas vendas" traz os ativos e as encerradas
+    mais novas, até 100 linhas. A venda 683039 (50💎) saiu do jogo com o mercado 84 min sem olhar,
+    não veio mais na lista e ficou aberta no livro. Agora ela fecha em duas olhadas sem aparecer
+    nem em Minhas vendas nem no book, e só com prova: as duas listas inteiras (o total de ativos
+    do jogo bate com a lista, book sem corte) ou a ordem vencida há mais de 10 min. Antes de
+    fechar, lê o Histórico de novo (espera até 30 min por ele): vendida conta como vendida, senão a
+    recompra que encheu seria comprada outra vez. A mesma recusa de cancelamento da mesma ordem
+    avisa a cada 2 h; a que para as ações da olhada avisa sempre.
   - **Sem confirmação:** para o ciclo e não chuta; o próximo lê antes de agir. O post incerto
     (estouro de tempo ou jogo calado) é procurado em Minhas vendas e adotado no livro; sem ele
     em 10 min, é esquecido.

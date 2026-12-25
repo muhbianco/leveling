@@ -97,6 +97,14 @@ KEY_HOLD_MAX = materials.KEY_TARGET * materials.KEY_MAX
 KEY_BLIND_S = 2 * 3600.0
 # Quanto tempo o robô deixa de lado o que a tela recusou (cancelar um pedido, comprar um anúncio).
 KEY_SKIP_S = 2 * 3600.0
+# Ordem do livro que não está mais no jogo (25/12): só conta sumida em duas olhadas separadas por
+# isto, e o vencimento só prova alguma coisa com esta folga.
+GONE_GAP_S = 60.0
+EXPIRY_SLACK_S = 10 * 60.0
+# Quanto esperar o Histórico dizer se a ordem que sumiu vendeu, e de quanto em quanto tempo repetir
+# o aviso de um cancelamento que a tela segue recusando.
+GONE_HISTORY_S = 30 * 60.0
+CANCEL_WARN_S = 2 * 3600.0
 ORDER_LIMIT = 20  # pedidos de compra abertos por conta (MarketConfig.order_limit, laboratório)
 # Estudo do mercado (08/12): a aba Histórico (últimas 100 vendas do mercado inteiro, ~3 s) entra na
 # olhada a cada 10 min. `tape_reads.gap` diz se 100 vendas não bastaram entre duas leituras.
@@ -203,6 +211,10 @@ class MarketRunner:
         self._tape_at = 0.0
         self._study_warned = False
         self._cores_at = 0.0
+        # Ordens abertas no livro que o jogo não mostra mais (id -> desde quando), e os avisos de
+        # cancelamento recusado que já saíram (id -> motivo e hora).
+        self._missing: dict[int, float] = {}
+        self._cancel_refused: dict[int, tuple[str, float]] = {}
         # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
         # aqui. O arquivo existindo, não roda de novo.
         self._probe_path = probe_path
@@ -607,9 +619,9 @@ class MarketRunner:
             if view.mine_at:
                 await asyncio.to_thread(study.record_fills, view.mine_at, view.mine)
             if view.history_at > self._tape_at:
-                self._tape_at = view.history_at
-                sales = [model.sale(x) for x in view.history]
-                await asyncio.to_thread(study.record_tape, view.history_at, sales)
+                at, sales = view.history_at, [model.sale(x) for x in view.history]
+                await asyncio.to_thread(study.record_tape, at, sales)
+                self._tape_at = at  # só depois de gravar: `_close_gone` confia nesta marca
         except (sqlite3.Error, OSError, ValueError) as exc:
             await self._study_failed(exc)
 
@@ -760,7 +772,8 @@ class MarketRunner:
 
     async def _reconcile(self) -> None:
         """O livro contra "Minhas vendas": ordem do robô que sumiu sem o push vira vendida ou
-        fechada pelo status que o jogo mostra. Câmbio ativo fora do livro vai para o painel."""
+        fechada pelo status que o jogo mostra; a que nem aparece mais, em `_close_gone`. Câmbio
+        ativo fora do livro vai para o painel."""
         mine = {x.id: x for x in self.feed.view.mine}
         at = self._clock()
         known = await asyncio.to_thread(self.ledger.known_listings, list(mine))
@@ -787,7 +800,9 @@ class MarketRunner:
             if status is OrderStatus.CLOSED:
                 what = _status(seen.status)
                 await self._event(f"Mercado: anúncio de Pedra {good.game_id} {what}")
-        for order in await asyncio.to_thread(self.ledger.open_orders):
+        orders = await asyncio.to_thread(self.ledger.open_orders)
+        await self._close_gone(orders, at)
+        for order in orders:
             seen = mine.get(order.listing_id)
             if seen is None or seen.active:
                 continue
@@ -797,6 +812,80 @@ class MarketRunner:
                 await asyncio.to_thread(self.ledger.record_closed, order.listing_id, at)
                 await self._event(f"Mercado: ordem {order.listing_id} {_status(seen.status)}")
                 self._activity = True
+
+    async def _close_gone(self, orders: Sequence[Order], at: float) -> None:
+        """Fecha no livro a ordem de câmbio que está aberta nele e não existe mais no jogo.
+
+        "Minhas vendas" traz os ativos e as encerradas mais novas, até 100 linhas. A venda 683039
+        (50💎) saiu do jogo em 24/12 com o mercado sem olhar por 84 min; na olhada seguinte já
+        havia uns 100 anúncios mais novos, ela não veio na lista, e o livro só fechava o que via
+        nela: ficou aberta para sempre, com 50💎 a mais no total, uma vaga de venda presa e um
+        cancelamento recusado a cada olhada.
+
+        Lista incompleta não prova nada, e vazia nem entra na conta. Uma ordem só está fora do jogo
+        se não está em nenhuma das duas listas desta olhada e:
+        - as duas vieram inteiras: "Minhas vendas" com tantos ativos quantos o jogo diz que a conta
+          tem, e o book sem corte; ou
+        - ela já venceu (vencida, não está no jogo nem com a lista pela metade).
+        E isso em duas olhadas, a segunda com o Histórico lido depois da primeira: ordem que vendeu
+        e fosse fechada como cancelada recompraria (ou venderia) de novo. O Histórico só guarda as
+        últimas 100 vendas do jogo (uns 30 min): depois de um buraco maior, "não aparece como
+        vendida" é o que se sabe, não prova. Só ao vivo, como a baixa do estoque: em ensaio nada
+        age, e fechar mexeria no livro à toa."""
+        view = self.feed.view
+        if not self.live or not view.mine:
+            return
+        shown = {x.id for x in view.mine} | {o.id for o in view.book}
+        whole = (
+            sum(x.active for x in view.mine) == view.listing_active
+            and bool(view.book) and not view.book_truncated
+        )  # fmt: skip
+        open_ids = {o.listing_id for o in orders}
+        for known in (self._missing, self._cancel_refused):
+            for gone_id in [i for i in known if i not in open_ids]:
+                del known[gone_id]
+
+        for order in orders:
+            if order.listing_id in shown:
+                self._missing.pop(order.listing_id, None)
+                continue
+            expired = 0 < order.expires_ms < (at - EXPIRY_SLACK_S) * 1000
+            if not (expired or whole):
+                continue
+            if order.listing_id not in self._missing:
+                self._missing[order.listing_id] = at
+                self._history_tried_at = 0.0  # a próxima olhada lê o Histórico
+                continue
+            since = self._missing[order.listing_id]
+            if at - since < GONE_GAP_S:
+                continue
+            sold = await self._sold_unseen(order.listing_id)
+            if sold is None:
+                continue  # sem saber, não fecha
+            if sold:
+                await self._sold(order.listing_id, at)
+                continue
+            if (self._study is not None and not self._history_off and self._tape_at <= since
+                    and at - since < GONE_HISTORY_S):  # fmt: skip
+                continue
+            await asyncio.to_thread(self.ledger.record_closed, order.listing_id, at)
+            await self._event(
+                f"Mercado: ordem {order.listing_id} ({order.side} de {order.diamonds}💎 a "
+                f"{_br(order.gold // max(1, order.diamonds))}) não está mais no jogo e não "
+                "aparece como vendida: fechei no livro"
+            )
+            self._activity = True
+
+    async def _sold_unseen(self, listing_id: int) -> bool | None:
+        """O estudo viu esta ordem ser vendida (o Histórico público ou "Minhas vendas")? None = não
+        deu para ler."""
+        if self._study is None:
+            return False
+        try:
+            return await asyncio.to_thread(self._study.was_sold, listing_id)
+        except sqlite3.Error as exc:
+            logger.warning("market study read failed: %s", type(exc).__name__)
+            return None
 
     # --- estoque do livro contra a carteira ------------------------------------------------------
 
@@ -1124,13 +1213,15 @@ class MarketRunner:
 
     async def _cancel(self, action: engine.Action, orders: dict[int, Order]) -> Outcome:
         order = orders.get(action.listing_id or -1)
-        if order is None:
-            return SKIP
+        if order is None or order.listing_id in self._missing:
+            return SKIP  # a que o jogo não mostra mais, o livro fecha na próxima olhada
         selling = order.side == Side.ASK.value
         # Ordens do robô com os mesmos números não se distinguem na tela (29/11): cancela uma
         # delas e o livro registra a que o jogo confirmar.
         key = (order.side, order.diamonds, order.gold)
-        twins = [o for o in orders.values() if (o.side, o.diamonds, o.gold) == key]
+        twins = [o for o in orders.values()
+                 if (o.side, o.diamonds, o.gold) == key
+                 and o.listing_id not in self._missing]  # fmt: skip
         ids = {o.listing_id for o in twins}
         self._canceled -= ids
         step = await self._do(
@@ -1138,10 +1229,18 @@ class MarketRunner:
             lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold, len(twins)),
         )
         if not step.ok:
-            await self._event(f"Mercado: não cancelei a ordem {order.listing_id}: "
-                              f"{say(step.why)}")  # fmt: skip
+            # O motor pede de novo a cada olhada: a mesma recusa da mesma ordem avisa uma vez a cada
+            # 2 h. A que para as ações da olhada (incerta) avisa sempre.
+            now, stop = self._clock(), step.why == "sem_confirmacao"
+            why, told_at = self._cancel_refused.get(order.listing_id, ("", 0.0))
+            if stop or why != step.why or now - told_at >= CANCEL_WARN_S:
+                self._cancel_refused[order.listing_id] = (step.why, now)
+                await self._event(f"Mercado: não cancelei a ordem {order.listing_id}: "
+                                  f"{say(step.why)}")  # fmt: skip
+            else:
+                logger.info("market order %s still not canceled (%s)", order.listing_id, step.why)
             # "sem_confirmacao": o "Cancelar" foi clicado e o modal não apareceu (incerto).
-            return STOP if step.why == "sem_confirmacao" else SKIP
+            return STOP if stop else SKIP
         if not await self._wait(lambda: bool(ids & self._canceled), self.confirm_wait_s):
             await self._event(
                 f"Mercado: cancelei e o jogo não confirmou a ordem {order.listing_id}"

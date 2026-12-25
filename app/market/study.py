@@ -42,6 +42,7 @@ from pathlib import Path
 
 from app.market import engine
 from app.market.model import (
+    EXCHANGE,
     GOLD,
     ITEM,
     SOLD,
@@ -381,6 +382,17 @@ class MarketStudy:
             c.execute("DELETE FROM item_reads WHERE at < ?", (at - KEEP_S,))
             c.execute("DELETE FROM item_orders WHERE last_seen < ?", (at - KEEP_S,))
         return len(gone)
+
+    def was_sold(self, listing_id: int) -> bool:
+        """Esta ordem de câmbio nossa aparece vendida em "Minhas vendas" (`our_fills`) ou no
+        Histórico público (`tape`)? Falso não prova que não vendeu: o Histórico tem buracos."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM our_fills WHERE listing_id = ? UNION ALL "
+                "SELECT 1 FROM tape WHERE listing_id = ? AND kind = ? LIMIT 1",
+                (listing_id, listing_id, EXCHANGE),
+            ).fetchone()
+        return row is not None
 
     def record_fills(self, at: float, mine: Sequence[Listing]) -> int:
         """As nossas ordens de câmbio vendidas que "Minhas vendas" mostra, com quem levou. A mesma

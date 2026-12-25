@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import json
 import math
+import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -66,6 +67,8 @@ class FakeBrowser:
     # preço (e a quantidade, se pedida) e manda o `canceled`.
     listing_cancel_ok: bool = False
     extra_mine: list[dict[str, Any]] = field(default_factory=list)
+    # Quantos ativos o jogo diz que há: a captura diz 4 e não conta os de `extra_mine`.
+    count_active: bool = False
     # Materiais (30/11): o que a vitrine (por nome buscado) e os pedidos devolvem pelo protocolo.
     vitrine: dict[str, list[dict[str, Any]]] | None = None
     sorted_vitrine: bool = True
@@ -115,7 +118,12 @@ class FakeBrowser:
                 self.feed.on_frame(encode(book))
             elif name == ui.TAB_MINE:
                 mine = decoded("market_mine")
-                mine["market_response"]["mine"]["listings"].extend(self.extra_mine)
+                rows = mine["market_response"]["mine"]["listings"]
+                rows.extend(self.extra_mine)
+                if self.count_active:
+                    mine["market_response"]["mine"]["active"] = sum(
+                        x["status"] == "MARKET_STATUS_ACTIVE" for x in rows
+                    )
                 self.feed.on_frame(encode(mine))
             elif name == ui.TAB_HISTORY:
                 if not self.history_tab:
@@ -2296,3 +2304,283 @@ async def test_a_fair_sale_is_not_taken(world: World) -> None:
     world.browser.book_extra.append(crossed_sale(990_003, 10, 6_600_000, "justo"))  # 660k
     await world.runner.tick()
     assert not [c for c in world.browser.calls if c.startswith("trocar:")]
+
+
+# --- ordem do livro que não existe mais no jogo (25/12, a venda 683039) ---------------------------
+
+DAY_MS = 86_400_000
+
+
+def booked_sale(w: World, expires_in_s: float = 86_400.0) -> int:
+    """Uma venda de 50💎 do robô aberta no livro, que vence daqui a `expires_in_s`."""
+    w.ledger.import_initial(at=1.0, working_diamonds=223, mid_unit=684_000)
+    lot = next(x for x in w.ledger.lots() if x.diamonds == 50)
+    expires = int((w.clock.now + expires_in_s) * 1000)
+    w.ledger.record_post(683_039, "venda", 50, 42_500_000, lot.id, expires - DAY_MS, expires,
+                         False, at=w.clock.now)  # fmt: skip
+    return 683_039
+
+
+async def glance(
+    w: World, shown: int | None = None, active: int = 1, truncated: bool = False,
+    after: float = 121.0, empty: bool = False, in_book: int | None = None,
+) -> None:  # fmt: skip
+    """Uma olhada depois de `after` s: "Minhas vendas" com um anúncio ativo do dono (e a ordem
+    `shown`; `empty` = nenhum), o total de ativos que o jogo diz, e o book (com a ordem `in_book`).
+    Depois, o acerto do livro."""
+    w.clock.now += after
+    row = {"kind": "MARKET_KIND_EXCHANGE", "mine": True, "status": "MARKET_STATUS_ACTIVE",
+           "currency": "MARKET_CURRENCY_GOLD", "quantity": "5", "total": "6000000"}  # fmt: skip
+    rows = [{**row, "id": str(i)} for i in (777_001, shown) if i is not None and not empty]
+    w.feed.on_frame(encode(
+        {"market_response": {"mine": {"listings": rows, "active": active, "limit": 50}}}
+    ))  # fmt: skip
+    book = decoded("market_exchange_book")
+    book["market_response"]["exchange_book"]["truncated"] = truncated
+    if in_book is not None:
+        book["market_response"]["exchange_book"]["listings"].append({**row, "id": str(in_book)})
+    w.feed.on_frame(encode(book))
+    await w.runner._reconcile()
+
+
+async def test_an_expired_order_the_game_no_longer_lists_leaves_the_book(world: World) -> None:
+    # 24/12: "Minhas vendas" traz 100 linhas; a venda saiu do jogo com o mercado sem olhar e já não
+    # estava entre elas. Ficou aberta no livro, com 50💎 a mais no total e um aviso por olhada.
+    ref = booked_sale(world, expires_in_s=3600)
+    await glance(world, active=2)  # a lista não prova nada: falta um ativo nela
+    await glance(world, active=2)
+    assert ref in orders(world)
+    await glance(world, active=2, after=3600 + runner_mod.EXPIRY_SLACK_S)
+    assert ref in orders(world)  # vencida e fora do jogo: a 1ª olhada só anota
+    await glance(world, active=2)
+    assert ref not in orders(world)
+    row = world.ledger.order(ref)
+    assert row is not None and row.status == "fechada"
+    lot = next(x for x in world.ledger.lots() if x.id == row.lot_id)
+    assert (lot.state, lot.diamonds, lot.listing_id) == (LotState.STOCK, 50, None)
+    told = [m for m in events(world) if str(ref) in m]
+    assert len(told) == 1 and "não está mais no jogo" in told[0]
+    await glance(world)
+    assert len([m for m in events(world) if str(ref) in m]) == 1
+
+
+async def test_an_order_just_past_its_time_waits_for_the_slack(world: World) -> None:
+    ref = booked_sale(world, expires_in_s=0)
+    for _ in range(4):  # 484 s, menos que a folga
+        await glance(world, active=2)
+    assert ref in orders(world) and not world.runner._missing
+
+
+@pytest.mark.parametrize(("active", "truncated"), [(2, False), (0, False), (1, True)])
+async def test_an_incomplete_list_never_closes_a_live_order(
+    world: World, active: int, truncated: bool
+) -> None:
+    # Total de ativos que não bate com a lista, ou book cortado: a ordem pode existir.
+    ref = booked_sale(world)
+    for _ in range(20):
+        await glance(world, active=active, truncated=truncated)
+    assert ref in orders(world) and not [m for m in events(world) if str(ref) in m]
+
+
+@pytest.mark.parametrize("expires_in_s", [86_400.0, -3600.0])
+async def test_an_empty_answer_never_closes_an_order(world: World, expires_in_s: float) -> None:
+    ref = booked_sale(world, expires_in_s)
+    await glance(world)
+    assert ref in world.runner._missing
+    for _ in range(3):
+        await glance(world, active=0, empty=True)
+    assert ref in orders(world)
+
+
+async def test_an_order_the_book_still_shows_is_in_the_game(world: World) -> None:
+    ref = booked_sale(world)
+    for _ in range(3):
+        await glance(world, in_book=ref)
+    assert ref in orders(world) and not world.runner._missing
+
+
+async def test_an_order_without_an_expiry_needs_the_whole_lists(world: World) -> None:
+    world.ledger.import_initial(at=1.0, working_diamonds=223, mid_unit=684_000)
+    lot = next(x for x in world.ledger.lots() if x.diamonds == 50)
+    world.ledger.record_post(501, "venda", 50, 42_500_000, lot.id, 0, 0, False, at=2.0)
+    for _ in range(4):
+        await glance(world, active=2)
+    assert 501 in orders(world)
+
+
+async def test_the_whole_lists_close_it_before_it_expires_but_only_on_the_second_look(
+    world: World,
+) -> None:
+    ref = booked_sale(world)
+    await glance(world)
+    assert ref in orders(world)
+    await glance(world, after=runner_mod.GONE_GAP_S - 1)  # colada na 1ª: não vale como outra
+    assert ref in orders(world)
+    await glance(world)
+    assert ref not in orders(world)
+
+
+async def test_shadow_mode_leaves_the_book_alone(shadow: World) -> None:
+    ref = booked_sale(shadow)
+    for _ in range(3):
+        await glance(shadow)
+    assert ref in orders(shadow) and not shadow.runner._missing
+
+
+async def test_an_order_that_shows_up_again_starts_over(world: World) -> None:
+    ref = booked_sale(world)
+    await glance(world)
+    assert ref in world.runner._missing
+    await glance(world, shown=ref, active=2)
+    assert ref not in world.runner._missing
+    await glance(world)
+    assert ref in orders(world)
+
+
+async def test_a_vanished_order_the_history_shows_as_sold_counts_as_sold(
+    world: World, tmp_path: Path
+) -> None:
+    ref = booked_sale(world)
+    study = MarketStudy.open(tmp_path / "study.db")
+    world.runner._study = study
+    try:
+        assert not study.was_sold(ref)
+        sold_at = int(world.clock.now * 1000)
+        study.record_tape(world.clock.now, [
+            Sale(1, ref, "MARKET_KIND_EXCHANGE", "cambio:diamond", "MARKET_CURRENCY_GOLD", 50,
+                 850_000, 42_500_000, 0, 42_500_000, sold_at, "", "", 0),
+        ])  # fmt: skip
+        assert study.was_sold(ref)
+        await glance(world)
+        await glance(world)
+    finally:
+        study.close()
+    row = world.ledger.order(ref)
+    assert row is not None and row.status == "vendida"
+    assert any(f"ordem {ref} do robô vendeu" in m for m in events(world))
+
+
+def lost_rebuy(w: World) -> int:
+    """Uma recompra de 10💎 que saiu do jogo sem o aviso e sem aparecer em "Minhas vendas"."""
+    w.ledger.import_initial(at=1.0, working_diamonds=223, mid_unit=684_000)
+    lot = next(x for x in w.ledger.lots() if x.diamonds == 50)
+    w.ledger.record_post(700_001, "venda", 10, 8_500_000, lot.id, 0, 1, False, at=2.0)
+    w.ledger.record_sold(700_001, 3.0, True)
+    sold = next(x for x in w.ledger.lots() if x.state is LotState.BUYING)
+    expires = int((w.clock.now + 86_400) * 1000)
+    w.ledger.record_post(700_002, "compra", 10, 7_000_000, sold.id, 0, expires, False, at=4.0)
+    w.browser.count_active = True
+    return 700_002
+
+
+def history_sale(w: World, ref: int) -> dict[str, Any]:
+    return {"id": "9001", "listing_id": str(ref), "kind": "MARKET_KIND_EXCHANGE",
+            "currency": "MARKET_CURRENCY_DIAMOND", "quantity": "7000000", "unit_price": "700000",
+            "total": "10", "sold_at_ms": str(int(w.clock.now * 1000)), "seller_name": "",
+            "buyer_name": ""}  # fmt: skip
+
+
+async def test_a_filled_rebuy_that_left_the_lists_is_not_bought_again(
+    world: World, tmp_path: Path
+) -> None:
+    # Revisão de 25/12: o Histórico entra na olhada a cada 10 min e a ordem fechava em 2; a recompra
+    # que tinha enchido virava "fechada", e o robô comprava os mesmos 10💎 outra vez.
+    ref = lost_rebuy(world)
+    study = MarketStudy.open(tmp_path / "study.db")
+    world.runner._study = study
+    try:
+        await world.runner.tick()  # lê o Histórico, ainda sem a venda
+        assert ref in orders(world) and ref in world.runner._missing
+        world.browser.history = [history_sale(world, ref)]
+        await look(world)
+    finally:
+        study.close()
+    row = world.ledger.order(ref)
+    assert row is not None and row.status == "vendida"
+    assert world.ledger.profit()["cycles"] == 1
+    assert not [x for x in world.ledger.lots() if x.state is LotState.BUYING and x.sale_unit]
+
+
+async def test_a_study_that_fails_never_closes_the_order(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Não conseguir ler é não saber, e o Histórico que não foi gravado não conta como lido.
+    def broken(*_: Any) -> None:
+        raise sqlite3.OperationalError("disco cheio")
+
+    ref = lost_rebuy(world)
+    study = MarketStudy.open(tmp_path / "study.db")
+    world.runner._study = study
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(study, "record_tape", broken)
+            await world.runner.tick()
+            await look(world)
+            await look(world)
+            assert world.feed.view.history_at and world.runner._tape_at == 0
+            assert ref in orders(world)
+        with monkeypatch.context() as patch:
+            patch.setattr(study, "was_sold", broken)
+            world.clock.now += runner_mod.GONE_HISTORY_S
+            await look(world)
+            assert ref in orders(world)
+        world.browser.history = [history_sale(world, ref)]
+        world.runner._history_tried_at = 0.0
+        await look(world)
+    finally:
+        study.close()
+    row = world.ledger.order(ref)
+    assert row is not None and row.status == "vendida"
+
+
+async def test_without_the_history_the_order_waits_half_an_hour(
+    world: World, tmp_path: Path
+) -> None:
+    ref = booked_sale(world)
+    study = MarketStudy.open(tmp_path / "study.db")
+    world.runner._study = study
+    try:
+        for _ in range(2 + int(runner_mod.GONE_HISTORY_S // 121)):
+            assert ref in orders(world)
+            await glance(world)
+        assert ref not in orders(world)
+    finally:
+        study.close()
+
+
+async def refuse(w: World, ref: int, why: str) -> int:
+    """Um cancelamento que a tela recusa; devolve quantos avisos da ordem já saíram."""
+    w.browser.cancel_replies = [{"ok": False, "why": why}]
+    cancel = Action(Kind.CANCEL, Side.ASK, 50, 850_000, "t", lot_id=orders(w)[ref].lot_id,
+                    listing_id=ref)  # fmt: skip
+    await w.runner._execute([cancel], orders(w))
+    return len([m for m in events(w) if f"não cancelei a ordem {ref}" in m])
+
+
+async def test_the_same_refused_cancel_warns_once_every_two_hours(world: World) -> None:
+    # 25/12: "não cancelei a ordem 683039: o anúncio não estava na lista" a cada 4 min.
+    ref = booked_sale(world)
+    assert [await refuse(world, ref, "nao_achei") for _ in range(3)] == [1, 1, 1]
+    assert await refuse(world, ref, "ambigua") == 2  # outro motivo: avisa
+    world.clock.now += runner_mod.CANCEL_WARN_S
+    assert await refuse(world, ref, "ambigua") == 3
+
+
+async def test_a_cancel_that_stops_the_look_always_warns(world: World) -> None:
+    # A incerta para as ações da olhada: calada, o robô ficaria parado sem ninguém saber.
+    ref = booked_sale(world)
+    assert [await refuse(world, ref, "sem_confirmacao") for _ in range(3)] == [1, 2, 3]
+
+
+async def test_a_missing_order_is_not_canceled_nor_counted_as_a_twin(world: World) -> None:
+    a, b = two_sells(world, same=True)
+    world.runner._missing[a] = world.clock.now
+    lots = {i: orders(world)[i].lot_id for i in (a, b)}
+    world.browser.cancel_emits = [b]
+    await world.runner._execute(
+        [Action(Kind.CANCEL, Side.ASK, 10, 850_000, "t", lot_id=lots[i], listing_id=i)
+         for i in (a, b)],
+        orders(world),
+    )  # fmt: skip
+    # Só a que existe, e procurando UMA linha: com duas, a igual que o dono pôs à mão serviria.
+    assert [c for c in world.browser.calls if c.startswith("cancel:")] == ["cancel:10 Diamante:1"]
