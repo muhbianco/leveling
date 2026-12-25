@@ -266,6 +266,14 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     de 10 (ou 5) no topo ("compra do lucro em cristal", até 2 abertas), sem tocar no ouro das
     recompras que esperam. Antes, a recompra saía maior (11, 12, 61💎), fora dos tamanhos que
     enchem.
+  - **Lucro real e pausas no painel (25/12):** "Lucro real do câmbio" soma só as ordens do robô que
+    encheram, nas duas moedas (24 h, 7 dias, tudo) e no 💎 da última olhada; "a caminho" mostra o
+    vendido que espera a recompra, o anunciado, as compras novas abertas e o lucro das voltas que
+    ainda não virou 💎 (as chaves usam o ouro primeiro). O número antigo somava o
+    ouro das voltas já na venda e não via o diamante. "Pausas de mais de 20 min" (`pauses.py`,
+    tabela `pauses` do `market.db`, 90 dias) diz quanto de cada intervalo entre duas olhadas foi a
+    espera do timer (2, 4, 8, até 15 min, de propósito) e quanto foi outra coisa: mina, masmorras,
+    cartas, chave desligada, keeper fora do jogo ou do ar, janela na frente, falha. Só mede.
 - **Keeper desligado, rotinas desligadas** (dono, 02/12: "quando eu desligar o jogo, tudo precisa
   desligar junto"): desligar o keeper (pelo painel, por erro ou porque a conta entrou em outro
   aparelho) desliga mercado, chaves e pedras, masmorras, mina (vermelha, azul e dourada), cartas,

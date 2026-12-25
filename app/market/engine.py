@@ -271,7 +271,8 @@ class Snapshot:
     cancels_last_hour: int = 0
     # Lucro em ouro (chave do painel, 30/11): a sobra de cada volta fica em ouro. Sem compra nova
     # com o ouro de giro e a compra nova aberta sai; a recompra traz o mesmo cristal que vendeu.
-    # Desligada é lucro em cristal (02/12): a recompra gasta todo o ouro da venda (`rebuy_size`).
+    # Desligada é lucro em cristal: a recompra também traz o mesmo cristal, e o crédito dos lotes
+    # compra cristal em ordens próprias (13/12, `PROFIT_SIZES`).
     gold_profit: bool = False
     knobs: Knobs = field(default_factory=Knobs)
     # Ordens de outros jogadores tomadas pelo robô na última hora e nas últimas 24 h (o runner

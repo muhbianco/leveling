@@ -610,8 +610,77 @@ function setProfitSide(gold) {
     gold ? "Lucro em ouro. Tocar para lucrar em diamante" : "Lucro em diamante. Tocar para lucrar em ouro",
   );
   btn.title = gold
-    ? "A recompra traz o mesmo cristal que vendeu: a sobra de cada volta fica em ouro"
-    : "A recompra gasta todo o ouro da venda: a sobra de cada volta fica em diamante";
+    ? "A recompra traz o mesmo diamante que vendeu, e a sobra de cada volta fica em ouro"
+    : "A recompra traz o mesmo diamante que vendeu. A sobra de cada volta fica em ouro e vira " +
+      "diamante depois, em compras pequenas à parte";
+}
+
+// Lucro real do câmbio (25/12): o que as ordens do robô trouxeram menos o que levaram, nas duas
+// moedas. O número antigo só somava o ouro das voltas, já na venda, e não mostrava o diamante.
+const signed = (n, text) => `${n < 0 ? "−" : "+"}${text}`;
+const tenths = (n) => Math.round(Math.abs(n) / 1e5) / 10; // milhões, com uma casa
+const millions = (n) => `${tenths(n).toLocaleString("pt-BR")} mi de ouro`;
+const dayMonth = (s) =>
+  new Date(s * 1000).toLocaleDateString("pt-BR", { timeZone: TZ, day: "2-digit", month: "2-digit" });
+
+function profitLines(result) {
+  if (!result || !result.since) return ["nenhuma ordem encheu ainda"];
+  const lines = result.periods.map((p) => {
+    const when = p.days === null ? `desde ${dayMonth(result.since)}` : p.days === 1 ? "24 h" : `${p.days} dias`;
+    const worth = p.worth === null ? "" : ` ≈ ${signed(p.worth, fmtInt(Math.abs(p.worth)))} 💎`;
+    return `${when}: ${signed(p.diamonds, fmtInt(Math.abs(p.diamonds)))} 💎 e ${signed(tenths(p.gold) ? p.gold : 0, millions(p.gold))}${worth}`;
+  });
+  if (result.price) lines.push(`com o 💎 a ${fmtInt(result.price)}, o meio do câmbio na última olhada`);
+  return lines;
+}
+
+function transitLines(result, gold) {
+  if (!result) return ["—"];
+  const lines = [];
+  const { diamonds, gold: paid } = result.waiting;
+  const buying = result.buying;
+  if (diamonds) lines.push(`${fmtInt(diamonds)} 💎 vendidos por ${millions(paid)}, esperando a recompra`);
+  if (result.selling) lines.push(`${fmtInt(result.selling)} 💎 anunciados para venda`);
+  if (buying.diamonds) lines.push(`${fmtInt(buying.diamonds)} 💎 em compras novas abertas, por ${millions(buying.gold)}`);
+  // Só em Diamante: em Ouro o lucro já está no ouro da conta. As chaves não guardam este ouro.
+  if (!gold && tenths(result.credit)) {
+    lines.push(`${millions(result.credit)} de lucro das voltas que ainda não virou 💎 (as chaves usam o ouro primeiro)`);
+  }
+  return lines.length ? lines : ["nada"];
+}
+
+const asLines = (lines) => lines.map((text) => el("span", "line", text));
+
+// Pausas do mercado (25/12): quanto foi a espera do timer e quanto foi outra coisa.
+function fmtSpan(s) {
+  const min = Math.round(s / 60);
+  if (min < 1) return "menos de 1 min";
+  const h = Math.floor(min / 60);
+  return [h ? `${fmtInt(h)} h` : "", min % 60 ? `${min % 60} min` : ""].filter(Boolean).join(" ");
+}
+const causesText = (causes) => causes.map(([why, s]) => `${why} (${fmtSpan(s)})`).join(" · ");
+
+function pauseRow(pause, now) {
+  const li = el("li", now ? "pending" : "", "");
+  const [from, to] = [fmtWhen(pause.start * 1000), hourFmt.format(new Date(pause.end * 1000))];
+  li.append(
+    el("span", "name", now ? `Desde ${from}, ${fmtSpan(pause.seconds)} até agora` : `${from} a ${to}, ${fmtSpan(pause.seconds)}`),
+    el("span", "origin", causesText(pause.causes)),
+  );
+  return li;
+}
+
+function renderPauses(pauses) {
+  const { count, seconds, days, since, causes, last } = pauses || { count: 0, last: [] };
+  const fresh = since && Date.now() / 1000 - since < days * 86400;
+  $("market-pauses-sum").textContent = count
+    ? `Pausas que terminaram ${fresh ? `desde ${dayMonth(since)}` : `nos últimos ${days} dias`}: ` +
+      `${fmtInt(count)}, ${fmtSpan(seconds)} no total. ${causesText(causes)}.`
+    : "Quanto tempo o mercado ficou sem olhar os preços e por quê. A espera do timer (2, 4, 8, até 15 min) é normal.";
+  const rows = last.map((p) => pauseRow(p, false));
+  if (pauses && pauses.now) rows.unshift(pauseRow(pauses.now, true));
+  if (!rows.length) rows.push(el("li", "empty", "Nenhuma registrada ainda."));
+  $("market-pauses").replaceChildren(...rows);
 }
 
 // Chaves e pedras (20/12): o resumo da última olhada (preços do histórico, teto e piso, pedidos e
@@ -1237,7 +1306,7 @@ const HELD_ITEM_CLASS = {
   "nucleo-absoluto": "c-absolute",
 };
 const fmtWhen = (ms) =>
-  ms ? new Date(ms).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+  ms ? new Date(ms).toLocaleString("pt-BR", { timeZone: TZ, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 function heldRow(cls, name, qty, where) {
   const li = el("li", `coin ${cls}`, "");
   li.append(el("span", "dot"), el("span", "coin-name", name), el("span", "coin-qty", fmtInt(qty)));
@@ -1378,9 +1447,11 @@ async function refreshMarket() {
     $("market-materials").textContent = mats.length ? mats.join(" · ") : "—";
     $("market-mat-notes").textContent = materialsText(m.materials_info, m.materials_notes);
     $("market-cores").textContent = coresText(m.cores, !!current.routines.cores);
-    $("market-profit").textContent = m.profit
-      ? `${fmtInt(m.profit.gold)} ouro em ${fmtInt(m.profit.cycles)} ciclos`
-      : "—";
+    $("market-profit").replaceChildren(...asLines(profitLines(m.result)));
+    $("market-transit").replaceChildren(
+      ...asLines(transitLines(m.result, !!current.routines.gold_profit)),
+    );
+    renderPauses(m.pauses);
     // Ordens de câmbio ativas que o livro não conhece (do dono, ou um post sem confirmação que
     // ainda vai ser adotado) e posts esperando a conferência em Minhas vendas.
     const outside = (m.untracked || []).map(

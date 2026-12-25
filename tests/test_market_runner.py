@@ -15,7 +15,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.brain.advice import BrainKnobs
 from app.config import Settings
-from app.market import engine, ui
+from app.market import engine, pauses, ui
 from app.market import ledger as ledger_mod
 from app.market import runner as runner_mod
 from app.market.engine import Action, Kind
@@ -2584,3 +2584,187 @@ async def test_a_missing_order_is_not_canceled_nor_counted_as_a_twin(world: Worl
     )  # fmt: skip
     # Só a que existe, e procurando UMA linha: com duas, a igual que o dono pôs à mão serviria.
     assert [c for c in world.browser.calls if c.startswith("cancel:")] == ["cancel:10 Diamante:1"]
+
+
+# --- por que o mercado ficou sem olhar (25/12) ----------------------------------------------------
+
+MINE_PAUSE = "pausado: o herói está na mina"
+
+
+async def live_for(w: World, seconds: float) -> None:
+    """O laço do mercado por `seconds`, com o relógio andando o que cada tique pede."""
+    until = w.clock.now + seconds
+    while w.clock.now < until:
+        delay = await w.runner.tick()  # o relógio também pode andar dentro do tique
+        w.clock.now += delay
+
+
+def paused(w: World) -> list[dict[str, int]]:
+    return [dict(p.ranked()) for p in reversed(w.ledger.pauses(0.0))]
+
+
+async def test_the_growing_timer_alone_is_never_a_long_pause(world: World) -> None:
+    await settle(world)
+    reads = world.browser.calls.count("open")
+    await live_for(world, 3 * 3600)
+    assert world.browser.calls.count("open") - reads <= 3 * 4 + 4  # 2, 4, 8, 15, 15... min
+    assert world.runner.state.interval_s == 900
+    assert paused(world) == []
+
+
+async def test_the_mine_gets_only_what_goes_past_the_timer(world: World) -> None:
+    await settle(world)
+    await live_for(world, 3600)  # mercado parado: o timer já está em 15 min
+    world.runner._paused_by = lambda: MINE_PAUSE
+    await live_for(world, 4 * 3600)
+    now = world.runner.ledger_report()["pauses"]["now"]
+    assert now is not None and now["causes"][0][0] == "o herói está na mina"
+    world.runner._paused_by = lambda: None
+    await live_for(world, 60)
+    (causes,) = paused(world)
+    assert set(causes) <= {"o herói está na mina", pauses.TIMER, pauses.LOOKING}
+    assert 0 < causes[pauses.TIMER] <= 15 * 60 + 30
+    assert 3.7 * 3600 <= causes["o herói está na mina"] <= 4 * 3600
+    got = world.runner.ledger_report()["pauses"]
+    assert got["now"] is None and got["count"] == 1 and len(got["last"]) == 1
+    assert got["causes"][0] == ("o herói está na mina", causes["o herói está na mina"])
+
+
+async def test_a_window_in_the_way_is_not_the_timer(world: World) -> None:
+    await settle(world)
+    world.browser.prepare = {"ok": False, "why": "modal", "detail": "Evento"}
+    await live_for(world, 45 * 60)
+    world.browser.prepare = {"ok": True}
+    await live_for(world, 120)
+    (causes,) = paused(world)
+    assert causes[pauses.WINDOW] > 25 * 60 and causes.get(pauses.TIMER, 0) <= 15 * 60
+
+
+async def test_a_look_that_breaks_and_a_routine_off_are_told_apart(world: World) -> None:
+    await settle(world)
+    world.browser.fail = PlaywrightError("fechou")
+    await live_for(world, 40 * 60)
+    world.browser.fail = None
+    await live_for(world, 120)
+    await world.flags.set(market=False)
+    await live_for(world, 2 * 3600)
+    await world.flags.set(market=True)
+    await live_for(world, 60)
+    broke, off = paused(world)
+    assert max(broke, key=broke.__getitem__) == pauses.FAILED
+    assert max(off, key=off.__getitem__) == pauses.OFF
+
+
+@pytest.mark.parametrize("step_s", [5.0, 62.0, 80.0])
+async def test_a_step_that_hangs_is_never_the_timer(world: World, step_s: float) -> None:
+    # A próxima tentativa é 1 min depois do COMEÇO da que falhou: um passo travado (até 80 s) acaba
+    # com ela já vencida, e a espera até o tique seguinte ia para a conta do timer.
+    await settle(world)
+    await live_for(world, 3600)
+    original = world.browser.evaluate
+
+    async def hang(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        world.clock.now += step_s
+        raise TimeoutError
+
+    world.browser.evaluate = hang  # type: ignore[method-assign]
+    await live_for(world, 2 * 3600)
+    world.browser.evaluate = original  # type: ignore[method-assign]
+    await live_for(world, 200)
+    (causes,) = paused(world)
+    assert causes[pauses.TIMER] <= 15 * 60 + 30 and causes[pauses.FAILED] > 100 * 60
+
+
+async def test_who_turned_the_market_off_is_told_apart(world: World) -> None:
+    await settle(world)
+    # A conta entrou em outro aparelho: o keeper desliga as rotinas e guarda quais voltam.
+    await world.flags.set(market=False, resume=("market",))
+    await live_for(world, 3 * 3600)
+    await world.flags.set(market=True, resume=())
+    await live_for(world, 60)
+    world.feed.view.hunter = "Outro"
+    await live_for(world, 3 * 3600)
+    world.feed.view.hunter = "mear"
+    await live_for(world, 60)
+    away, other = paused(world)
+    assert pauses.NOT_PLAYING in away and pauses.OFF not in away
+    assert pauses.NOT_ALLOWED in other and pauses.OFF not in other
+
+
+async def test_a_loop_that_dies_says_so_in_the_panel(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any) -> None:
+        raise sqlite3.OperationalError("disco cheio")
+
+    await settle(world)
+    monkeypatch.setattr(world.ledger, "record_prices", broken)
+    world.clock.now = world.runner.state.next_read_at
+    with pytest.raises(sqlite3.OperationalError):
+        await world.runner.run()
+    world.clock.now += 5 * 3600
+    now = world.runner.ledger_report()["pauses"]["now"]
+    assert now["causes"][0] == (pauses.STOPPED, 5 * 3600)
+
+
+async def test_another_routine_holding_the_screen_is_named(world: World) -> None:
+    await settle(world)
+    world.clock.now = world.runner.state.next_read_at
+    async with world.runner._ui_lock:
+        look = asyncio.create_task(world.runner.tick())
+        await asyncio.sleep(0.05)
+        world.clock.now += 25 * 60
+    await look
+    (causes,) = paused(world)
+    assert causes[pauses.SCREEN] == 25 * 60
+
+
+def test_a_restart_keeps_the_pause_and_names_the_hole(tmp_path: Path) -> None:
+    before = build(tmp_path)
+    asyncio.run(settle(before))
+    before.runner._paused_by = lambda: MINE_PAUSE
+    asyncio.run(live_for(before, 30 * 60))
+    left = before.clock.now
+    before.ledger.close()
+    after = build(tmp_path)
+    after.clock.now = left + 40 * 60
+    asyncio.run(after.runner.tick())
+    (causes,) = paused(after)
+    after.ledger.close()
+    assert 39 * 60 <= causes[pauses.DOWN] <= 42 * 60
+    assert causes["o herói está na mina"] > 10 * 60
+
+
+def test_a_restart_right_after_a_look_does_not_repeat_the_pause(tmp_path: Path) -> None:
+    before = build(tmp_path)
+    asyncio.run(settle(before))
+    asyncio.run(live_for(before, 3600))
+    before.clock.now = before.runner.state.next_read_at
+    asyncio.run(before.runner.tick())
+    left = before.clock.now
+    before.ledger.close()
+    after = build(tmp_path)
+    after.clock.now = left + 60
+    asyncio.run(after.runner.tick())
+    assert paused(after) == []
+    after.ledger.close()
+
+
+async def test_a_measure_that_cannot_be_saved_does_not_stop_the_market(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any) -> None:
+        raise sqlite3.OperationalError("disco cheio")
+
+    monkeypatch.setattr(world.ledger, "set_meta", broken)
+    monkeypatch.setattr(world.ledger, "record_pause", broken)
+    await settle(world)
+    assert world.ledger.open_orders()
+
+
+async def test_the_panel_gets_the_real_result(world: World) -> None:
+    await settle(world)
+    got = world.runner.ledger_report()
+    assert "profit" not in got
+    assert [p["days"] for p in got["result"]["periods"]] == [1, 7, None]
+    assert got["result"]["price"] and got["result"]["selling"] > 0

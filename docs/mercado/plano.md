@@ -1048,6 +1048,11 @@ Cada fase só começa com a anterior aceita.
     fechar, lê o Histórico de novo (espera até 30 min por ele): vendida conta como vendida, senão a
     recompra que encheu seria comprada outra vez. A mesma recusa de cancelamento da mesma ordem
     avisa a cada 2 h; a que para as ações da olhada avisa sempre.
+  - **Pausas (25/12, dono: "temos um timer crescente... isso é decisão minha"):** o ritmo não muda;
+    `PauseMeter` só mede. Enquanto o timer não venceu, a espera é dele, mesmo com o mercado
+    impedido; o que passa disso é de quem impediu. O intervalo em andamento vai para `meta` de
+    minuto em minuto, e o buraco de um reinício conta como keeper fora do ar. Com o teto de 15 min,
+    o timer sozinho nunca dá uma pausa de mais de 20.
   - **Sem confirmação:** para o ciclo e não chuta; o próximo lê antes de agir. O post incerto
     (estouro de tempo ou jogo calado) é procurado em Minhas vendas e adotado no livro; sem ele
     em 10 min, é esquecido.

@@ -21,6 +21,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from app.market.pauses import Pause
+
 # A tabela de fills sem o UNIQUE (30/11) não sobe a versão: o keeper anterior lê e grava nela do
 # mesmo jeito, e o rollback de imagem continua possível (com a versão 3 ele recusaria o arquivo).
 SCHEMA_VERSION = 2
@@ -34,6 +36,8 @@ PRICES_KEEP_S = 45 * 86_400
 # contra custo; com a carteira dá para comparar o patrimônio de um dia para o outro. 90 dias.
 WALLET_KEEP_S = 90 * 86_400
 WALLET_POINTS_MAX = 20_000
+PAUSES_KEEP_S = 90 * 86_400
+PAUSES_MAX = 1000  # em 26 dias foram 100
 KNOWN_MAX = 500  # uma página de "Minhas vendas" cabe com folga
 
 # Lotes herdados da trade 1 (decisão P10 de 29/11): os 4 asks cancelados naquela manhã voltam ao
@@ -110,6 +114,12 @@ CREATE TABLE IF NOT EXISTS decisions (
     plan TEXT NOT NULL,
     refused TEXT NOT NULL,
     notes TEXT NOT NULL
+);
+-- Intervalos de mais de 20 min entre duas olhadas e de quem foi a espera (25/12, `pauses.py`).
+CREATE TABLE IF NOT EXISTS pauses (
+    started_at REAL PRIMARY KEY,
+    ended_at REAL NOT NULL,
+    causes TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS prices (
     at REAL PRIMARY KEY,
@@ -292,6 +302,36 @@ class Activity:
 
 
 @dataclass(frozen=True, slots=True)
+class ExchangeResult:
+    """O resultado do câmbio do robô nas duas moedas e o que dele ainda está a caminho."""
+
+    since: float | None  # a primeira ordem que encheu
+    price: int | None  # o meio entre a melhor venda e a melhor compra da última olhada
+    periods: tuple[tuple[int | None, int, int], ...]  # (dias ou None = tudo, 💎, ouro)
+    waiting_diamonds: int  # vendidos que esperam a recompra
+    waiting_gold: int  # o ouro dessas vendas
+    selling_diamonds: int  # nas ordens de venda abertas
+    buying_diamonds: int  # nas compras novas abertas (nem recompra, nem do lucro)
+    buying_gold: int
+    credit_gold: int  # lucro das voltas ainda em ouro, preso aos lotes
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "since": self.since,
+            "price": self.price,
+            "periods": [
+                {"days": days, "diamonds": diamonds, "gold": gold,
+                 "worth": round(diamonds + gold / self.price) if self.price else None}
+                for days, diamonds, gold in self.periods
+            ],
+            "waiting": {"diamonds": self.waiting_diamonds, "gold": self.waiting_gold},
+            "selling": self.selling_diamonds,
+            "buying": {"diamonds": self.buying_diamonds, "gold": self.buying_gold},
+            "credit": self.credit_gold,
+        }  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
 class WalletPoint:
     """A carteira numa olhada: saldo livre e o que está preso nas ordens do robô."""
 
@@ -428,6 +468,10 @@ class Ledger:
     def meta(self, key: str) -> str | None:
         rows = self._query("SELECT value FROM meta WHERE key = ?", (key,))
         return str(rows[0]["value"]) if rows else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._tx() as c:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
 
     @property
     def imported(self) -> bool:
@@ -1153,8 +1197,71 @@ class Ledger:
             out.append(item)
         return out
 
+    def record_pause(self, pause: Pause) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO pauses (started_at, ended_at, causes) VALUES (?, ?, ?)",
+                (pause.start, pause.end, json.dumps(pause.causes, ensure_ascii=False)),
+            )
+            c.execute("DELETE FROM pauses WHERE ended_at < ?", (pause.end - PAUSES_KEEP_S,))
+
+    def pauses(self, since: float) -> list[Pause]:
+        """As pausas que terminaram desde `since`, da mais nova para a mais antiga."""
+        rows = self._query("SELECT * FROM pauses WHERE ended_at >= ? ORDER BY started_at DESC "
+                           "LIMIT ?", (since, PAUSES_MAX))  # fmt: skip
+        return [Pause(float(r["started_at"]), float(r["ended_at"]), json.loads(r["causes"]))
+                for r in rows]  # fmt: skip
+
+    def exchange_result(self, now: float, days: Sequence[int] = (1, 7)) -> ExchangeResult:
+        """O que o câmbio do robô deixou na conta, nas duas moedas (25/12). Só as ordens dele que o
+        jogo encheu: 💎 comprado menos vendido, ouro recebido menos pago. O que o dono gasta ou põe
+        por fora não entra. Difere de `profit`, que conta o ouro da volta já na venda, antes de
+        recomprar, e não vê o que virou 💎."""
+
+        def net(since: float) -> tuple[int, int]:
+            row = self._query(
+                "SELECT COALESCE(SUM(CASE side WHEN 'compra' THEN diamonds ELSE -diamonds END), 0) "
+                "AS diamonds, "
+                "COALESCE(SUM(CASE side WHEN 'compra' THEN -gold ELSE gold END), 0) AS gold "
+                "FROM orders WHERE status = ? AND side IN ('compra', 'venda') AND closed_at >= ?",
+                (OrderStatus.SOLD.value, since),
+            )[0]
+            return int(row["diamonds"]), int(row["gold"])
+
+        first = self._query("SELECT MIN(closed_at) AS at FROM orders WHERE status = ? AND side IN "
+                            "('compra', 'venda')", (OrderStatus.SOLD.value,))[0]  # fmt: skip
+        price = self._query("SELECT at, best_ask, best_bid FROM prices WHERE best_ask IS NOT NULL "
+                            "AND best_bid IS NOT NULL ORDER BY at DESC LIMIT 1")  # fmt: skip
+        waiting = self._query(
+            "SELECT COALESCE(SUM(diamonds), 0) AS diamonds, "
+            "COALESCE(SUM(diamonds * sale_unit), 0) AS gold "
+            "FROM lots WHERE state = ? AND sale_unit IS NOT NULL",
+            (LotState.BUYING.value,),
+        )[0]
+        selling = self._query("SELECT COALESCE(SUM(diamonds), 0) AS n FROM orders WHERE status = ? "
+                              "AND side = 'venda'", (OrderStatus.OPEN.value,))[0]  # fmt: skip
+        buying = self._query(
+            "SELECT COALESCE(SUM(o.diamonds), 0) AS diamonds, COALESCE(SUM(o.gold), 0) AS gold "
+            "FROM orders o JOIN lots l ON l.id = o.lot_id "
+            "WHERE o.status = ? AND o.side = 'compra' AND l.sale_unit IS NULL AND l.origin != ?",
+            (OrderStatus.OPEN.value, PROFIT_BUY_ORIGIN),
+        )[0]
+        credit = self._query("SELECT COALESCE(SUM(credit_gold), 0) AS n FROM lots")[0]
+        return ExchangeResult(
+            since=None if first["at"] is None else float(first["at"]),
+            price=(int(price[0]["best_ask"]) + int(price[0]["best_bid"])) // 2 if price else None,
+            periods=(*((d, *net(now - d * 86_400)) for d in days), (None, *net(0.0))),
+            waiting_diamonds=int(waiting["diamonds"]),
+            waiting_gold=int(waiting["gold"]),
+            selling_diamonds=int(selling["n"]),
+            buying_diamonds=int(buying["diamonds"]),
+            buying_gold=int(buying["gold"]),
+            credit_gold=int(credit["n"]),
+        )
+
     def profit(self) -> dict[str, int]:
-        """Lucro em ouro dos ciclos fechados (o relatório separa ouro e cristal)."""
+        """Lucro em ouro dos ciclos fechados (o relatório separa ouro e cristal). Conta o ouro na
+        venda: o que o dono vê como lucro é `exchange_result`."""
         row = self._query(
             "SELECT COUNT(*) AS n, COALESCE(SUM(profit_gold), 0) AS gold FROM cycles"
         )[0]

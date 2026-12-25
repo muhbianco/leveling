@@ -140,6 +140,7 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .facts dt { color: var(--muted); font-size: 0.8rem; }
 .facts dd { margin: 0; font-weight: 600; }
 .facts dl > .wide { grid-column: 1 / -1; }
+.facts dd .line { display: block; }
 /* Rotinas (20/12): cada seção com uma linha em cima; os bilhetes de hoje da mina. */
 .section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .sub { font-size: 0.85rem; margin: 12px 0 6px; color: var(--muted); }

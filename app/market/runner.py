@@ -38,7 +38,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.brain.advice import BrainKnobs
 from app.config import Settings
-from app.market import currencies, engine, guard, materials, model
+from app.market import currencies, engine, guard, materials, model, pauses
 from app.market.feed import MarketFeed
 from app.market.ledger import (
     GOOD_LISTING,
@@ -63,6 +63,7 @@ from app.market.model import (
     Side,
     Sold,
 )
+from app.market.pauses import Pause, PauseMeter
 from app.market.study import REQUEST, VITRINE, ItemOrder, MarketStudy
 from app.market.ui import TAB_EXCHANGE, TAB_HISTORY, TAB_MINE, MarketUI, Page, StepResult
 from app.policy import Phase
@@ -105,6 +106,10 @@ EXPIRY_SLACK_S = 10 * 60.0
 # o aviso de um cancelamento que a tela segue recusando.
 GONE_HISTORY_S = 30 * 60.0
 CANCEL_WARN_S = 2 * 3600.0
+# Pausas do mercado (25/12): onde o intervalo em andamento fica no livro, e o que o painel mostra.
+PAUSE_META = "pausa"
+PAUSE_DAYS = 7
+PAUSES_SHOWN = 6
 ORDER_LIMIT = 20  # pedidos de compra abertos por conta (MarketConfig.order_limit, laboratório)
 # Estudo do mercado (08/12): a aba Histórico (últimas 100 vendas do mercado inteiro, ~3 s) entra na
 # olhada a cada 10 min. `tape_reads.gap` diz se 100 vendas não bastaram entre duas leituras.
@@ -214,6 +219,11 @@ class MarketRunner:
         # Ordens abertas no livro que o jogo não mostra mais (id -> desde quando), e os avisos de
         # cancelamento recusado que já saíram (id -> motivo e hora).
         self._missing: dict[int, float] = {}
+        # Pausas (25/12, `pauses.py`): o intervalo desde a última olhada, o que impede de olhar
+        # neste tique e por que a última tentativa falhou (a próxima é em 1 min, não é o timer).
+        self._pause: PauseMeter | None = None
+        self._blocked: str | None = None
+        self._failed: str | None = None
         self._cancel_refused: dict[int, tuple[str, float]] = {}
         # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
         # aqui. O arquivo existindo, não roda de novo.
@@ -299,15 +309,36 @@ class MarketRunner:
 
     async def run(self) -> None:
         while True:
-            delay = await self.tick()
+            try:
+                delay = await self.tick()
+            except Exception:
+                # O laço acaba aqui, como sempre; só a pausa do painel passa a dizer por quê.
+                if self._pause is not None:
+                    self._pause.mark(self._clock(), pauses.STOPPED)
+                raise
             await self._sleep(delay)
 
     async def tick(self) -> float:
+        meter = await self._pause_meter()
+        self._blocked = None
+        delay = await self._turn(meter)
+        now = self._clock()
+        # Com o timer correndo a espera é dele, mesmo impedido: não olharia de todo jeito. A falha
+        # vale até a próxima tentativa, que pode já ter vencido (um passo travado leva 80 s).
+        timing = now < self.state.next_read_at
+        cause = (self._failed if timing else self._blocked or self._failed) or pauses.TIMER
+        meter.mark(now, cause)
+        if now - meter.saved_at >= pauses.SAVE_EVERY_S:
+            await self._save_pause(meter)
+        return delay
+
+    async def _turn(self, meter: PauseMeter) -> float:
         now = self._clock()
         await self._consume_events()
-        reason = self._gate()
-        if reason is not None:
+        gate = self._gate()
+        if gate is not None:
             self._playing_since = None
+            self._blocked, reason = gate
             await self._set("parado", reason)
             return GATE_CHECK_S
         if self._playing_since is None:
@@ -315,6 +346,7 @@ class MarketRunner:
         if self.feed.schema is None:
             await self._load_schema(now)
             if self.feed.schema is None:
+                self._blocked = pauses.NO_DATA
                 await self._set(
                     "esperando", self.feed.schema_error or "esperando o esquema do jogo"
                 )
@@ -322,25 +354,33 @@ class MarketRunner:
         # O caçador vem do próprio jogo (estado do personagem no login), não do arquivo de segredos.
         hunter = self.feed.view.hunter
         if hunter is None:
+            self._blocked = pauses.NO_DATA
             await self._set("esperando", "esperando o jogo dizer qual é o caçador")
             return GATE_CHECK_S
         if hunter.casefold() not in self._settings.market_user_set:
+            self._blocked = pauses.NOT_ALLOWED
             await self._set("parado", f"o caçador {hunter} não está liberado para o mercado")
             return GATE_CHECK_S
         if self.feed.view.wallet is None:
+            self._blocked = pauses.NO_DATA
             await self._set("esperando", "esperando o saldo")
             return GATE_CHECK_S
         if now < self.state.next_read_at:
             return min(GATE_CHECK_S, self.state.next_read_at - now)
+        meter.mark(now, pauses.SCREEN)
         async with self._ui_lock:
+            meter.mark(self._clock(), pauses.LOOKING)
             # A masmorra pode ter entrado enquanto este ciclo esperava a tela: confere de novo.
-            reason = self._gate()
-            if reason is not None:
+            gate = self._gate()
+            if gate is not None:
+                self._blocked, reason = gate
                 await self._set("parado", reason)
                 return GATE_CHECK_S
+            self._failed = None
             try:
                 await self._cycle(now)
             except (PlaywrightError, TimeoutError) as exc:
+                self._failed = pauses.FAILED
                 # Recarga, navegador fechado ou passo além do prazo: o próximo ciclo lê de novo
                 # (e adota o post que tenha entrado sem confirmação) antes de agir.
                 self._errors_in_row += 1
@@ -350,8 +390,43 @@ class MarketRunner:
                 await self._set("erro", f"ciclo interrompido em {self._step or '?'} ({why})")
                 self.state.next_read_at = now + GATE_CHECK_S * 2
                 return GATE_CHECK_S
+            finally:
+                if self._failed:
+                    meter.mark(self._clock(), self._failed, spent=self._failed)
             self._errors_in_row = 0
         return GATE_CHECK_S
+
+    # --- pausas (25/12): só medem; o ritmo das olhadas é o de sempre -----------------------------
+
+    async def _pause_meter(self) -> PauseMeter:
+        if self._pause is None:
+            raw = None
+            try:
+                raw = await asyncio.to_thread(self.ledger.meta, PAUSE_META)
+            except sqlite3.Error as exc:
+                logger.warning("market pause read failed: %s", type(exc).__name__)
+            self._pause = PauseMeter.load(raw, self._clock())
+        return self._pause
+
+    async def _save_pause(self, meter: PauseMeter, done: Pause | None = None) -> None:
+        """Grava o intervalo em andamento e, se ela terminou, a pausa. Falhar aqui não para o
+        mercado: é só a medida."""
+        meter.saved_at = self._clock()
+        try:
+            if done is not None:
+                await asyncio.to_thread(self.ledger.record_pause, done)
+            await asyncio.to_thread(self.ledger.set_meta, PAUSE_META, meter.dump())
+        except sqlite3.Error as exc:
+            logger.warning("market pause write failed: %s", type(exc).__name__)
+
+    async def _looked(self) -> None:
+        """Leu os preços: fecha o intervalo desde a olhada anterior."""
+        meter = await self._pause_meter()
+        done = meter.looked(self._clock())
+        if done is not None:
+            logger.info("market pause of %.0f min: %s", done.seconds / 60, done.ranked())
+        # Grava já: um reinício antes da próxima gravação contaria de novo o intervalo fechado.
+        await self._save_pause(meter, done)
 
     async def _do(self, step: str, call: Callable[[], Awaitable[StepResult]]) -> StepResult:
         """Um passo na tela, com o nome que o painel mostra se ele estourar."""
@@ -369,8 +444,10 @@ class MarketRunner:
         if self.live:
             await self._check_mail()
         if not await self._read():
+            self._failed = pauses.FAILED
             s.next_read_at = now + GATE_CHECK_S * 2
             return
+        await self._looked()
         await self._record_study()
         await self._adopt()
         await self._reconcile()
@@ -487,16 +564,21 @@ class MarketRunner:
                               "câmbio até a próxima leitura")  # fmt: skip
         return self._key_hold
 
-    def _gate(self) -> str | None:
+    def _gate(self) -> tuple[str, str] | None:
+        """O que impede de olhar: a causa (para o registro de pausas) e a frase do painel."""
         if self._settings.market_mode == "off":
-            return "mercado desligado no servidor (MARKET_MODE=off)"
+            return pauses.OFF, "mercado desligado no servidor (MARKET_MODE=off)"
         if not self._flags.flags.market:
-            return "rotina de mercado desligada no painel"
+            # Desligada junto com o keeper (caiu, ou a conta entrou em outro aparelho): não foi o
+            # dono que desligou.
+            with_keeper = "market" in self._flags.flags.resume
+            return (pauses.NOT_PLAYING if with_keeper else pauses.OFF,
+                    "rotina de mercado desligada no painel")  # fmt: skip
         paused = self._paused_by()
         if paused:
-            return paused
+            return paused.removeprefix("pausado: "), paused
         if self._slot.phase is not Phase.JOGANDO:
-            return f"keeper não está jogando ({self._slot.phase.value})"
+            return pauses.NOT_PLAYING, f"keeper não está jogando ({self._slot.phase.value})"
         return None
 
     def wake(self) -> None:
@@ -542,6 +624,7 @@ class MarketRunner:
                 await self._event(f"Mercado: janelas do jogo: {stuck}")
             self._last_popups = stuck
             return True
+        self._failed = pauses.WINDOW if step.why in ("afk", "modal", "janela") else pauses.FAILED
         if step.why == "afk":
             await self._set("parado", "o jogo perguntou se está aí (AFK): o robô não responde")
         elif step.why in ("modal", "janela"):
@@ -872,7 +955,7 @@ class MarketRunner:
             await self._event(
                 f"Mercado: ordem {order.listing_id} ({order.side} de {order.diamonds}💎 a "
                 f"{_br(order.gold // max(1, order.diamonds))}) não está mais no jogo e não "
-                "aparece como vendida: fechei no livro"
+                "aparece como vendida: fechei no livro (se ela encheu, não entra no lucro)"
             )
             self._activity = True
 
@@ -1924,10 +2007,32 @@ class MarketRunner:
                  "unit": o.gold // o.diamonds, "expires_ms": o.expires_ms}
                 for o in self.ledger.open_orders()
             ],
-            "profit": self.ledger.profit(),
+            "result": self.ledger.exchange_result(self._clock()).to_dict(),
+            "pauses": self._pauses(),
             "decisions": self.ledger.decisions(10),
             "fills": self.ledger.fills(20),
         }  # fmt: skip
+
+    def _pauses(self) -> dict[str, Any]:
+        """As pausas de mais de 20 min dos últimos dias: a soma por causa, as últimas e a de agora,
+        se já passou do limite."""
+        now = self._clock()
+        done = self.ledger.pauses(now - PAUSE_DAYS * DAY_S)
+        causes: dict[str, float] = {}
+        for pause in done:
+            for cause, seconds in pause.causes.items():
+                causes[cause] = causes.get(cause, 0.0) + seconds
+        total = Pause(0.0, sum(p.seconds for p in done), causes)
+        running = None if self._pause is None else self._pause.running(now)
+        return {
+            "days": PAUSE_DAYS,
+            "since": None if self._pause is None else self._pause.since,
+            "count": len(done),
+            "seconds": round(total.seconds),
+            "causes": total.ranked(),
+            "last": [p.to_dict() for p in done[:PAUSES_SHOWN]],
+            "now": None if running is None else running.to_dict(),
+        }
 
     @staticmethod
     def _knob_notes(bk: BrainKnobs) -> list[str]:
