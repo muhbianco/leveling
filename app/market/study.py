@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.market import engine
+from app.market.ledger import SalePart
 from app.market.model import (
     EXCHANGE,
     GOLD,
@@ -382,6 +383,18 @@ class MarketStudy:
             c.execute("DELETE FROM item_reads WHERE at < ?", (at - KEEP_S,))
             c.execute("DELETE FROM item_orders WHERE last_seen < ?", (at - KEEP_S,))
         return len(gone)
+
+    def item_parts(self, listing_id: int) -> list[SalePart]:
+        """As vendas deste anúncio de item no Histórico público: ele vende aos pedaços, uma linha
+        por parte. O Histórico tem buracos: pode ter vendido mais."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT quantity, currency, total, fee, sold_at_ms FROM tape "
+                "WHERE listing_id = ? AND kind = ? ORDER BY sold_at_ms LIMIT ?",
+                (listing_id, ITEM, TRADES_LIMIT),
+            ).fetchall()
+        return [SalePart(int(n), str(coin), int(total), int(fee), int(ms) / 1000)
+                for n, coin, total, fee, ms in rows]  # fmt: skip
 
     def was_sold(self, listing_id: int) -> bool:
         """Esta ordem de câmbio nossa aparece vendida em "Minhas vendas" (`our_fills`) ou no

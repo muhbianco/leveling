@@ -1040,14 +1040,24 @@ Cada fase só começa com a anterior aceita.
   - **Cancelamento:** só ordem do livro, com o cancelado confirmado pelo jogo.
   - **Reconciliação:** a cada ciclo, "Minhas vendas" contra o livro. Vendida → ciclo fechado com
     lucro; cancelada/vencida → o lote volta (compra de ouro novo some).
-  - **Ordem que o jogo não mostra mais (25/12):** "Minhas vendas" traz os ativos e as encerradas
-    mais novas, até 100 linhas. A venda 683039 (50💎) saiu do jogo com o mercado 84 min sem olhar,
-    não veio mais na lista e ficou aberta no livro. Agora ela fecha em duas olhadas sem aparecer
-    nem em Minhas vendas nem no book, e só com prova: as duas listas inteiras (o total de ativos
-    do jogo bate com a lista, book sem corte) ou a ordem vencida há mais de 10 min. Antes de
-    fechar, lê o Histórico de novo (espera até 30 min por ele): vendida conta como vendida, senão a
-    recompra que encheu seria comprada outra vez. A mesma recusa de cancelamento da mesma ordem
-    avisa a cada 2 h; a que para as ações da olhada avisa sempre.
+  - **Ordem e anúncio que o jogo não mostra mais (25/12):** "Minhas vendas" traz os ativos e as
+    encerradas de CRIAÇÃO mais nova (na captura, 100 linhas: 4 ativos e 96 encerradas), não as que
+    acabaram por último. O robô cria umas 150 ordens por dia: a que durou muito já acaba fora da lista, e o livro só fechava o que
+    via nela. Foi assim com a venda 683039 (50💎) e com 14 anúncios de Pedra, que duram 48 h: 7
+    venceram assim, e 7 saíram da vitrine com o mercado sem olhar (06/12 e 09/12).
+    - Fecha em duas olhadas sem aparecer em nenhuma lista, e só com prova: as listas inteiras (o
+      total de ativos do jogo bate; no câmbio, também o book sem corte) ou o vencimento há mais de
+      10 min. Antes, lê o Histórico de novo (espera até 30 min por ele): vendida conta como vendida,
+      senão a recompra que encheu seria comprada outra vez.
+    - Anúncio de Pedra fecha com a hora em que venceu (ou a da olhada, se saiu antes), para as
+      pedras não contarem de novo como a caminho. Aberto no livro depois de contado pela guarda, ele a fazia parar de gravar: ela
+      seguia de um retrato velho e segurava mais que os 30%.
+    - Venda de Pedra cujo aviso se perdeu (135 pedras de 7 dos 89 anúncios vendidos até 25/12) entra
+      no livro ao fechar o anúncio, pela própria lista ou pelo Histórico, só a que o livro não tem.
+      Antes a guarda lia a venda como pedra que não entrou, e pedra dela ia à venda. Segue sem
+      registro a que nem a lista nem o Histórico mostram.
+    - A mesma recusa de cancelamento da mesma ordem avisa a cada 2 h; a que para as ações da olhada
+      avisa sempre.
   - **Pausas (25/12, dono: "temos um timer crescente... isso é decisão minha"):** o ritmo não muda;
     `PauseMeter` só mede. Enquanto o timer não venceu, a espera é dele, mesmo com o mercado
     impedido; o que passa disso é de quem impediu. O intervalo em andamento vai para `meta` de

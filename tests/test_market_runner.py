@@ -2768,3 +2768,279 @@ async def test_the_panel_gets_the_real_result(world: World) -> None:
     assert "profit" not in got
     assert [p["days"] for p in got["result"]["periods"]] == [1, 7, None]
     assert got["result"]["price"] and got["result"]["selling"] > 0
+
+
+# --- anúncio de Pedra que venceu fora da lista (25/12) --------------------------------------------
+
+
+def expire_unseen(w: World, stones: int) -> int:
+    """O anúncio de Pedra vence e as pedras voltam, mas "Minhas vendas" não o mostra: ela traz as
+    96 encerradas de criação mais nova, e em 48 h o robô cria mais de 250 ordens."""
+    listing = next(x for x in w.browser.extra_mine if x["kind"] == "MARKET_KIND_ITEM")
+    w.browser.extra_mine.remove(listing)
+    bag(w, w.feed.view.materials.get(STONE_ID, 0) + stones)
+    return int(listing["id"])
+
+
+def stone_events(w: World) -> list[str]:
+    return [m for m in events(w) if "de Pedra (" in m and "fechei no livro" in m]
+
+
+async def test_an_expired_stone_listing_does_not_freeze_the_guard(keys: World) -> None:
+    w = keys
+    w.browser.count_active = True
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 100)
+    await w.runner.tick()
+    assert guard_kept(w) == 30
+    await next_look(w)  # a guarda grava contando o anúncio
+    ref = expire_unseen(w, 70)
+    for _ in range(4):
+        await next_look(w)
+    assert ref not in {g.game_id for g in w.ledger.open_goods(ledger_mod.GOOD_LISTING)}
+    assert guard_kept(w) == 30  # as 70 que voltaram não são entrada
+    assert stone_events(w) == ["Mercado: 1 anúncio de Pedra (70 pedras) não está mais no jogo: "
+                               "fechei no livro"]  # fmt: skip
+    bag(w, 10)  # o dono usou pedras
+    await next_look(w)
+    assert guard_kept(w) == 10
+    bag(w, 110)  # e entraram 100: 30 para a guarda
+    await next_look(w)
+    assert guard_kept(w) == 40
+
+
+def old_listing(w: World, ref: int, stones: int, expires_in_s: float) -> None:
+    expires = int((w.clock.now + expires_in_s) * 1000)
+    w.ledger.record_good(ledger_mod.GOOD_LISTING, ref, STONE_ID, stones, 150_000,
+                         expires - 2 * DAY_MS, expires)  # fmt: skip
+
+
+def good_status(w: World, ref: int) -> str:
+    rows = w.ledger._query("SELECT status FROM goods WHERE game_id = ?", (ref,))
+    return str(rows[0]["status"])
+
+
+async def test_the_old_stone_listings_close_together_and_leave_the_guard_alone(
+    keys: World,
+) -> None:
+    # Os 14 de 25/12: um evento só, e nenhuma pedra deles volta a contar como a caminho.
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    old_listing(w, 580_403, 60, -17 * 86_400)
+    old_listing(w, 577_519, 30, -18 * 86_400)
+    expired_at = w.clock.now - 17 * 86_400
+    bag(w, 100)
+    shown = []
+    for _ in range(4):
+        await next_look(w)
+        shown.append(w.runner.status()["materials_info"]["stones_guard"])
+    assert shown == [30, 30, 30, 30]
+    assert [good_status(w, i) for i in (580_403, 577_519)] == ["fechada", "fechada"]
+    # Com a hora em que venceram: fechadas "agora", as 90 contariam como a caminho pelo correio.
+    assert w.ledger.closed_goods_quantity("anuncio", STONE_ID, expired_at + 1) == 0
+    assert stone_events(w) == ["Mercado: 2 anúncios de Pedra (90 pedras) não estão mais no jogo: "
+                               "fechei no livro"]  # fmt: skip
+
+
+async def test_a_live_stone_listing_out_of_an_incomplete_list_stays_open(world: World) -> None:
+    old_listing(world, 681_486, 6, 7 * 3600)
+    for _ in range(20):
+        await glance(world, active=2)  # falta um ativo na lista: pode ser ele
+    assert good_status(world, 681_486) == "aberta" and not stone_events(world)
+    # O book não diz nada de item: cortado, a lista inteira de "Minhas vendas" já basta.
+    await glance(world, truncated=True)
+    await glance(world, truncated=True)
+    assert good_status(world, 681_486) == "fechada"
+
+
+async def test_a_stone_listing_the_history_shows_as_sold_counts_as_sold(
+    world: World, tmp_path: Path
+) -> None:
+    study = MarketStudy.open(tmp_path / "study.db")
+    world.runner._study = study
+    old_listing(world, 681_486, 6, -3600)
+    old_listing(world, 681_487, 6, -3600)
+    try:
+        sale = Sale(1, 681_486, "MARKET_KIND_ITEM", STONE_ID, "MARKET_CURRENCY_GOLD", 6, 150_000,
+                    900_000, 90_000, 810_000, int(world.clock.now * 1000), "", "", 0)  # fmt: skip
+        study.record_tape(world.clock.now, [sale])
+        await glance(world)
+        assert good_status(world, 681_486) == "aberta"
+        await glance(world, after=runner_mod.GONE_HISTORY_S)
+    finally:
+        study.close()
+    assert good_status(world, 681_486) == "vendida"
+    assert good_status(world, 681_487) == "fechada"
+
+
+# A venda de Pedra cujo aviso se perdeu (revisão de 25/12): 70 anunciadas e já contadas pela guarda,
+# que é de 30, e entram 100. A guarda certa é 60; sem a venda no livro ela caía para 39 e o robô
+# vendia pedra dela.
+
+
+async def counted_listing(w: World) -> dict[str, Any]:
+    """30 na bolsa (guarda) e 70 à venda, já contadas pela guarda; devolve o anúncio."""
+    w.browser.count_active = True
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 100)
+    await w.runner.tick()
+    await next_look(w)
+    assert guard_kept(w) == 30
+    return next(x for x in w.browser.extra_mine if x["kind"] == "MARKET_KIND_ITEM")
+
+
+def stone_part(w: World, listing: dict[str, Any], sid: int, quantity: int) -> dict[str, Any]:
+    total = quantity * 254_999
+    return {"id": str(sid), "listing_id": listing["id"], "kind": "MARKET_KIND_ITEM",
+            "def_id": STONE_ID, "currency": "MARKET_CURRENCY_GOLD", "quantity": str(quantity),
+            "unit_price": "254999", "total": str(total), "fee": str(total // 10),
+            "net": str(total - total // 10), "sold_at_ms": str(int(w.clock.now * 1000)),
+            "seller_name": "", "buyer_name": ""}  # fmt: skip
+
+
+def stone_fills(w: World, listing: dict[str, Any]) -> list[int]:
+    return sorted(f["quantity"] for f in w.ledger.fills() if f["listing_id"] == int(listing["id"]))
+
+
+def stone_notice(w: World, part: dict[str, Any]) -> None:
+    """O aviso da venda, como o jogo manda na hora."""
+    sold = {k: part[k] for k in ("listing_id", "kind", "def_id", "quantity", "currency", "total",
+                                 "fee", "net")}  # fmt: skip
+    w.feed.on_frame(encode({"market_push": {"sold": sold}}))
+
+
+async def test_a_stone_sale_only_the_history_saw_keeps_the_guard(keys: World) -> None:
+    w = keys
+    listing = await counted_listing(w)
+    w.browser.extra_mine.remove(listing)
+    w.browser.history = [stone_part(w, listing, 1, 30), stone_part(w, listing, 2, 40)]
+    bag(w, 130)
+    for _ in range(4):
+        await next_look(w)
+    assert guard_kept(w) == 60 and stone_fills(w, listing) == [30, 40]
+    assert good_status(w, int(listing["id"])) == "vendida"
+    fills = [f for f in w.ledger.fills() if f["listing_id"] == int(listing["id"])]
+    assert {f["currency"] for f in fills} == {"MARKET_CURRENCY_GOLD"}
+    assert sum(f["total"] for f in fills) == 70 * 254_999
+    assert all(f["net"] == f["total"] - f["fee"] and f["fee"] for f in fills)
+
+
+async def test_a_part_with_notice_does_not_hide_a_part_without_it(keys: World) -> None:
+    # 30 venderam com aviso num buraco do Histórico; 40, sem aviso, estão nele. Pelos totais (30 no
+    # livro, 40 no Histórico) faltariam só 10, e a guarda ficava em 51.
+    w = keys
+    listing = await counted_listing(w)
+    w.clock.now += 60
+    stone_notice(w, stone_part(w, listing, 1, 30))
+    w.browser.extra_mine.remove(listing)
+    w.clock.now += 10
+    w.browser.history = [stone_part(w, listing, 2, 40)]
+    bag(w, 130)
+    for _ in range(4):
+        await next_look(w)
+    assert guard_kept(w) == 60 and stone_fills(w, listing) == [30, 40]
+    assert good_status(w, int(listing["id"])) == "vendida"
+
+
+async def test_a_sale_with_notice_and_in_the_history_is_booked_once(keys: World) -> None:
+    w = keys
+    listing = await counted_listing(w)
+    w.clock.now += 60
+    part = stone_part(w, listing, 1, 40)
+    part["sold_at_ms"] = str(int((w.clock.now - 2.4) * 1000))  # a maior distância medida
+    stone_notice(w, part)
+    w.browser.history = [part]
+    w.browser.extra_mine.remove(listing)
+    bag(w, 160)
+    for _ in range(4):
+        await next_look(w)
+    assert guard_kept(w) == 60 and stone_fills(w, listing) == [40]
+
+
+async def test_an_old_sale_the_guard_never_counted_keeps_its_own_time(keys: World) -> None:
+    # Vendida há 18 dias: com a hora de agora, a guarda leria 60 pedras a mais entrando.
+    w = keys
+    await counted_listing(w)
+    old_listing(w, 580_403, 60, -17 * 86_400)
+    old = stone_part(w, {"id": "580403"}, 9, 60)
+    old["sold_at_ms"] = str(int((w.clock.now - 18 * 86_400) * 1000))
+    w.browser.history = [old]
+    await next_look(w)
+    bag(w, 130)  # entram 100
+    for _ in range(3):
+        await next_look(w)
+    assert good_status(w, 580_403) == "vendida" and stone_fills(w, {"id": "580403"}) == [60]
+    assert guard_kept(w) == 60
+
+
+async def test_a_stone_sale_only_our_list_saw_keeps_the_guard(keys: World) -> None:
+    w = keys
+    listing = await counted_listing(w)
+    listing["status"] = "MARKET_STATUS_SOLD"
+    bag(w, 130)
+    for _ in range(3):
+        await next_look(w)
+    assert guard_kept(w) == 60 and stone_fills(w, listing) == [70]
+
+
+async def test_a_listing_sold_in_part_and_expired_counts_each_part_once(keys: World) -> None:
+    w = keys
+    listing = await counted_listing(w)
+    w.browser.extra_mine.remove(listing)
+    w.browser.history = [stone_part(w, listing, 1, 40)]
+    bag(w, 30 + 30 + 100)  # voltaram as 30 que sobraram, e entraram 100
+    for _ in range(4):
+        await next_look(w)
+    assert guard_kept(w) == 60 and stone_fills(w, listing) == [40]
+    assert good_status(w, int(listing["id"])) == "fechada"
+
+
+async def test_a_sale_notice_still_in_the_queue_is_not_counted_twice(keys: World) -> None:
+    # A venda no meio da olhada: a lista já mostra "vendido" e o aviso está na fila.
+    w = keys
+    listing = await counted_listing(w)
+    original = w.browser.evaluate
+
+    async def sells_meanwhile(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.CLOSE_MARKET_JS and listing["status"] == "MARKET_STATUS_ACTIVE":
+            listing["status"] = "MARKET_STATUS_SOLD"
+            mine = decoded("market_mine")
+            mine["market_response"]["mine"]["listings"].extend(w.browser.extra_mine)
+            stone_notice(w, stone_part(w, listing, 1, 70))
+            w.feed.on_frame(encode(mine))
+            w.clock.now += 20  # fora da janela de 5 s do aviso repetido
+        return await original(script, arg, wait_s)
+
+    w.browser.evaluate = sells_meanwhile  # type: ignore[method-assign]
+    bag(w, 130)
+    for _ in range(3):
+        await next_look(w)
+    assert stone_fills(w, listing) == [70] and guard_kept(w) == 60
+
+
+async def test_a_listing_counted_after_it_expired_still_counts_with_the_mail_stuck(
+    keys: World,
+) -> None:
+    # Venceu entre a leitura da lista e a gravação da guarda, e a carta das 70 não sai.
+    w = keys
+    listing = await counted_listing(w)
+    ref, stored = int(listing["id"]), w.ledger.stone_guard()
+    assert stored is not None and ref in stored[3]
+    expires = int((stored[2] - 30) * 1000)
+    with w.ledger._tx() as c:
+        c.execute("UPDATE goods SET expires_ms = ? WHERE game_id = ?", (expires, ref))
+    w.browser.extra_mine.remove(listing)
+    w.browser.mail_pending = True
+    original = w.browser.evaluate
+
+    async def stuck(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.CLAIM_MAIL_JS:
+            return {"ok": True, "why": "preso", "detail": ["igual"]}
+        return await original(script, arg, wait_s)
+
+    w.browser.evaluate = stuck  # type: ignore[method-assign]
+    bag(w, 130)
+    for _ in range(4):
+        await next_look(w)
+        assert w.runner.status()["materials_info"]["stones_guard"] >= 60
+    assert good_status(w, ref) == "fechada"

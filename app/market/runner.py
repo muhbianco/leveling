@@ -30,7 +30,7 @@ import sqlite3
 import statistics
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -49,6 +49,7 @@ from app.market.ledger import (
     LotState,
     Order,
     OrderStatus,
+    SalePart,
     WalletPoint,
 )
 from app.market.modals import ModalInfo, ModalRules
@@ -857,6 +858,8 @@ class MarketRunner:
         """O livro contra "Minhas vendas": ordem do robô que sumiu sem o push vira vendida ou
         fechada pelo status que o jogo mostra; a que nem aparece mais, em `_close_gone`. Câmbio
         ativo fora do livro vai para o painel."""
+        # O aviso da venda que a lista já mostra pode estar na fila: sem ele, contaria duas vezes.
+        await self._consume_events()
         mine = {x.id: x for x in self.feed.view.mine}
         at = self._clock()
         known = await asyncio.to_thread(self.ledger.known_listings, list(mine))
@@ -880,11 +883,12 @@ class MarketRunner:
                 continue
             status = OrderStatus.SOLD if seen.status == "MARKET_STATUS_SOLD" else OrderStatus.CLOSED
             await asyncio.to_thread(self.ledger.close_good, GOOD_LISTING, good.game_id, status, at)
+            await self._book_unseen(good, status, at, seen.currency)
             if status is OrderStatus.CLOSED:
                 what = _status(seen.status)
                 await self._event(f"Mercado: anúncio de Pedra {good.game_id} {what}")
         orders = await asyncio.to_thread(self.ledger.open_orders)
-        await self._close_gone(orders, at)
+        await self._close_gone(orders, listed, at)
         for order in orders:
             seen = mine.get(order.listing_id)
             if seen is None or seen.active:
@@ -896,60 +900,47 @@ class MarketRunner:
                 await self._event(f"Mercado: ordem {order.listing_id} {_status(seen.status)}")
                 self._activity = True
 
-    async def _close_gone(self, orders: Sequence[Order], at: float) -> None:
-        """Fecha no livro a ordem de câmbio que está aberta nele e não existe mais no jogo.
+    async def _close_gone(self, orders: Sequence[Order], goods: Sequence[Good], at: float) -> None:
+        """Fecha no livro a ordem de câmbio e o anúncio de Pedra que estão abertos nele e não
+        existem mais no jogo.
 
-        "Minhas vendas" traz os ativos e as encerradas mais novas, até 100 linhas. A venda 683039
-        (50💎) saiu do jogo em 24/12 com o mercado sem olhar por 84 min; na olhada seguinte já
-        havia uns 100 anúncios mais novos, ela não veio na lista, e o livro só fechava o que via
-        nela: ficou aberta para sempre, com 50💎 a mais no total, uma vaga de venda presa e um
-        cancelamento recusado a cada olhada.
-
-        Lista incompleta não prova nada, e vazia nem entra na conta. Uma ordem só está fora do jogo
-        se não está em nenhuma das duas listas desta olhada e:
-        - as duas vieram inteiras: "Minhas vendas" com tantos ativos quantos o jogo diz que a conta
-          tem, e o book sem corte; ou
-        - ela já venceu (vencida, não está no jogo nem com a lista pela metade).
-        E isso em duas olhadas, a segunda com o Histórico lido depois da primeira: ordem que vendeu
-        e fosse fechada como cancelada recompraria (ou venderia) de novo. O Histórico só guarda as
-        últimas 100 vendas do jogo (uns 30 min): depois de um buraco maior, "não aparece como
-        vendida" é o que se sabe, não prova. Só ao vivo, como a baixa do estoque: em ensaio nada
-        age, e fechar mexeria no livro à toa."""
+        "Minhas vendas" traz os ativos e as encerradas de CRIAÇÃO mais nova (na captura, 100 linhas:
+        4 ativos e 96 encerradas), não as que acabaram por último. O robô cria umas 150 ordens por
+        dia: a que durou muito já acaba fora da lista, e o livro só fechava o que via nela.
+        - A venda 683039 (50💎, 24/12) ficou aberta: 50💎 a mais no total, uma vaga de venda presa e
+          um cancelamento recusado a cada olhada.
+        - O anúncio de Pedra dura 48 h e pode vencer assim (14 ficaram abertos até 25/12). Se a
+          guarda das pedras já o tinha contado, ela parava de gravar para sempre
+          (`_stone_guard`)."""
         view = self.feed.view
         if not self.live or not view.mine:
             return
-        shown = {x.id for x in view.mine} | {o.id for o in view.book}
-        whole = (
-            sum(x.active for x in view.mine) == view.listing_active
-            and bool(view.book) and not view.book_truncated
-        )  # fmt: skip
-        open_ids = {o.listing_id for o in orders}
+        open_ids = {o.listing_id for o in orders} | {g.game_id for g in goods}
         for known in (self._missing, self._cancel_refused):
             for gone_id in [i for i in known if i not in open_ids]:
                 del known[gone_id]
 
+        left: list[Good] = []
+        for good in goods:
+            end = await self._left_game(good.game_id, good.expires_ms, at, good)
+            if end is None:
+                continue
+            closed = await self._ended_at(good, at)
+            await asyncio.to_thread(self.ledger.close_good, GOOD_LISTING, good.game_id, end, closed)
+            await self._book_unseen(good, end, at)
+            left.append(good)
+        if left:
+            what = "1 anúncio" if len(left) == 1 else f"{len(left)} anúncios"
+            await self._event(
+                f"Mercado: {what} de Pedra ({sum(g.quantity for g in left)} pedras) não "
+                f"{'está' if len(left) == 1 else 'estão'} mais no jogo: fechei no livro"
+            )
         for order in orders:
-            if order.listing_id in shown:
-                self._missing.pop(order.listing_id, None)
+            end = await self._left_game(order.listing_id, order.expires_ms, at)
+            if end is None:
                 continue
-            expired = 0 < order.expires_ms < (at - EXPIRY_SLACK_S) * 1000
-            if not (expired or whole):
-                continue
-            if order.listing_id not in self._missing:
-                self._missing[order.listing_id] = at
-                self._history_tried_at = 0.0  # a próxima olhada lê o Histórico
-                continue
-            since = self._missing[order.listing_id]
-            if at - since < GONE_GAP_S:
-                continue
-            sold = await self._sold_unseen(order.listing_id)
-            if sold is None:
-                continue  # sem saber, não fecha
-            if sold:
+            if end is OrderStatus.SOLD:
                 await self._sold(order.listing_id, at)
-                continue
-            if (self._study is not None and not self._history_off and self._tape_at <= since
-                    and at - since < GONE_HISTORY_S):  # fmt: skip
                 continue
             await asyncio.to_thread(self.ledger.record_closed, order.listing_id, at)
             await self._event(
@@ -959,16 +950,113 @@ class MarketRunner:
             )
             self._activity = True
 
-    async def _sold_unseen(self, listing_id: int) -> bool | None:
-        """O estudo viu esta ordem ser vendida (o Histórico público ou "Minhas vendas")? None = não
-        deu para ler."""
+    async def _left_game(
+        self, ref: int, expires_ms: int, at: float, good: Good | None = None
+    ) -> OrderStatus | None:
+        """Como acabou a ordem de câmbio (ou o anúncio de Pedra `good`) que o jogo não mostra mais;
+        None = ainda pode existir.
+
+        Lista incompleta não prova nada, e vazia nem entra na conta. Só está fora do jogo o que não
+        está em nenhuma das duas listas desta olhada e:
+        - as listas vieram inteiras: "Minhas vendas" com tantos ativos quantos o jogo diz que a
+          conta tem e, no câmbio, o book sem corte (item não aparece no book); ou
+        - já venceu (vencido, não está no jogo nem com a lista pela metade).
+        E isso em duas olhadas, a segunda com o Histórico lido depois da primeira: ordem que vendeu
+        e fosse fechada como cancelada recompraria (ou venderia) de novo. O Histórico só guarda as
+        últimas 100 vendas do jogo (uns 30 min): depois de um buraco maior, "não aparece como
+        vendida" é o que se sabe, não prova. Só ao vivo, como a baixa do estoque: em ensaio nada
+        age, e fechar mexeria no livro à toa."""
+        view = self.feed.view
+        if any(x.id == ref for x in view.mine) or any(o.id == ref for o in view.book):
+            self._missing.pop(ref, None)
+            return None
+        whole = sum(x.active for x in view.mine) == view.listing_active and (
+            good is not None or (bool(view.book) and not view.book_truncated)
+        )
+        expired = 0 < expires_ms < (at - EXPIRY_SLACK_S) * 1000
+        if not (expired or whole):
+            return None
+        if ref not in self._missing:
+            self._missing[ref] = at
+            self._history_tried_at = 0.0  # a próxima olhada lê o Histórico
+            return None
+        since = self._missing[ref]
+        if at - since < GONE_GAP_S:
+            return None
+        sold = await self._sold_unseen(ref, good)
+        if sold:
+            return OrderStatus.SOLD
+        unread = (self._study is not None and not self._history_off and self._tape_at <= since
+                  and at - since < GONE_HISTORY_S)  # fmt: skip
+        return None if sold is None or unread else OrderStatus.CLOSED
+
+    async def _sold_unseen(self, listing_id: int, good: Good | None) -> bool | None:
+        """O estudo viu esta ordem ser vendida (o Histórico público ou "Minhas vendas")? O anúncio
+        de Pedra vende aos pedaços: só vendeu se as partes somam ele inteiro. None = não deu para
+        ler."""
         if self._study is None:
             return False
+        if good is not None:
+            parts = await self._history_parts(good)
+            if parts is None:
+                return None
+            booked, missing = await asyncio.to_thread(self.ledger.unbooked_parts, listing_id, parts)
+            return booked + sum(p.quantity for p in missing) >= good.quantity
         try:
             return await asyncio.to_thread(self._study.was_sold, listing_id)
         except sqlite3.Error as exc:
             logger.warning("market study read failed: %s", type(exc).__name__)
             return None
+
+    async def _history_parts(self, good: Good) -> list[SalePart] | None:
+        if self._study is None:
+            return []
+        try:
+            return await asyncio.to_thread(self._study.item_parts, good.game_id)
+        except sqlite3.Error as exc:
+            logger.warning("market study read failed: %s", type(exc).__name__)
+            return None
+
+    async def _book_unseen(
+        self, good: Good, end: OrderStatus, at: float, currency: str = model.GOLD
+    ) -> None:
+        """Grava, uma vez, o que o anúncio que acabou vendeu sem o aviso chegar: as partes que só o
+        Histórico tem e, se vendeu inteiro, o que ainda faltar. Sem isso a guarda das pedras lia a
+        venda como pedra que não entrou, e pedra dela ia à venda."""
+        booked, missing = await asyncio.to_thread(
+            self.ledger.unbooked_parts, good.game_id, await self._history_parts(good) or []
+        )
+        room = good.quantity - booked
+        parts: list[SalePart] = []
+        for part in missing:
+            if part.quantity <= room:
+                parts.append(part)
+                room -= part.quantity
+        if end is OrderStatus.SOLD and room > 0:
+            config = self.feed.view.config
+            total = room * good.unit
+            fee = round(total * config.sale_fee) if config else 0
+            parts.append(SalePart(room, currency, total, fee, at))
+        if not parts:
+            return
+        # A guarda soma o que vendeu desde a olhada que ela gravou: para o anúncio que ela contou, a
+        # venda é de agora; para os outros, da hora em que foi.
+        stored = await asyncio.to_thread(self.ledger.stone_guard)
+        if stored and good.game_id in stored[3]:
+            parts = [replace(p, at=at) for p in parts]
+        await asyncio.to_thread(self.ledger.record_parts, good, parts)
+        await self._event(f"Mercado: anúncio de Pedra {good.game_id} vendeu "
+                          f"{sum(p.quantity for p in parts)} pedras sem o aviso do jogo: gravei no "
+                          "livro")  # fmt: skip
+
+    async def _ended_at(self, good: Good, at: float) -> float:
+        """Quando o anúncio que sumiu acabou: no vencimento, ou agora se saiu antes dele. As pedras
+        do vencido há tempo já voltaram pelo correio; com a hora de agora, a guarda as contaria de
+        novo. Nunca antes da olhada em que a guarda contou o anúncio: com o correio preso, ela
+        esqueceria as que ainda estão na carta."""
+        ended = min(at, good.expires_ms / 1000) if good.expires_ms else at
+        stored = await asyncio.to_thread(self.ledger.stone_guard)
+        return max(ended, stored[2]) if stored and good.game_id in stored[3] else ended
 
     # --- estoque do livro contra a carteira ------------------------------------------------------
 

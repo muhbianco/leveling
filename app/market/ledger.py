@@ -27,9 +27,12 @@ from app.market.pauses import Pause
 # mesmo jeito, e o rollback de imagem continua possível (com a versão 3 ele recusaria o arquivo).
 SCHEMA_VERSION = 2
 EXCHANGE_KIND = "MARKET_KIND_EXCHANGE"
+ITEM_KIND = "MARKET_KIND_ITEM"
 # O mesmo `MarketSold` de item lido duas vezes chega no mesmo instante; duas vendas iguais do mesmo
 # anúncio, de compradores diferentes, nunca tão juntas.
 DUP_FILL_S = 5.0
+# O aviso de uma venda e a linha dela no Histórico são a mesma venda com esta folga entre as horas.
+SAME_SALE_S = 60.0
 DECISIONS_KEEP = 5000
 PRICES_KEEP_S = 45 * 86_400
 # Saldo da carteira a cada olhada (30/11, dono: "o robô está lucrando de fato?"): o livro media lote
@@ -299,6 +302,17 @@ class Activity:
     actions: int
     cancels: int
     moves: dict[tuple[str, int], int]
+
+
+@dataclass(frozen=True, slots=True)
+class SalePart:
+    """Uma venda (ou um pedaço) de anúncio de item."""
+
+    quantity: int
+    currency: str
+    total: int
+    fee: int
+    at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -648,6 +662,36 @@ class Ledger:
                          OrderStatus.OPEN.value),
                     )  # fmt: skip
             return True
+
+    def unbooked_parts(
+        self, listing_id: int, parts: Sequence[SalePart]
+    ) -> tuple[int, list[SalePart]]:
+        """(quantas deste anúncio o livro já tem vendidas, as `parts` do Histórico que ele não tem).
+        A mesma venda tem a mesma quantidade e a hora do aviso perto da do Histórico (0,2 a 2,4 s
+        nas 20 medidas em 25/12). Comparar só os totais deixava uma parte esconder a falta da
+        outra."""
+        rows = self._query("SELECT quantity, at FROM fills WHERE listing_id = ? LIMIT ?",
+                           (listing_id, HISTORY_LIMIT))  # fmt: skip
+        fills = [(int(r["quantity"]), float(r["at"])) for r in rows]
+        booked, missing = sum(n for n, _ in fills), []
+        for part in parts:
+            same = [f for f in fills
+                    if f[0] == part.quantity and abs(f[1] - part.at) < SAME_SALE_S]  # fmt: skip
+            if same:
+                fills.remove(min(same, key=lambda f: abs(f[1] - part.at)))
+            else:
+                missing.append(part)
+        return booked, missing
+
+    def record_parts(self, good: Good, parts: Sequence[SalePart]) -> None:
+        """Grava vendas de um anúncio de Pedra do robô que chegaram sem o aviso do jogo."""
+        with self._tx() as c:
+            c.executemany(
+                "INSERT INTO fills (listing_id, kind, def_id, quantity, currency, total, fee, net, "
+                "robot, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                [(good.game_id, ITEM_KIND, good.def_id, p.quantity, p.currency, p.total, p.fee,
+                  p.total - p.fee, p.at) for p in parts],
+            )  # fmt: skip
 
     def fills(self, limit: int = 50) -> list[dict[str, Any]]:
         rows = self._query(
