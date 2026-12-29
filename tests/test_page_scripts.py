@@ -1013,7 +1013,8 @@ def test_group_button_is_awaited_while_the_party_meter_redraws(tmp_path: Path) -
 # botão) e os dois modais (`.cbParte` com o campo de quantos 💎; a pergunta simples quando é 1).
 _TAKE_DOM = """
 // `twist` muda o que o modal mostra (o jogo cobrando outra conta).
-const state = {side: 'sell', twist: (n) => n, lost: '', listed: ''};
+const state = {side: 'sell', twist: (n) => n, lost: '', listed: '', old: '',
+  noise: null};
 const rows = {buy: [['mear', 10, 6400000, true], ['outro', 10, 6500000], ['pressa', 10, 6400000],
                     ['um', 1, 700000]], sell: [['pressa', 10, 6400000]]};
 function modal(seller, n, total) {
@@ -1022,14 +1023,21 @@ function modal(seller, n, total) {
   const shut = (how) => () => { log.push(how); back.remove(); };
   const m = el('div.slModal', el('h3.slModalTitle', verb + ' diamantes'));
   const actions = el('div.slModalActions');
-  // Outro jogador levou antes: o modal fecha e só vem um aviso amarelo. Na de 1💎 a resposta vem
-  // depois de fechar.
+  // A pergunta de 1💎 fecha no clique; o modal da oferta maior, quando o jogo responde. Quem perdeu a
+  // corrida só recebe um aviso amarelo, e a recusa da de 1💎 aparece em cima da lista. `noise`: um
+  // aviso de outra coisa enquanto a resposta não vem.
+  const notice = (color, text) => body.append(el('div.slToast-' + color, text));
   const yes = (k) => btn('.mkComprar', verb + ' ' + br(k) + ' diamante' + (k === 1 ? '' : 's'), () => {
-    shut('levou:' + k)();
+    log.push('levou:' + k);
+    if (n === 1) back.remove();
+    setTimeout(() => { state.old = ''; draw(); }, 0);  // o jogo apaga o erro da troca anterior
+    if (state.noise) setTimeout(() => notice(...state.noise), 300);
     setTimeout(() => {
-      if (state.lost) body.append(el('div.slToast-warning', state.lost));
-      if (state.listed) list.append(el('span.mkErroTxt', state.listed));
-    }, n > 1 ? 0 : 900);
+      if (state.lost) notice('warning', state.lost);
+      else if (state.listed) list.append(el('span.mkErroTxt', state.listed));
+      else notice('success', 'Câmbio concluído: você recebeu ' + k + ' por ' + br(total) + '.');
+      back.remove();
+    }, 900);
   });
   const sums = (k) => {
     const part = state.twist(total * k / n);
@@ -1074,7 +1082,7 @@ function draw() {
     btn('.cbComprar', mine ? 'Retirar' : 'Comprar', () => {
       log.push('linha:' + seller);
       modal(seller, n, total);
-    }))));
+    }))), ...(state.old ? [el('span.mkErroTxt', state.old)] : []));
 }
 const tab = (id) => {
   const t = btn('.slTab', id, () => {
@@ -1122,8 +1130,21 @@ def test_take_picks_the_sellers_row_and_confirms_only_the_exact_trade(tmp_path: 
     for arg in ({}, {"seller": "um", "diamonds": 1, "gold": 700_000}):
         out = _take(tmp_path, f"state.lost = '{gone}';", **arg)
         assert out["r"] == {"ok": False, "why": "recusado", "detail": [gone]}
-    out = _take(tmp_path, "state.listed = 'Calma — muitas compras seguidas.';", seller="um",
-                diamonds=1, gold=700_000)  # fmt: skip
+    one: dict[str, object] = {"seller": "um", "diamonds": 1, "gold": 700_000}
+    calm = "Calma — muitas compras seguidas."
+    out = _take(tmp_path, f"state.listed = '{calm}';", **one)
+    assert out["r"]["why"] == "recusado"
+    # Troca que saiu com um aviso de outra área na tela, ou com o erro da troca anterior ainda em
+    # cima da lista: não é recusa (ficaria fora do livro).
+    for color in ("error", "warning"):
+        noise = f"state.noise = ['{color}', 'Saldo insuficiente no fundo da guilda.'];"
+        assert _take(tmp_path, noise)["r"] == {"ok": True}
+        assert _take(tmp_path, noise, **one)["r"] == {"ok": True}
+    out = _take(tmp_path, f"state.old = '{calm}'; draw();", **one)
+    assert out["r"] == {"ok": True}
+    # Uma ordem nossa vendendo (verde) não é a resposta desta troca.
+    sold = "state.noise = ['success', 'Vendido: 10 Diamantes por 7.190.000 Ouro.'];"
+    out = _take(tmp_path, f"state.lost = '{gone}'; {sold}", **one)
     assert out["r"]["why"] == "recusado"
     # Só uma parte da oferta, quando é isso que se pede.
     out = _take(tmp_path, "", diamonds=4, gold=2_560_000, offered=10)
@@ -1159,7 +1180,6 @@ _SURE = (
     "Você já tem 20 pedidos de compra abertos. Cancele algum ou espere completar.",
     "Este pedido de compra já fechou (completo, cancelado ou expirado).",
     "Anunciar, comprar e usar o câmbio no mercado é recurso VIP — ative o VIP na Loja.",
-    "Este anúncio não está mais disponível — alguém comprou ou ele foi encerrado.",
 )
 _UNSURE = (
     "",

@@ -1385,6 +1385,27 @@ def test_a_search_page_is_one_with_only_the_item_searched() -> None:
     assert not runner_mod._page_for(View([], page_at=1.0), 5.0, name, True)
 
 
+async def test_a_purchase_the_game_confirms_counts_whatever_the_screen_said(keys: World) -> None:
+    # 29/12: um aviso de outra área lido como recusa deixava a compra feita fora da conta.
+    w = keys
+    ogro = "Chave do Ogro Tirano"
+    w.browser.vitrine = {ogro: [key_listing(ogro, 99_900, 20, "lanres")]}
+    ref = int(w.browser.vitrine[ogro][0]["id"])
+    buy = materials.Action(materials.Kind.BUY, KEY_IDS[ogro], ogro, 20, 99_900, "t", ref=ref,
+                           seller="lanres")  # fmt: skip
+    original = w.browser.evaluate
+
+    async def misread(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        reply = await original(script, arg, wait_s)
+        if script == ui.BUY_LISTING_JS:
+            return {"ok": False, "why": "recusado", "detail": ["Saldo insuficiente na guilda."]}
+        return reply
+
+    w.browser.evaluate = misread  # type: ignore[method-assign]
+    assert await w.runner._buy_keys(buy, "comprar 20") is True
+    assert w.runner._refused == {}
+
+
 async def test_the_keys_wait_while_a_canceled_order_is_open_in_the_book(keys: World) -> None:
     # A compra cancelada devolve o ouro à carteira; sem a lista nova o livro ainda a tem aberta, e
     # as chaves gastavam o ouro da recompra como se fosse livre.
@@ -2367,6 +2388,27 @@ async def test_a_take_the_game_never_confirms_stays_out_of_the_book(world: World
     assert not [lot for lot in world.ledger.lots() if lot.origin == ledger_mod.TAKE_ORIGIN]
     assert world.ledger.takes_since(0.0) == 0
     assert any("confirmei a troca e o jogo não respondeu" in m for m in events(world))
+
+
+@pytest.mark.parametrize("came", [True, False])
+async def test_a_take_read_as_refused_is_booked_only_if_the_game_confirms(
+    world: World, came: bool
+) -> None:
+    world.browser.book_extra.append(crossed_sale(990_004, 10, 6_400_000, "pressa"))
+    world.browser.take_answers = came
+    original = world.browser.evaluate
+
+    async def misread(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        reply = await original(script, arg, wait_s)
+        if script == ui.TAKE_EXCHANGE_JS:
+            return {"ok": False, "why": "recusado", "detail": ["Saldo insuficiente na guilda."]}
+        return reply
+
+    world.browser.evaluate = misread  # type: ignore[method-assign]
+    await world.runner.tick()
+    assert world.ledger.takes_since(0.0) == int(came)
+    # Recusada de verdade: só ela cai, e o resto do plano segue.
+    assert [c for c in world.browser.calls if c.startswith("post:")]
 
 
 async def test_a_fair_sale_is_not_taken(world: World) -> None:

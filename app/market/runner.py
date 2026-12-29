@@ -1366,11 +1366,14 @@ class MarketRunner:
         self._bought.clear()
         step = await self._do(label, lambda: self._ui.take_exchange(
             buying, action.seller, action.diamonds, action.gold))  # fmt: skip
-        if not step.ok:
+
+        def traded() -> bool:
+            return any(b.listing_id in twins for b in self._bought)
+
+        if not step.ok and not await self._came_anyway(step, traded):
             await self._event(f"Mercado: não tomei: {say(step.why, step.detail)}: {label}")
             return SKIP
-        if not await self._wait(lambda: any(b.listing_id in twins for b in self._bought),
-                                self.confirm_wait_s):  # fmt: skip
+        if not await self._wait(traded, self.confirm_wait_s):
             # Sem o MarketBought a troca pode não ter saído (outro jogador levou antes): o livro não
             # muda, e a carteira da próxima olhada conta a verdade.
             await self._event(f"Mercado: confirmei a troca e o jogo não respondeu: {label} (fica "
@@ -1501,6 +1504,11 @@ class MarketRunner:
         if seen is not None and order is not None:
             await self._catch_up(order, seen, self._clock())
         return True
+
+    async def _came_anyway(self, step: StepResult, came: Callable[[], bool]) -> bool:
+        """A tela leu uma recusa depois do clique final: quem manda é o protocolo. Compra que saiu
+        e fica fora do livro é pior do que esperar 2 s."""
+        return step.why == "recusado" and await self._wait(came, min(self.confirm_wait_s, 2.0))
 
     async def _wait_created(self, selling: bool, diamonds: int, gold: int) -> model.Listing | None:
         def match() -> model.Listing | None:
@@ -2098,13 +2106,16 @@ class MarketRunner:
         self._bought.clear()
         step = await self._do(label, lambda: self._ui.buy_listing(
             action.name, action.seller, action.unit, action.quantity))  # fmt: skip
-        if not step.ok:
+
+        def came() -> bool:
+            return any(b.listing_id == ref for b in self._bought)
+
+        if not step.ok and not await self._came_anyway(step, came):
             if not _rate_limited(step):  # com calma o mesmo anúncio serve na próxima olhada
                 self._refused[ref] = self._clock()
             await self._event(f"Mercado: não comprei: {say(step.why, step.detail)}: {label}")
             return False
-        if not await self._wait(lambda: any(b.listing_id == ref for b in self._bought),
-                                self.confirm_wait_s):  # fmt: skip
+        if not await self._wait(came, self.confirm_wait_s):
             await self._event(f"Mercado: comprei e o jogo não confirmou: {label}")
             return None
         got = next(b for b in self._bought if b.listing_id == ref)
