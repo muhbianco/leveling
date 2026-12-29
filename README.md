@@ -644,9 +644,10 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Personagem numa caçada qualquer** (comum, Fenda, qualquer uma; dono, 30/11: "o robô precisa
     ser onipotente"):
     - com chave na bolsa: guarda de onde saiu (`/data/slots/<n>/hunt-return.json`, sobrevive a
-      reinício), sai e gasta as chaves. A caçada fica guardada pelo atlas da aba dela: Caçadas ou
-      Fenda (até 17/12 só a aba Caçadas era lida, e a Fenda ficava como "caçada do grupo"); a que
-      não está em nenhum dos dois fica só como "caçada do grupo";
+      reinício), sai e gasta as chaves. A caçada fica guardada pelo atlas da aba dela: Caçadas,
+      Fenda (desde 17/12) ou Domínios dos Soberanos (nível 601 em diante, desde 29/12: antes o líder
+      do grupo ficava na cidade depois da mina); a que não está em nenhum dos três fica só como
+      "caçada do grupo";
     - sem chave: segue caçando e a rotina desliga.
   - **Volta, quando as chaves acabam:** primeiro o botão "Ir para a caçada do grupo" do HUD (o
     herói volta para o grupo, onde ele estiver; espera até 5 s pelo botão). O jogo só mostra esse

@@ -93,13 +93,20 @@ _OPEN_HUNTS = """
     }
     return false;
   };
-  const pickDif = async (dif) => {
-    const b = [...w.querySelectorAll('button.slAtlasRank')].find((x) => x.dataset.dif === dif);
-    if (!b) return false;
-    if (b.getAttribute('aria-selected') !== 'true') { b.click(); await sl(700); }
-    return true;
-  };
   const node = (pred) => [...w.querySelectorAll('button.slAtlasNode')].find(pred);
+  // Nos Domínios a dificuldade é uma só ("soberano") e o trilho são faixas de nível (`data-band`:
+  // 601, 701...): passa por elas, a aberta primeiro, até a que tem o nó `want`.
+  const pickDif = async (dif, want) => {
+    const same = () => [...w.querySelectorAll('button.slAtlasRank')].filter((x) => x.dataset.dif === dif);
+    const isOn = (b) => b.getAttribute('aria-selected') === 'true';
+    const bands = same().sort((a, b) => isOn(b) - isOn(a)).map((b) => b.dataset.band);
+    for (const band of bands) {
+      const b = same().find((x) => x.dataset.band === band);
+      if (b && !isOn(b)) { b.click(); await sl(700); }
+      if (bands.length === 1 || node(want)) return true;
+    }
+    return false;
+  };
 """
 
 HUNT_SPOT_JS = (
@@ -107,16 +114,18 @@ HUNT_SPOT_JS = (
     + _OPEN_HUNTS
     + """
   // A caçada comum primeiro; senão, a Fenda (17/12: o grupo caça lá, e o keeper só olhava a
-  // aba Caçadas, então saía sem destino e, sem o botão do grupo, ficava na cidade).
+  // aba Caçadas, então saía sem destino e, sem o botão do grupo, ficava na cidade); por fim, os
+  // Domínios dos Soberanos (nível 601 em diante; 29/12, o mesmo caso).
+  const isLive = (b) => b.dataset.state === 'live';
   let why = 'sem_cacada_atual';
-  for (const tab of ['hunts', 'rift']) {
+  for (const tab of ['hunts', 'rift', 'dominions']) {
     if (!(await openAtlas(tab))) continue;
     // A faixa vazia (sem caçada nesta aba) fica sem `data-dif`.
     const live = [...w.querySelectorAll('.slAtlasLive')].find((e) => vis(e) && e.dataset.dif);
     if (!live) continue;
     const dif = live.dataset.dif;
-    if (!(await pickDif(dif))) { why = 'sem_dificuldade'; continue; }
-    const here = node((b) => b.dataset.state === 'live');
+    if (!(await pickDif(dif, isLive))) { why = 'sem_dificuldade'; continue; }
+    const here = node(isLive);
     if (!here || !here.dataset.op) { why = 'sem_no_atual'; continue; }
     return {ok: true, op: here.dataset.op, dif, tab,
             name: here.getAttribute('aria-label') || ''};
@@ -130,8 +139,9 @@ RETURN_HUNT_JS = (
     + _OPEN_HUNTS
     + """
   if (!(await openAtlas(tab || 'hunts'))) return {ok: false, why: 'sem_atlas'};
-  if (!(await pickDif(dif))) return {ok: false, why: 'sem_dificuldade'};
-  const target = node((b) => b.dataset.op === op);
+  const isIt = (b) => b.dataset.op === op;
+  if (!(await pickDif(dif, isIt))) return {ok: false, why: 'sem_dificuldade'};
+  const target = node(isIt);
   if (!target) return {ok: false, why: 'sem_no'};
   if (target.dataset.state === 'live') return {ok: true, why: 'ja_esta'};
   if (target.dataset.state !== 'available') return {ok: false, why: 'estado_' + target.dataset.state};
@@ -153,7 +163,8 @@ TAB_DUNGEONS = "dungeons"
 TAB_DIMENSIONAL = "dimensional"
 TAB_HUNTS = "hunts"
 TAB_RIFT = "rift"
-ATLAS_TABS = (TAB_HUNTS, TAB_RIFT)
+TAB_DOMINIONS = "dominions"
+ATLAS_TABS = (TAB_HUNTS, TAB_RIFT, TAB_DOMINIONS)
 
 # Abas e nós das masmorras, trecho comum: precisa de `sl` e do painel em `w`.
 # - A aba vai pelo `data-tab`; a "MASMORRAS" antiga também pelo texto (antes de 03/12 era só ele).
@@ -419,11 +430,14 @@ class HudState:
     in_mine: bool = False
 
 
+HUNT_NAMES = {TAB_RIFT: "Fenda", TAB_DOMINIONS: "caçada dos Domínios"}
+
+
 @dataclass(frozen=True, slots=True)
 class HuntSpot:
-    """A caçada de onde o personagem saiu (masmorras, mina) e a aba do atlas dela: `hunts` ou
-    `rift` (a Fenda; os arquivos de antes de 17/12 não têm a aba e eram da `hunts`). `op` vazio:
-    fora dos dois atlas; a volta é só pelo botão do grupo."""
+    """A caçada de onde o personagem saiu (masmorras, mina) e a aba do atlas dela: `hunts`, `rift`
+    (a Fenda; os arquivos de antes de 17/12 não têm a aba e eram da `hunts`) ou `dominions` (os
+    Domínios dos Soberanos). `op` vazio: fora dos atlas; a volta é só pelo botão do grupo."""
 
     op: str
     dif: str
@@ -434,11 +448,11 @@ class HuntSpot:
     def where(self) -> str:
         if not self.op:
             return "caçada do grupo"
-        return f"{'Fenda' if self.tab == TAB_RIFT else 'caçada'} {self.name}"
+        return f"{HUNT_NAMES.get(self.tab, 'caçada')} {self.name}"
 
 
 def spot_tab(raw: object) -> str:
-    """A aba de um destino lido (do jogo ou de arquivo): fora das duas, a de sempre."""
+    """A aba de um destino lido (do jogo ou de arquivo): fora delas, a de sempre."""
     return raw if isinstance(raw, str) and raw in ATLAS_TABS else TAB_HUNTS
 
 

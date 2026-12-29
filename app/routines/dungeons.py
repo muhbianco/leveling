@@ -517,7 +517,7 @@ class DungeonRunner:
                 await self._event(f"Masmorras: {IN_FLIGHT}")
                 return IN_FLIGHT_POLL_S
             if spot is None:
-                # Fora dos atlas (Caçadas e Fenda; até 17/12 a Fenda também caía aqui). O dono:
+                # Fora dos atlas (Caçadas, Fenda e Domínios; antes, eles também caíam aqui). O dono:
                 # "o robô precisa ser onipotente" e, no fim, volta pelo botão do grupo. Sai do
                 # mesmo jeito.
                 logger.info("dungeons: current hunt not in the atlas (%s)", found.why)

@@ -848,27 +848,31 @@ def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> N
 _ATLAS_DOM = """
 const log = [];
 globalThis.setTimeout = (f) => setImmediate(f);
-const state = {tab: 'dungeons', rift: true, dif: {hunts: 'normal', rift: 'r1'}, sel: null};
+const state = {tab: 'dungeons', rift: true, dominions: false, sel: null,
+  dif: {hunts: 'normal', rift: 'r1', dominions: 'soberano/601'}};
 const atlas = {
   hunts: {difs: ['normal', 'pesadelo'], ops: [
     {op: 'op-arauto', dif: 'pesadelo', state: 'available', label: 'Arauto · Nv 300'},
     {op: 'op-lobo', dif: 'normal', state: 'available', label: 'Lobo · Nv 100'}]},
   rift: {difs: ['r1', 'r2'], ops: [
     {op: 'op-fenda', dif: 'r2', state: 'available', label: 'Fenda Rubra · Nv 360'}]},
+  // Uma dificuldade só, dividida em faixas de nível (visto no jogo em 29/12).
+  dominions: {difs: ['soberano/601', 'soberano/701'], ops: [
+    {op: 'dominio-presas:666:soberano', dif: 'soberano/601', state: 'available', label: 'Homem-Fera · 666-670'},
+    {op: 'dominio-colmeia:701:soberano', dif: 'soberano/701', state: 'available', label: 'Colmeia · 701-705'}]},
 };
 const box = () => ({width: 100});
-const cur = () => (state.tab === 'hunts' || (state.tab === 'rift' && state.rift))
-  ? atlas[state.tab] : null;
-const tabs = ['hunts', 'dungeons', 'rift', 'dimensional'].map((id) => ({
+const cur = () => (state.tab === 'hunts' || state[state.tab] === true) ? atlas[state.tab] : null;
+const tabs = ['hunts', 'dungeons', 'rift', 'dimensional', 'dominions'].map((id) => ({
   dataset: {tab: id}, innerText: id.toUpperCase(),
   click: () => { log.push('aba:' + id); state.tab = id; state.sel = null; },
 }));
 const strip = () => {
   const live = cur().ops.find((o) => o.state === 'live');
-  return {dataset: live ? {dif: live.dif} : {}, getBoundingClientRect: box};
+  return {dataset: live ? {dif: live.dif.split('/')[0]} : {}, getBoundingClientRect: box};
 };
 const ranks = () => cur().difs.map((d) => ({
-  dataset: {dif: d},
+  dataset: d.includes('/') ? {dif: d.split('/')[0], band: d.split('/')[1]} : {dif: d},
   getAttribute: (n) => (n === 'aria-selected' ? String(state.dif[state.tab] === d) : null),
   click: () => { log.push('dif:' + d); state.dif[state.tab] = d; },
 }));
@@ -949,8 +953,28 @@ def test_hunt_spot_of_a_common_hunt_stays_in_the_hunts_tab(tmp_path: Path) -> No
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
 def test_hunt_spot_outside_both_atlas_and_with_the_fenda_still_closed(tmp_path: Path) -> None:
     out = _atlas(tmp_path, "state.rift = false;", f"({dungeon_ui.HUNT_SPOT_JS})()")
-    assert out["log"] == ["aba:hunts", "aba:rift"]
+    assert out["log"] == ["aba:hunts", "aba:rift", "aba:dominions"]
     assert out["r"] == {"ok": False, "why": "sem_cacada_atual"}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_a_hunt_in_the_dominions_is_found_and_entered_again(tmp_path: Path) -> None:
+    # 29/12: herói de nível 672 caçando nos Domínios. O keeper não olhava a aba, saía sem destino e o
+    # líder do grupo ficava na cidade depois da mina.
+    for k, band in ((0, "601"), (1, "701")):
+        live = f"state.dominions = true; atlas.dominions.ops[{k}].state = 'live';"
+        out = _atlas(tmp_path, live, f"({dungeon_ui.HUNT_SPOT_JS})()")
+        picked = [f"dif:soberano/{band}"] if k else []
+        assert out["log"] == ["aba:hunts", "aba:rift", "aba:dominions", *picked]
+        spot = out["r"]
+        assert (spot["ok"], spot["tab"], spot["dif"]) == (True, "dominions", "soberano")
+        arg = json.dumps({"op": spot["op"], "dif": spot["dif"], "tab": spot["tab"]})
+        out = _atlas(tmp_path, "state.dominions = true;", f"({dungeon_ui.RETURN_HUNT_JS})({arg})")
+        assert out["r"] == {"ok": True, "why": "entrou"}
+        assert out["log"] == ["aba:dominions", *picked, f"no:{spot['op']}", f"entrar:{spot['op']}"]
+    gone = json.dumps({"op": "outro:999:soberano", "dif": "soberano", "tab": "dominions"})
+    out = _atlas(tmp_path, "state.dominions = true;", f"({dungeon_ui.RETURN_HUNT_JS})({gone})")
+    assert out["r"]["ok"] is False and not [x for x in out["log"] if x.startswith("entrar")]
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
