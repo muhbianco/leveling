@@ -1102,8 +1102,13 @@ Cada fase só começa com a anterior aceita.
     - **Cancelar câmbio:** a linha é achada pelo tamanho com que a ordem nasceu ("Vendido: 4 de 10") e
       pelo preço. Com uma ordem do dono igual, não cancela nenhuma.
     - **Recusa por escrito** (`refused`, em `ui.py`): só as frases do jogo que garantem que nada foi
-      feito viram "recusado". Falha de conexão continua incerta, e quem decide é o protocolo. "Calma"
-      (muitas ações seguidas) para os anúncios da olhada e volta em 2 min.
+      feito viram "recusado". Falha de conexão continua incerta, e quem decide é o protocolo, e
+      "Requisição inválida." também (o cliente a escreve quando não conhece o formato da resposta).
+      "Calma" (muitas ações seguidas) para os anúncios da olhada e volta em 2 min. Quem perde a
+      corrida por um anúncio só recebe um aviso amarelo, com o modal já fechado: conta como recusado.
+    - **Ordem cancelada sem a nova no lugar** (recusa, tela, lista que não veio): volta em 2 min. Se o
+      livro ainda tem a cancelada aberta, as chaves esperam: o ouro que voltou é da recompra.
+    - **Preço baixado à mão e vendida antes da olhada:** o livro usa o total que o jogo pagou.
     - **Prova:** o cliente de verdade do jogo, inteiro, no Edge sem janela, contra um servidor de
       mentira em 127.0.0.1 (nada chega ao jogo). Fica fora do repositório, porque tem o código do
       jogo: `D:\MUHBIANCO\_refs\leveling-bancada` (`LEIAME.md`). Os testes daqui usam um DOM de

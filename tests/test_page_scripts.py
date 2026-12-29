@@ -571,7 +571,7 @@ def test_market_window_closes_by_x_then_by_escape_in_a_fight(tmp_path: Path) -> 
 # modal, e cada seletor é um predicado sobre as classes.
 _BUY_DOM = """
 const log = [];
-const state = {confirmTotal: '3.200.000', confirmQty: '32', footTotal: null, close: 'Fechar', error: ''};
+const state = {confirmTotal: '3.200.000', confirmQty: '32', footTotal: null, close: 'Fechar', error: '', lost: ''};
 const X = '\\u00a0\\u00d7';
 globalThis.Event = class { constructor(type) { this.type = type; } };
 globalThis.KeyboardEvent = class { constructor(type, init) { this.type = type; this.key = init.key; } };
@@ -595,6 +595,7 @@ class El {
   closest(sel) { return this.is(sel) ? this : this.parent ? this.parent.closest(sel) : null; }
   is(one) { const [tag, ...cls] = one.split('.'); return (!tag || tag === this.tag) && cls.every((c) => this.names.includes(c)); }
   fits(sel) {
+    if (sel.includes(',')) return sel.split(',').some((x) => this.fits(x.trim()));
     const parts = sel.split(' ');
     if (!this.is(parts.pop())) return false;
     let p = this.parent;
@@ -627,7 +628,10 @@ function detail() {
       el('small', '', n + ' \\u00d7 ', gold('100.000'), ' cada'), el('small', '', 'Seu saldo ', gold('13.200.000'))),
     button(state.close, '', shut), button('Comprar ' + n, 'mkComprar', confirm)]); };
   const answer = () => {
-    if (!state.error) return shut();
+    if (!state.error) {
+      if (state.lost) layer.put([...layer.kids, el('div', 'slToast-warning', state.lost)]);
+      return shut();
+    }
     actions.put([...actions.kids, el('p', 'mkErro', el('span', 'mkErroTxt', state.error))]);
   };
   const confirm = () => actions.put([
@@ -646,7 +650,7 @@ card.label = 'card';
 card.put([el('span', 'mkCardNome', NAME, el('em', 'mkQtd', X + '73')), el('span', 'mkCardPreco', gold('100.000'), ' cada'),
   el('span', 'mkCardPe', el('i', '', el('span', '', 'jshenrique')), el('em', '', '17h'))]);
 const win = new El('div', 'slWin slPanel-market', [el('div', 'mkGrade', card)], {root: true});
-const modals = {filter: () => layer.kids};
+const modals = {filter: () => layer.kids.filter((k) => k.is('.slModalFundo'))};
 globalThis.document = {
   querySelector: (sel) => (win.is(sel) ? win : null),
   querySelectorAll: (sel) => layer.querySelectorAll(sel),
@@ -695,6 +699,10 @@ def test_key_purchase_confirms_in_the_same_modal_only_with_the_right_total(tmp_p
     assert out["r"] == {"ok": False, "why": "recusado",
                         "detail": ["Só restam 12 unidades neste anúncio."]}  # fmt: skip
     assert out["open"] == 0
+    # Outro comprou antes: o modal fecha sozinho e só vem o aviso amarelo.
+    gone = "Este anúncio não está mais disponível — alguém comprou ou ele foi encerrado."
+    out = _buy(tmp_path, f"state.lost = '{gone}';")
+    assert out["r"] == {"ok": False, "why": "recusado", "detail": [gone]} and out["open"] == 0
     out = _buy(tmp_path, "state.error = 'O servidor não respondeu a tempo.';")
     assert out["r"]["ok"] is True and "não respondeu" in out["r"]["detail"][1]
 
@@ -981,7 +989,7 @@ def test_group_button_is_awaited_while_the_party_meter_redraws(tmp_path: Path) -
 # botão) e os dois modais (`.cbParte` com o campo de quantos 💎; a pergunta simples quando é 1).
 _TAKE_DOM = """
 // `twist` muda o que o modal mostra (o jogo cobrando outra conta).
-const state = {side: 'sell', twist: (n) => n};
+const state = {side: 'sell', twist: (n) => n, lost: '', listed: ''};
 const rows = {buy: [['mear', 10, 6400000, true], ['outro', 10, 6500000], ['pressa', 10, 6400000],
                     ['um', 1, 700000]], sell: [['pressa', 10, 6400000]]};
 function modal(seller, n, total) {
@@ -990,8 +998,15 @@ function modal(seller, n, total) {
   const shut = (how) => () => { log.push(how); back.remove(); };
   const m = el('div.slModal', el('h3.slModalTitle', verb + ' diamantes'));
   const actions = el('div.slModalActions');
-  const yes = (k) => btn('.mkComprar', verb + ' ' + br(k) + ' diamante' + (k === 1 ? '' : 's'),
-    shut('levou:' + k));
+  // Outro jogador levou antes: o modal fecha e só vem um aviso amarelo. Na de 1💎 a resposta vem
+  // depois de fechar.
+  const yes = (k) => btn('.mkComprar', verb + ' ' + br(k) + ' diamante' + (k === 1 ? '' : 's'), () => {
+    shut('levou:' + k)();
+    setTimeout(() => {
+      if (state.lost) body.append(el('div.slToast-warning', state.lost));
+      if (state.listed) list.append(el('span.mkErroTxt', state.listed));
+    }, n > 1 ? 0 : 900);
+  });
   const sums = (k) => {
     const part = state.twist(total * k / n);
     return buy ? [dia(k), gold(part)] : [gold(part), dia(k)];
@@ -1078,6 +1093,14 @@ def test_take_picks_the_sellers_row_and_confirms_only_the_exact_trade(tmp_path: 
     assert out["log"][-1] == "levou:1" and out["r"]["ok"]
     out = _take(tmp_path, "state.twist = (n) => n * 10;", seller="um", diamonds=1, gold=700_000)
     assert out["log"][-1] == "cancelar" and out["r"]["why"] == "confirmacao_diferente"
+    # Outro levou antes, ou o jogo pediu calma: não tomou, e não fica esperando a confirmação.
+    gone = "Este anúncio não está mais disponível — alguém comprou ou ele foi encerrado."
+    for arg in ({}, {"seller": "um", "diamonds": 1, "gold": 700_000}):
+        out = _take(tmp_path, f"state.lost = '{gone}';", **arg)
+        assert out["r"] == {"ok": False, "why": "recusado", "detail": [gone]}
+    out = _take(tmp_path, "state.listed = 'Calma — muitas compras seguidas.';", seller="um",
+                diamonds=1, gold=700_000)  # fmt: skip
+    assert out["r"]["why"] == "recusado"
     # Só uma parte da oferta, quando é isso que se pede.
     out = _take(tmp_path, "", diamonds=4, gold=2_560_000, offered=10)
     assert out["log"][-1] == "levou:4" and out["r"]["ok"]
@@ -1112,6 +1135,7 @@ _SURE = (
     "Você já tem 20 pedidos de compra abertos. Cancele algum ou espere completar.",
     "Este pedido de compra já fechou (completo, cancelado ou expirado).",
     "Anunciar, comprar e usar o câmbio no mercado é recurso VIP — ative o VIP na Loja.",
+    "Este anúncio não está mais disponível — alguém comprou ou ele foi encerrado.",
 )
 _UNSURE = (
     "",
@@ -1121,6 +1145,8 @@ _UNSURE = (
     "Erro desconhecido.",
     "Os dados mudaram. Tente de novo.",
     "Calma — muitas mensagens seguidas. Espere um pouco.",  # o chat, não a nossa ação
+    # O cliente escreve isto quando não conhece o formato da resposta: a ação pode ter sido feita.
+    "Requisição inválida.",
 )
 
 
@@ -1184,7 +1210,7 @@ def test_an_exchange_post_checks_the_sum_and_tells_a_refusal_from_a_silence(tmp_
 # Linha: nome (com a quantidade do que ainda está à venda), preço na moeda dele e "Vendido: x de N". O
 # "Cancelar" pergunta citando o nome; aceito, a linha sai; recusado, vem um aviso e ela fica.
 _MINE_DOM = """
-const state = {error: '', cites: null, title: 'Cancelar anúncio?'};
+const state = {error: '', gone: false, cites: null, title: 'Cancelar anúncio?'};
 const list = el('div.mkMinhas');
 function row(name, count, price, sold) {
   const full = el('span.mkLinhaNome', name, ...(count > 1 ? [el('em.mkQtd', '\\u00a0\\u00d7' + count)] : []));
@@ -1198,7 +1224,7 @@ function row(name, count, price, sold) {
     const yes = () => {
       log.push('confirmou'); back.remove();
       if (state.error) body.append(el('div.slToast-error', state.error));
-      else line.remove();
+      if (!state.error || state.gone) line.remove();
     };
     back.onclick = shut('fundo');
     back.append(el('div.slModal', el('h3.slModalTitle', state.title),
@@ -1253,9 +1279,16 @@ def test_cancel_exchange_finds_the_robots_order_by_the_size_it_was_created_with(
     # Nasceu de outro tamanho: é outra ordem, mesmo com os mesmos números hoje.
     out = cancel(gold=7_190_000)
     assert out["r"] == {"ok": False, "why": "nao_achei"} and out["log"] == []
-    # O jogo recusou por escrito e a linha segue lá; um aviso de outra coisa não é recusa.
+    # O jogo recusou por escrito, com a linha lá ou já sem ela (vendeu no mesmo instante). O aviso de
+    # outra área não é resposta nossa.
     out = cancel("state.error = 'Calma — muitos cancelamentos seguidos.';")
     assert out["r"]["why"] == "recusado" and out["open"] == 0
+    for text in ("Este anuncio ja foi encerrado.",
+                 "Nao foi possivel encerrar (o anuncio mudou de estado)."):  # fmt: skip
+        out = cancel(f"state.error = '{text}'; state.gone = true;")
+        assert out["r"]["why"] == "recusado" and out["r"]["detail"] == [text]
+    out = cancel("state.error = 'Saldo insuficiente no fundo da guilda.'; state.gone = true;")
+    assert out["r"]["ok"] is True
     # A pergunta cita outra ordem: mantém.
     out = cancel("state.cites = '100 Diamantes';")
     assert out["r"]["why"] == "confirmacao_diferente" and out["log"] == ["linha:3", "manter"]

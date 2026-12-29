@@ -278,3 +278,19 @@ def test_classify_uses_current_game_texts() -> None:
     assert matcher.classify("Sessão encerrada\nVocê ficou parado demais.") is BlockKind.STOP
     # O texto antigo deixa de valer para essa chave.
     assert matcher.classify("Sessão encerrada por inatividade.") is BlockKind.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["", " por uso de automação ou programas de terceiros (bot)",
+     " por uso de mais de 2 contas por pessoa (a regra vale por pessoa, mesmo que as contas não "
+     "joguem ao mesmo tempo)", " por abuso de bug"],
+)  # fmt: skip
+def test_a_suspended_account_stops_whatever_the_reason(reason: str) -> None:
+    # 28/12: o jogo escreve o motivo no meio da frase. Sem reconhecer, o keeper recarregava e depois
+    # dizia que o dono tinha entrado noutro aparelho.
+    tail = " Se você acha que foi um engano, abra um ticket no Discord."
+    locale = {"errors.account.banned": f"Esta conta foi suspensa.{tail}"}
+    text = f"Sessão encerrada\nEsta conta foi suspensa{reason}.{tail}\nENTRAR NOVAMENTE"
+    for matcher in (BlockMatcher.from_texts({}), BlockMatcher.from_texts(locale)):
+        assert matcher.classify(text) is BlockKind.STOP

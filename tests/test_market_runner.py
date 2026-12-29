@@ -1385,6 +1385,25 @@ def test_a_search_page_is_one_with_only_the_item_searched() -> None:
     assert not runner_mod._page_for(View([], page_at=1.0), 5.0, name, True)
 
 
+async def test_the_keys_wait_while_a_canceled_order_is_open_in_the_book(keys: World) -> None:
+    # A compra cancelada devolve o ouro à carteira; sem a lista nova o livro ainda a tem aberta, e
+    # as chaves gastavam o ouro da recompra como se fosse livre.
+    w = keys
+    decide = w.runner._decide
+
+    async def unsure(now: float) -> None:
+        await decide(now)
+        w.runner._gold_unsure = True
+
+    w.runner._decide = unsure  # type: ignore[method-assign]
+    await w.runner.tick()
+    assert not [c for c in w.browser.calls if c.startswith(("vitrine:", "pedir:", "comprar:"))]
+    del w.runner._decide
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert [c for c in w.browser.calls if c.startswith("vitrine:")]
+
+
 async def test_an_empty_page_of_another_search_is_not_an_empty_vitrine(keys: World) -> None:
     # 29/12, na bancada: a página atrasada da busca anterior passava por "nenhuma Pedra à venda".
     keys.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}

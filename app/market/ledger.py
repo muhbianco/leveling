@@ -783,7 +783,22 @@ class Ledger:
             if not self.record_fill(listing_id, EXCHANGE, def_id, quantity, currency, total, fee,
                                     net, at, remaining):  # fmt: skip
                 return Trade.SEEN
+            if row is not None and remaining == 0:
+                self.settle_total(listing_id, offered, paid + total)
         return Trade.PART if remaining else Trade.WHOLE
+
+    def settle_total(self, listing_id: int, offered: int, total: int) -> None:
+        """O que a ordem aberta que acabou trocou de verdade, na unidade do jogo. Só muda se o dono
+        baixou o preço dela à mão ("Baixar preço", 28/12) e ela vendeu antes da olhada seguinte: com
+        o preço velho, a recompra poderia pagar mais do que a venda rendeu."""
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM orders WHERE listing_id = ? AND status = ?",
+                            (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
+            if row is None or total <= 0 or _sides(row)[0] != offered:
+                return
+            column = "gold" if row["side"] == "venda" else "diamonds"
+            c.execute(f"UPDATE orders SET {column} = ? WHERE listing_id = ?",  # noqa: S608
+                      (total, listing_id))  # fmt: skip
 
     def record_progress(
         self, listing_id: int, sold: int, got: int, at: float, rest: tuple[int, int] = (0, 0)
@@ -876,16 +891,17 @@ class Ledger:
         )
         return {int(r["listing_id"]) for r in rows}
 
-    def settled_listings(self, ids: Sequence[int]) -> set[int]:
-        """Quais destes anúncios são ordens de câmbio do robô que o livro já fechou."""
+    def settled_listings(self, ids: Sequence[int], before: float) -> set[int]:
+        """Quais destes anúncios são ordens de câmbio do robô que o livro fechou antes de `before`
+        (a hora da lista que ainda os mostra: a que vendeu depois dela é a lista velha)."""
         wanted = [int(i) for i in ids][:KNOWN_MAX]
         if not wanted:
             return set()
         marks = ",".join("?" * len(wanted))
         rows = self._query(
             f"SELECT listing_id FROM orders WHERE listing_id IN ({marks}) "  # noqa: S608
-            "AND side IN ('compra', 'venda') AND status != ?",
-            (*wanted, OrderStatus.OPEN.value),
+            "AND side IN ('compra', 'venda') AND status != ? AND closed_at < ?",
+            (*wanted, OrderStatus.OPEN.value, before),
         )
         return {int(r["listing_id"]) for r in rows}
 

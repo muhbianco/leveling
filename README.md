@@ -723,8 +723,8 @@ Sinais, todos passivos:
   períodos estrangulados). Se a tela era de jogo e o WebSocket continua mandando quadros, a tela
   continua sendo de jogo. Antes ela virava "carregando", a fase pulava jogando ↔ abrindo a cada
   poucos segundos e o jogo era recarregado depois de 90 s.
-- **Textos dos bloqueios:** vêm das respostas de `/locales/pt-BR/{auth,errors}.json` que o próprio
-  jogo baixa. Assim não quebram se o texto mudar.
+- **Textos dos bloqueios:** vêm do arquivo de textos que o próprio jogo baixa
+  (`/locales/pt-BR/core.<hash>.json`; até 28/12, `auth.json` e `errors.json`). Assim não quebram se o texto mudar.
 
 Estado em `/data` (arquivos com permissão 600):
 
@@ -806,7 +806,7 @@ wsl -e docker build -t leveling-keeper:local .
 | Liberar ou tirar o painel compartilhado de alguém | mover o e-mail entre `ADMIN_EMAILS` e `PLAYER_EMAILS` (o dono fica sempre primeiro em `ADMIN_EMAILS`) |
 | Pedido de acesso sem WhatsApp | conferir `PLAYER_PHONES` do dono da instância e os `WUZAPI_*` do arquivo; o evento do dono diz qual foi ("sem WhatsApp cadastrado", "o WhatsApp falhou"…) |
 | Liberar a vaga da 2ª conta do dono | o dono, na aba da 2ª conta, "Apagar esta 2ª conta" |
-| Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Uma imagem de antes da 2ª conta (antes de 21/12) deixa a vaga extra parada e ocupada (e-mail `extra:` fora da lista); para liberar a vaga, apagar a 2ª conta antes do rollback. Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
+| Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Uma imagem de antes da 2ª conta (antes de 21/12) deixa a vaga extra parada e ocupada (e-mail `extra:` fora da lista); para liberar a vaga, apagar a 2ª conta antes do rollback. Uma imagem de antes das ordens em parte (antes de 29/12) dá por inteira a ordem de câmbio que já trocou uma parte: antes do rollback, com o mercado ligado, cancelar no jogo as ordens do robô que mostram "Vendido: x de N", esperar o evento de cada uma no painel (a versão nova fecha a parte certa no livro) e só então desligar o mercado e trocar a imagem. Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
 | Desligar tudo | `docker service scale leveling_keeper=0` (religar com `=1`) |
 | Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 5,5 CPU / 7 GB desde 19/12, com a 4ª vaga (`infra/docker-stack.yml`) |
 | Logs | `docker service logs leveling_keeper`. Nunca contêm senha; o login loga só o tipo do erro |

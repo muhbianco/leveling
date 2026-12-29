@@ -836,13 +836,88 @@ async def test_an_order_closed_in_the_book_and_alive_in_the_game_is_told_once(wo
     # Uma parte lida como a ordem inteira pelo keeper anterior: o livro a deu por vendida e ela
     # segue no jogo. Ninguém mostrava isso.
     posted(world)
-    world.ledger.record_sold(REF, 5.0)
+    world.ledger.record_sold(REF, 5.0)  # antes da lista de agora
     world.browser.extra_mine = [listing(world, 47, 47 * UNIT, sold=3)]
     await reconcile(world)
     await reconcile(world)
     said = [m for m in told(world) if "fechada no livro e segue ativa" in m]
     assert len(said) == 1
     assert [x["id"] for x in world.runner.state.untracked].count(REF) == 1
+
+
+@pytest.mark.parametrize("case", ["cancelamento", "recusa", "sem resposta"])
+async def test_an_order_left_without_its_new_one_is_looked_at_soon(world: World, case: str) -> None:
+    # Cancelou e a ordem nova não saiu: sem isto o ritmo seguia dobrando, com ela fora do mercado
+    # por até 15 min.
+    actions, planned = two_moves(world)
+    await reconcile(world)
+    world.browser.cancel_emits = [REF] if case == "cancelamento" else [REF, REF + 1]
+    if case == "recusa":
+        world.browser.post_replies = [{"ok": False, "why": "cotacao", "detail": ["x"]}] * 2
+    world.browser.confirm_posts = case != "sem resposta"
+    world.runner._activity = False
+    await world.runner._execute(actions, planned)
+    assert world.runner._activity
+    # E a olhada em que tudo saiu continua no ritmo dela.
+    world.runner._activity, world.browser.confirm_posts = False, True
+    await world.runner._execute([], {})
+    assert not world.runner._activity
+
+
+async def test_an_unconfirmed_post_that_sold_whole_is_adopted(world: World) -> None:
+    # Só a ativa era adotada: a recompra que encheu antes da olhada seguinte ficava fora do livro, e
+    # o robô comprava o mesmo lote de novo.
+    lot = posted(world, 10)
+    world.ledger.record_sold(REF, world.clock.now, True)
+    world.runner._uncertain = [
+        Attempt(Side.BID, 10, 7_000_000, lot, False, world.clock.now)
+    ]  # fmt: skip
+    row = listing(world, 10, 7_000_000, ref=REF + 5, buying=True)
+    row |= {"status": "MARKET_STATUS_SOLD", "quantity": "7000000", "total": "10",
+            "sold_quantity": "7000000", "sold_total": "10"}  # fmt: skip
+    world.browser.extra_mine = [row]
+    world.browser.send_mine()
+    await world.runner._adopt()
+    await world.runner._reconcile()
+    assert order_of(world.ledger, REF + 5).status is OrderStatus.SOLD
+    assert (lot_of(world.ledger, lot).state, lot_of(world.ledger, lot).diamonds) == (
+        LotState.STOCK, 10)  # fmt: skip
+    assert world.runner._uncertain == []
+
+
+@pytest.mark.parametrize("warned", [True, False])
+async def test_a_price_lowered_by_hand_counts_even_if_it_sold_at_once(
+    world: World, warned: bool
+) -> None:
+    # O dono baixou de 800 para 700 mil e ela vendeu antes da olhada: com o preço velho, a recompra
+    # podia pagar até 799.999 pelo que rendeu 700.000.
+    lot = posted(world)
+    await reconcile(world)
+    if warned:
+        gold = str(50 * 700_000)
+        world.feed.on_frame(encode({"market_push": {"sold": {
+            "listing_id": str(REF), "kind": "MARKET_KIND_EXCHANGE", "quantity": "50",
+            "currency": GOLD, "total": gold, "net": gold, "remaining": "0"}}}))  # fmt: skip
+        await world.runner._consume_events()
+    else:
+        world.browser.extra_mine = [listing(world, 50, 50 * 700_000, status="SOLD")]
+        await reconcile(world)
+    assert (lot_of(world.ledger, lot).state, lot_of(world.ledger, lot).sale_unit) == (
+        LotState.BUYING, 700_000)  # fmt: skip
+    assert world.ledger.exchange_result(world.clock.now).periods[-1][1:] == (-50, 35_000_000)
+
+
+async def test_an_order_that_sold_after_the_list_is_not_called_lost(world: World) -> None:
+    # "Minhas vendas" chegou, e a ordem vendeu antes de o livro conferir: a lista velha não vale.
+    posted(world)
+    world.browser.extra_mine = [listing(world, 50, 50 * UNIT)]
+    world.browser.send_mine()
+    world.clock.now += 2
+    notice(world, 50, left=0)
+    await world.runner._reconcile()
+    assert order_of(world.ledger, REF).status is OrderStatus.SOLD
+    assert not [m for m in told(world) if "segue ativa" in m]
+    assert world.runner.state.untracked == []
 
 
 def history_part(sid: int, diamonds: int, at: float) -> Sale:

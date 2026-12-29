@@ -419,22 +419,32 @@ _SHOW_SCREEN = """
 # errors.inventory.* e errors.vip.* de 28/12; alguns vêm sem acento, por isso compara sem). Só as
 # frases que garantem que nada foi feito: `refused(texto)`. O resto ("O servidor não respondeu a
 # tempo.", "Conexão perdida.", "Erro interno", texto novo) não garante, e quem decide é a mensagem do
-# protocolo. "Calma" só com a ação do mercado: a do chat não é resposta nossa.
-# `watchErrors()` devolve uma função com os avisos de erro que apareceram desde então; o repetido não
-# abre outro, soma um "x2" no mesmo, por isso compara o texto de cada um.
+# protocolo. "Requisição inválida." também não: é o que o cliente escreve quando a resposta veio num
+# formato que ele não conhece, com a ação feita. "Calma" só com a ação do mercado.
+# `keepsIt(texto)`: as frases que um cancelamento pode receber. O aviso vem numa notificação solta da
+# tela, e a de outra área ("Saldo insuficiente no fundo da guilda.") não é resposta nossa.
+# `watchNotices(...)` devolve uma função com os avisos dessas cores que apareceram desde então; o
+# repetido não abre outro, soma um "x2" no mesmo, por isso compara o texto de cada um. Quem perde a
+# corrida pelo anúncio recebe um amarelo ("Este anúncio não está mais disponível").
 _REFUSED = """
+  const bare = (t) => (t || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase();
   const refused = (t) => new RegExp([
     'calma . muit[ao]s (anuncios|cancelamentos|compras|acoes de pedido)', 'saldo insuficiente',
     'nada foi (comprado|trocado)', 'ja tem \\\\S+ (anuncios|pedidos)', 'alguem comprou (este|parte)',
     '(anuncio|pedido de compra) (ja (foi encerrado|fechou)|expirou|nao encontrado|invalido)',
+    'anuncio nao esta mais disponivel',
     'so restam \\\\S+ unidades', 'so pode ser comprado inteiro', 'recurso vip', 'vip (pago|recebido)',
     'proprio (anuncio|pedido)', 'somente oferta', 'de garantia para anunciar', 'cambio invalido',
-    'preco tem que', 'quantidade tem que', 'passa do limite', 'duracao invalida', 'requisicao invalida',
+    'preco tem que', 'quantidade tem que', 'passa do limite', 'duracao invalida',
     'acao nao esta disponivel', 'nao pode ser pedido', 'escolha o nivel', 'pedidos de compra sao',
     'item (travado|vinculado)', 'nao esta na sua mochila', 'voce tem \\\\S+ unidades?, nao',
-  ].join('|')).test((t || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase());
-  const watchErrors = () => {
-    const all = () => [...document.querySelectorAll('.slToast-error')];
+  ].join('|')).test(bare(t));
+  const keepsIt = (t) => new RegExp([
+    'calma . muit[ao]s (cancelamentos|acoes de pedido)', 'nao foi possivel encerrar', 'recurso vip',
+    '(anuncio|pedido de compra) (ja (foi encerrado|fechou)|expirou|nao encontrado|invalido)',
+  ].join('|')).test(bare(t));
+  const watchNotices = (...kinds) => {
+    const all = () => [...document.querySelectorAll(kinds.map((k) => '.slToast-' + k).join(', '))];
     const words = (e) => (e.textContent || '').replace(/\\s+/g, ' ').trim();
     const old = new Map(all().map((e) => [e, words(e)]));
     return () => all().filter((e) => old.get(e) !== words(e)).map(words);
@@ -650,7 +660,7 @@ POST_EXCHANGE_JS = (
 # deixa ambíguo. Entre as do robô, prefere a que resta exatamente o pedido.
 # O "Cancelar" (`.mkCancelar`) abre "Cancelar anúncio?" — "<b>6 Diamantes</b> sai do mercado e volta
 # para você.", botões "Manter" e "Cancelar anúncio" —, e só confirma se ele cita o nome da linha.
-# Quem confirma é o protocolo; a recusa por escrito vem num aviso, e só vale com a linha ainda lá.
+# Quem confirma é o protocolo; a recusa por escrito vem num aviso (`keepsIt`).
 CANCEL_EXCHANGE_JS = (
     """async ({selling, diamonds, gold, offered, until, maxRows}) => {"""
     + _TOOLS
@@ -701,14 +711,14 @@ CANCEL_EXCHANGE_JS = (
             detail: [text, (await shut(md)) ? 'fechou' : 'ficou_aberta']};
   }
   if (Date.now() > until) { await shut(md); return {ok: false, why: 'prazo'}; }
-  const news = watchErrors();
+  const news = watchNotices('error');
   yes.click();
+  // A recusa primeiro: a lista relida pode chegar junto com ela, já sem a linha.
   for (const end = Date.now() + 5000; Date.now() < end;) {
     await sl(200);
-    const same = matching().length >= rows.length;
-    const no = same && news().find(refused);
+    const no = news().find(keepsIt);
     if (no) return {ok: false, why: 'recusado', detail: [no.slice(0, 160)]};
-    if (!same) break;
+    if (matching().length < rows.length) break;
   }
   return {ok: true, detail: row.of > row.left ? ['restavam ' + br(row.left) + ' de ' + br(row.of)] : []};
 }"""
@@ -791,10 +801,19 @@ TAKE_EXCHANGE_JS = (
     return {ok: false, why, detail: [text, (await shut(md)) ? 'fechou' : 'ficou_aberta']};
   }
   if (Date.now() > until) { await shut(md); return {ok: false, why: 'prazo'}; }
+  const news = watchNotices('error', 'warning');
+  const won = watchNotices('success');
   yes().click();
   const no = () => said(md.querySelector('.mkErroTxt'));
   for (const end = Date.now() + 6000; md.isConnected && !no() && Date.now() < end;) await sl(300);
-  if (!md.isConnected) return {ok: true};
+  if (!md.isConnected) {
+    // Outro jogador levou antes: o jogo fecha o modal e só avisa num amarelo. A pergunta de 1💎 fecha
+    // no próprio clique, e a recusa aparece depois, no aviso ou em cima da lista de ofertas.
+    const listed = () => said(w.querySelector('.cbLista .mkErroTxt'));
+    const told = () => news().find(refused) || (!part && refused(listed()) ? listed() : '');
+    for (const end = Date.now() + (part ? 600 : 4000); !told() && !won().length && Date.now() < end;) await sl(200);
+    return told() ? {ok: false, why: 'recusado', detail: [told().slice(0, 160)]} : {ok: true};
+  }
   if (refused(no())) {
     const text = no().slice(0, 160);
     return {ok: false, why: 'recusado', detail: [text, ...((await shut(md)) ? [] : ['ficou_aberta'])]};
@@ -1024,21 +1043,27 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   };
   await waitFor(cheapest, 8000);
   const busy = () => grid.getAttribute('aria-busy') === 'true';
+  // Passou do prazo: não clica em mais nada (cada passo daqui manda uma busca ao jogo).
+  const late = () => Date.now() > until;
   const calm = async () => {
     await sl(400);
-    while (busy() && Date.now() < until) await sl(100);
+    while (busy() && !late()) await sl(100);
   };
+  const tooLate = {ok: false, why: 'prazo'};
   await calm();
+  if (late()) return tooLate;
   // Sempre procurados de novo: cada clique redesenha a barra.
   const category = () => [...w.querySelectorAll('button.mkCat')].filter(vis);
   const all = category().find((b) => txt(b) === 'Todos');
   if (all && !all.classList.contains('on')) { all.click(); await calm(); }
+  if (late()) return tooLate;
   const clear = [...w.querySelectorAll('.mkResInfo button.mkLink')].find(vis);
   if (clear) { clear.click(); await calm(); }
   const chips = () => [...w.querySelectorAll('.mkAtivos button.mkAtivo')].filter(vis);
   const coinOf = (e) => { const i = e.querySelector('img[alt]'); return i ? i.alt : ''; };
   const extra = () => chips().filter((c) => !coinOf(c) || coinOf(c) !== coin);
-  for (let k = 0; k < 6 && extra().length; k += 1) { extra()[0].click(); await calm(); }
+  for (let k = 0; k < 6 && extra().length && !late(); k += 1) { extra()[0].click(); await calm(); }
+  if (late()) return tooLate;
   const coinOn = () => chips().some((c) => coinOf(c) === coin);
   if (!coinOn()) {
     const filters = [...w.querySelectorAll('button.mkFiltroBt')].find(vis);
@@ -1048,6 +1073,7 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
     if (seg) { seg.click(); await calm(); }
     if (opened) { filters.click(); await sl(200); }
   }
+  if (late()) return tooLate;
   const on = category().find((b) => b.classList.contains('on'));
   const left = [...extra().map((c) => txt(c.querySelector('span') || c)), ...(on && txt(on) !== 'Todos' ? [txt(on)] : [])];
   if (left.length) return {ok: false, why: 'filtro_preso', detail: left};
@@ -1063,6 +1089,8 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   let started = false;
   const watch = new MutationObserver(() => { if (busy()) started = true; });
   watch.observe(grid, {attributes: true, attributeFilter: ['aria-busy']});
+  // O jogo só manda a busca 350 ms depois de digitar.
+  if (Date.now() + 500 > until) return tooLate;
   setV(inp, name);
   while (!(started && !busy()) && Date.now() < until) await sl(100);
   watch.disconnect();
@@ -1201,12 +1229,18 @@ BUY_LISTING_JS = (
             detail: [labels, said, closed ? 'fechou' : 'ficou_aberta']};
   }
   if (Date.now() > until) return refuse('prazo');
+  const news = watchNotices('error', 'warning');
+  const won = watchNotices('success');
   confirm.click();
   // O modal fecha sozinho quando o jogo responde; se recusar, fica com o motivo em `.mkErro`. O
   // resultado vem pelo protocolo (MarketBought), e a janela não pode ficar aberta. Espera até 12 s
   // (cabe na folga do Python, mesmo com o clique no fim do prazo).
   const end = Date.now() + 12000;
   while (open() && !md.querySelector('.mkErro') && Date.now() < end) await sl(300);
+  // Outro jogador comprou antes: o jogo fecha o modal e só avisa num amarelo.
+  const lost = () => (open() ? '' : news().find(refused) || '');
+  for (const lim = Date.now() + 600; !open() && !lost() && !won().length && Date.now() < lim;) await sl(100);
+  if (lost()) return {ok: false, why: 'recusado', detail: [lost().slice(0, 160)]};
   const error = open() ? txt(md.querySelector('.mkErro .mkErroTxt')) : '';
   if (refused(error)) return refuse('recusado', [error.slice(0, 160)]);
   const closed = await shut();
@@ -1642,15 +1676,15 @@ CANCEL_LISTING_JS = (
   const yes = button('Cancelar anúncio');
   if (said !== hits[0].full || !yes) return fail('confirmacao_inesperada', [raw(md.querySelector('.slModalBody')).slice(0, 160)]);
   if (Date.now() > until) return fail('prazo');
-  const news = watchErrors();
+  const news = watchNotices('error');
   yes.click();
-  // Quem confirma é o protocolo; a recusa por escrito vem num aviso, e só vale com a linha ainda lá.
+  // Quem confirma é o protocolo; a recusa por escrito vem num aviso, às vezes junto com a lista
+  // relida.
   for (const end = Date.now() + 5000; Date.now() < end;) {
     await sl(200);
-    const same = matching().length >= hits.length;
-    const no = same && news().find(refused);
+    const no = news().find(keepsIt);
     if (no) return {ok: false, why: 'recusado', detail: [no.slice(0, 160)]};
-    if (!same) break;
+    if (matching().length < hits.length) break;
   }
   return {ok: true};
 }"""
@@ -1817,16 +1851,17 @@ CANCEL_REQUEST_JS = (
   const go = [...md.querySelectorAll('.slModalActions button')].find((x) => same(x, 'Cancelar pedido'));
   if (!go || go.disabled) return leave('sem_confirmar');
   if (Date.now() > until) return leave('prazo');
-  const news = watchErrors();
+  const news = watchNotices('error');
   go.click();
   // O jogo recarrega a lista depois da resposta. Quem confirma é o protocolo (MarketOrderCanceled);
   // aqui só a recusa por escrito vira recusa.
   const end = Math.max(Date.now() + 8000, Math.min(until, Date.now() + 18000));
   while (Date.now() < end) {
     await sl(200);
+    const no = news().find(keepsIt);
+    if (no) return fail('recusado', [no]);
     if (!vis(md) && list() && !loading() && !rows().length) return {ok: true, detail: [cited[1] + ' a ' + quote]};
-    const problem = news().find(refused) || news()[0] || '';
-    if (refused(problem) && !loading()) return fail('recusado', [problem]);
+    const problem = news()[0] || '';
     if (problem && !loading()) return {ok: true, detail: ['sem confirmação: ' + problem]};
   }
   if (vis(md)) await giveUp(md, 'Manter');

@@ -260,7 +260,7 @@ DEFAULT_TEXTS: dict[str, str] = {
     "errors.session.replaced": "Sessão encerrada — sua conta entrou em outro lugar.",
     "errors.session.idle": "Sessão encerrada por inatividade.",
     "errors.session.kicked": "Você foi desconectado pelo servidor.",
-    "errors.account.banned": "Esta conta foi suspensa.",
+    "errors.account.banned": "Esta conta foi suspensa",
     # Só o começo: o resto mudou em 12/2026 ("por IP. Burlar essa regra..." virou "neste aparelho. A
     # regra do jogo é de no máximo 2 contas por pessoa...").
     "errors.session.multi_account": "Limite de {max} contas no jogo ao mesmo tempo",
@@ -298,6 +298,9 @@ class BlockMatcher:
     @classmethod
     def from_texts(cls, texts: Mapping[str, str]) -> BlockMatcher:
         merged = {**DEFAULT_TEXTS, **{k: v for k, v in texts.items() if k in BLOCK_KEYS and v}}
+        # O texto da suspensão muda com o motivo (12/2026: "Esta conta foi suspensa por uso de...",
+        # 7 motivos), e o do arquivo é só o sem motivo: vale o começo, igual em todos.
+        merged["errors.account.banned"] = DEFAULT_TEXTS["errors.account.banned"]
         order = list(BlockKind)
         patterns: list[tuple[BlockKind, tuple[str, ...]]] = []
         for key, kind in sorted(BLOCK_KEYS.items(), key=lambda kv: order.index(kv[1])):

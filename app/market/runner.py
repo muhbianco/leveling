@@ -223,6 +223,7 @@ class MarketRunner:
         self._failed: str | None = None
         self._cancel_refused: dict[int, tuple[str, float]] = {}
         self._settled_told: set[int] = set()  # fechadas no livro e ativas no jogo, já avisadas
+        self._gold_unsure = False  # nesta olhada, uma ordem cancelada segue aberta no livro
         self._slot_id = slot_id
         self._browser = browser
         self._slot = slot
@@ -434,7 +435,7 @@ class MarketRunner:
 
     async def _cycle(self, now: float) -> None:
         self._activity, self._filled_between = self._filled_between, False
-        self._mail_clean = False
+        self._mail_clean = self._gold_unsure = False
         s = self.state
         low, high = self._settings.market_min_interval_s, self._settings.market_max_interval_s
         if not await self._prepare():
@@ -453,7 +454,9 @@ class MarketRunner:
         await self._decide(self._clock())
         # Chaves e pedras (20/12): na sua chave, a cada 30 min, também nas olhadas em que o câmbio
         # agiu (chaves primeiro: antes, o câmbio ativo segurava as chaves por horas).
-        if self.live and self._flags.flags.materials:
+        # Uma compra cancelada que o livro ainda tem aberta devolveu à carteira o ouro da recompra:
+        # as chaves o leriam como livre. Esperam a próxima olhada (em 2 min).
+        if self.live and self._flags.flags.materials and not self._gold_unsure:
             await self._materials(self._clock())
         elif not self._flags.flags.materials:
             self._key_hold, self._blind_since = KEY_HOLD_MAX, None
@@ -783,7 +786,8 @@ class MarketRunner:
         # (keeper anterior a 29/12) ou o dono que a renovou. O livro não a segue mais: vai para o
         # painel como as de fora, e avisa uma vez.
         settled = await asyncio.to_thread(self.ledger.settled_listings,
-                                          [x.id for x in mine.values() if x.active])  # fmt: skip
+                                          [x.id for x in mine.values() if x.active],
+                                          self.feed.view.mine_at)  # fmt: skip
         for ref in sorted(settled - self._settled_told):
             await self._event(f"Mercado: a ordem {ref} do robô está fechada no livro e segue ativa "
                               "no jogo: não mexo mais nela (cancele à mão se quiser)")  # fmt: skip
@@ -818,7 +822,10 @@ class MarketRunner:
             seen = mine.get(order.listing_id)
             if seen is None:
                 continue
-            if seen.status == model.SOLD or await self._catch_up(order, seen, at) is Trade.WHOLE:
+            if seen.status == model.SOLD:
+                await asyncio.to_thread(self.ledger.settle_total, order.listing_id, *seen.whole)
+                await self._sold(order.listing_id, at)
+            elif await self._catch_up(order, seen, at) is Trade.WHOLE:
                 await self._sold(order.listing_id, at)
             elif not seen.active:
                 await self._close_order(order.listing_id, at)
@@ -1260,6 +1267,8 @@ class MarketRunner:
             await self._set("erro", f"tela do mercado: {say(opened.why)}")
             return
         failed: set[int] = set()
+        bare: set[int | None] = set()  # canceladas cuja ordem nova ainda não saiu
+        moves = {a.after for a in actions if a.kind is engine.Kind.POST} - {None}
         try:
             for action in actions:
                 if action.kind is engine.Kind.POST and action.after in failed:
@@ -1276,9 +1285,15 @@ class MarketRunner:
                         failed.add(action.listing_id)
                     continue
                 done.append(_describe(action))
+                if action.kind is engine.Kind.CANCEL and action.listing_id in moves:
+                    bare.add(action.listing_id)
+                elif action.kind is engine.Kind.POST:
+                    bare.discard(action.after)
         finally:
             with contextlib.suppress(PlaywrightError, TimeoutError):
                 await self._ui.close_market()  # sem trocar o passo: o erro aponta o que falhou
+        if bare:  # não fica até 15 min fora do mercado: volta em 2
+            self._activity = True
         self.state.last_done = done
         if done:
             await self._event("Mercado: " + "; ".join(done))
@@ -1420,6 +1435,7 @@ class MarketRunner:
             await self._event(
                 f"Mercado: cancelei e o jogo não confirmou a ordem {order.listing_id}"
             )
+            self._activity = self._gold_unsure = True
             return STOP
         got = order.listing_id if order.listing_id in self._canceled else min(ids & self._canceled)
         if not await self._read_closed(got, asked):
@@ -1428,7 +1444,7 @@ class MarketRunner:
             # cancelamentos já confirmados não podem ficar sem a ordem nova.
             await self._event(f"Mercado: cancelei a ordem {got} e o jogo não mandou a lista nova; "
                               "fecho no livro na próxima olhada")  # fmt: skip
-            self._activity = True
+            self._activity = self._gold_unsure = True
             return SKIP if got == order.listing_id else STOP
         await self._close_order(got, self._clock())
         closed = await asyncio.to_thread(self.ledger.order, got)
@@ -1443,6 +1459,7 @@ class MarketRunner:
                 f"Mercado: cancelei a ordem {got}, igual à {order.listing_id} (o jogo não "
                 "distingue as duas); a próxima olhada refaz o plano"
             )
+            self._activity = True
             return STOP
         return OK
 
@@ -2331,8 +2348,9 @@ def _same_order(listing: model.Listing, attempt: Attempt) -> bool:
     # Pelo tamanho com que foi criada: ela pode ter trocado uma parte antes desta lista.
     quantity, total = listing.whole
     order = _exchange(replace(listing, quantity=quantity, total=total))
+    # A que já vendeu inteira também é ela: sem entrar no livro, o robô compraria o lote de novo.
     return (
-        listing.active
+        listing.status in (model.ACTIVE, model.SOLD)
         and order is not None
         and order.side is attempt.side
         and order.diamonds == attempt.diamonds
