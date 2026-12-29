@@ -162,8 +162,6 @@ class RoutinesIn(BaseModel):
     cards_target: str | None = Field(default=None, max_length=60)
     # Chaves e pedras (20/12): sub-rotina do mercado, só na vaga dele.
     materials: bool | None = None
-    # Insígnias e núcleos (22/12): outra sub-rotina do mercado, com chave própria.
-    cores: bool | None = None
     # Desligar a chave do bilhete em andamento tira o herói da mina e perde o resto do bilhete
     # (19/12): sem esta confirmação, 409 `mina_em_andamento` com os minutos que se perdem.
     confirm_leave: bool = False
@@ -524,7 +522,7 @@ def build_router(settings: Settings) -> APIRouter:
                                            confirm_leave=body.confirm_leave,
                                            cards=body.cards,
                                            cards_target=body.cards_target,
-                                           materials=body.materials, cores=body.cores)  # fmt: skip
+                                           materials=body.materials)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:

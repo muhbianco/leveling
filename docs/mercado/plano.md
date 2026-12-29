@@ -1288,7 +1288,19 @@ conseguia comprar chave a 90k cada..." e, depois da proposta, "Sim, implementa".
 - **Risco:** 400 chaves a 100.000 perdem 2,6 mi com a Pedra a 80.000 e 11,9 mi a 60.000 (sem
   precedente na fita).
 
-### Insígnias e núcleos: o levantamento de 22/12 (só coleta por enquanto)
+### Insígnias e núcleos: estudado de 22 a 27/12 e removido em 29/12
+
+**Removido (dono, 29/12: "se realmente não ter mercado ali. vamos remover do keeper").** O que a
+coleta mostrou:
+- comprar 10 Marechal na vitrine e montar empata: lucro mediano perto de 0 💎 por núcleo;
+- a margem está no pedido de compra (Marechal de 2,1 a 2,5 mi: 7 a 10 💎 por núcleo vendido a 25),
+  mas 10 unidades levam ~18 h só com o maior lance, que um jogador cobre em horas;
+- o núcleo caiu de ~35 para 25 a 27 💎 em 24/12, com a vitrine de 21 para ~110 núcleos; dá para
+  vender 1 por dia, 3 no limite; Comandante quase não aparece.
+- Renderia ~7 a 10 💎 por dia contra ~35 do câmbio, disputando ouro com as chaves. A coleta gastava
+  ~275 buscas e ~17 min de tela por dia. O código está no histórico do git (commit ebe9826).
+
+O levantamento que abriu o estudo, de 22/12:
 
 Dono, 22/12: "nossa missao é pescar insignias baratas no mercado pra gerar nucleos e vender nucleos
 que está custando 40dd em media [...] avalie tanto a vitrine como tbm os pedidos de compras".

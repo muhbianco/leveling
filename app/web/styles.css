@@ -525,7 +525,6 @@ body.ux {
   background:var(--bg);color:var(--text);border:1px solid var(--line);
 }
 .ux #routines-off {margin-bottom:14px}
-.ux #market-cores {white-space:pre-line}
 
 /* Identidade visual do Keeper */
 .ux .line-icon {width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}

@@ -68,3 +68,14 @@ async def test_dungeons_at_marks_when_the_switch_went_on(tmp_path: Path) -> None
     again = FlagStore(path)
     again.load()
     assert again.flags.dungeons_at == on.dungeons_at
+
+
+def test_a_file_with_a_routine_that_no_longer_exists_still_opens(tmp_path: Path) -> None:
+    # A chave "Insígnias e núcleos" saiu em 29/12 e o arquivo da vaga 1 a tinha ligada.
+    path = tmp_path / "routines.json"
+    path.write_text(json.dumps({"market": True, "materials": True, "cores": True,
+                                "resume": ["market", "cores"]}), "utf-8")  # fmt: skip
+    store = FlagStore(path)
+    store.load()
+    assert store.flags.market and store.flags.materials
+    assert store.flags.resume == ("market",)
