@@ -98,6 +98,17 @@ class FakeBrowser:
     book_extra: list[dict[str, Any]] = field(default_factory=list)
     take_answers: bool = True
 
+    def send_mine(self) -> None:
+        """A lista de "Minhas vendas": o jogo manda ao abrir a aba e depois de um cancelamento."""
+        mine = decoded("market_mine")
+        rows = mine["market_response"]["mine"]["listings"]
+        rows.extend(self.extra_mine)
+        if self.count_active:
+            mine["market_response"]["mine"]["active"] = sum(
+                x["status"] == "MARKET_STATUS_ACTIVE" for x in rows
+            )
+        self.feed.on_frame(encode(mine))
+
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if self.fail is not None:
             raise self.fail
@@ -117,14 +128,7 @@ class FakeBrowser:
                 book["market_response"]["exchange_book"]["listings"].extend(self.book_extra)
                 self.feed.on_frame(encode(book))
             elif name == ui.TAB_MINE:
-                mine = decoded("market_mine")
-                rows = mine["market_response"]["mine"]["listings"]
-                rows.extend(self.extra_mine)
-                if self.count_active:
-                    mine["market_response"]["mine"]["active"] = sum(
-                        x["status"] == "MARKET_STATUS_ACTIVE" for x in rows
-                    )
-                self.feed.on_frame(encode(mine))
+                self.send_mine()
             elif name == ui.TAB_HISTORY:
                 if not self.history_tab:
                     return {"ok": False, "why": "sem_aba"}
@@ -160,7 +164,11 @@ class FakeBrowser:
             reply = self.cancel_replies.pop(0) if self.cancel_replies else {"ok": True}
             if reply.get("ok") and self.cancel_emits:
                 closed = self.cancel_emits.pop(0)
+                for x in self.extra_mine:
+                    if x["id"] == str(closed):
+                        x["status"] = "MARKET_STATUS_CANCELED"
                 self.feed.on_frame(encode({"market_response": {"canceled": {"id": str(closed)}}}))
+                self.send_mine()
             return reply
         if script == ui.TAKE_EXCHANGE_JS:
             self.calls.append(f"trocar:{arg['side']}:{arg['seller']}:{arg['get']}:{arg['pay']}")

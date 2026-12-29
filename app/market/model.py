@@ -6,7 +6,12 @@ Câmbio (laboratório de 29/11): a ordem é um anúncio `MARKET_KIND_EXCHANGE`.
   `total` = ouro pedido;
 - compra de 💎 (bid): `currency=DIAMOND`, `offer_currency=GOLD`; `quantity` = ouro oferecido,
   `total` = 💎 pedidos.
-Preço por 💎 = ouro ÷ 💎. A contraparte leva a ordem inteira.
+Preço por 💎 = ouro ÷ 💎.
+
+Desde 28/12 a contraparte pode levar só uma parte da ordem (o cliente `panel-DmN2fkT_.js` e o
+`proto-gen-CVmShU0l.js` daquele dia): ela paga pela parte na hora, pelo correio, e o resto segue
+anunciado pelo mesmo preço. `quantity` e `total` passam a ser o que RESTA; o que já saiu vem em
+`sold_quantity` e `sold_total`, e o aviso (`MarketSold`) diz a parte e quanto ainda resta.
 """
 
 from __future__ import annotations
@@ -149,10 +154,21 @@ class Listing:
     buyer: str = ""
     offer_only: bool = False
     mine: bool = False
+    # O que já saiu, na unidade de `quantity` e na de `total` (28/12).
+    sold_quantity: int = 0
+    sold_total: int = 0
 
     @property
     def active(self) -> bool:
         return self.status == ACTIVE
+
+    @property
+    def whole(self) -> tuple[int, int]:
+        """(quantidade, total) do anúncio inteiro. No vendido até o fim, o próprio cliente do jogo
+        mostra só o que saiu: `quantity` ali não é o tamanho dele."""
+        if self.status == SOLD and self.sold_quantity:
+            return self.sold_quantity, self.sold_total
+        return self.quantity + self.sold_quantity, self.total + self.sold_total
 
 
 def listing(raw: Mapping[str, Any]) -> Listing:
@@ -174,6 +190,8 @@ def listing(raw: Mapping[str, Any]) -> Listing:
         buyer=as_str(raw.get("buyer_name")),
         offer_only=bool(raw.get("offer_only")),
         mine=bool(raw.get("mine")),
+        sold_quantity=as_int(raw.get("sold_quantity")),
+        sold_total=as_int(raw.get("sold_total")),
     )
 
 
@@ -293,7 +311,8 @@ def market_config(raw: Mapping[str, Any]) -> MarketConfig:
 
 @dataclass(frozen=True, slots=True)
 class Sold:
-    """Um anúncio da conta foi comprado (`MarketSold`)."""
+    """Um anúncio da conta foi comprado, inteiro ou em parte (`MarketSold`). `remaining` é o que
+    ainda está à venda, na unidade de `quantity`; 0 = acabou."""
 
     listing_id: int
     kind: str
@@ -305,6 +324,7 @@ class Sold:
     fee: int
     net: int
     deposit: int
+    remaining: int = 0
 
 
 @dataclass(frozen=True, slots=True)

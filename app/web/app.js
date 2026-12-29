@@ -1488,9 +1488,12 @@ async function refreshMarket() {
         const cost = lot.cost_unit ? `custo ${fmtInt(lot.cost_unit)}` : "";
         const sale = lot.sale_unit ? `vendido a ${fmtInt(lot.sale_unit)}` : "";
         const stuck = lot.stuck_since ? " · sem venda com lucro" : "";
+        // Ordem trocada em parte (28/12): o que já saiu espera ela acabar para fechar no livro.
+        const done = lot.state === "vendendo" ? "vendidos" : "comprados";
+        const traded = lot.traded ? `mais ${fmtInt(lot.traded)}💎 já ${done} nesta ordem` : "";
         li.append(
           el("span", "name", `${fmtInt(lot.diamonds)}💎 ${LOT_STATES[lot.state] || lot.state}`),
-          el("span", "origin", [cost, sale, lot.origin].filter(Boolean).join(" · ") + stuck),
+          el("span", "origin", [cost, sale, traded, lot.origin].filter(Boolean).join(" · ") + stuck),
         );
         return li;
       });

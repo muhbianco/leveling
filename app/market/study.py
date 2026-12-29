@@ -18,8 +18,9 @@ rollback de imagem continua livre e o arquivo pode ser apagado sem perda nenhuma
   (08/12, ao vivo), mas o `listing_id` é o id da ordem: ordem sumida com venda aqui foi enchida;
   sem venda, foi cancelada ou trocada. O volume do câmbio inteiro também sai daqui;
 - `tape_reads`: cada leitura do histórico, para saber se 100 vendas bastam entre uma e outra;
-- `our_fills`: as nossas ordens de câmbio vendidas, com quem levou (o anúncio vendido de "Minhas
-  vendas" traz o comprador). É daqui que sai a isca: quem soltou uma ordem e depois encheu a nossa;
+- `our_fills`: as nossas ordens de câmbio vendidas até o fim, com quem levou (o anúncio vendido de
+  "Minhas vendas" traz o comprador; a que vendeu só em parte aparece na `tape`). É daqui que sai a
+  isca: quem soltou uma ordem e depois encheu a nossa;
 - `item_reads` e `item_orders` (dono, 22/12: "nossa missao é pescar insignias baratas no mercado pra
   gerar nucleos e vender nucleos"; "avalie tanto a vitrine como tbm os pedidos de compras"): a cada
   30 min, os anúncios da vitrine e os pedidos de compra abertos da cadeia das insígnias
@@ -396,16 +397,27 @@ class MarketStudy:
         return [SalePart(int(n), str(coin), int(total), int(fee), int(ms) / 1000)
                 for n, coin, total, fee, ms in rows]  # fmt: skip
 
-    def was_sold(self, listing_id: int) -> bool:
-        """Esta ordem de câmbio nossa aparece vendida em "Minhas vendas" (`our_fills`) ou no
-        Histórico público (`tape`)? Falso não prova que não vendeu: o Histórico tem buracos."""
+    def traded(self, listing_id: int) -> tuple[int, int]:
+        """(quantidade, total) que o Histórico público mostra desta ordem de câmbio, na unidade do
+        anúncio: ela pode sair em partes (28/12), uma linha por parte. O Histórico tem buracos: pode
+        ter trocado mais."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM our_fills WHERE listing_id = ? UNION ALL "
-                "SELECT 1 FROM tape WHERE listing_id = ? AND kind = ? LIMIT 1",
-                (listing_id, listing_id, EXCHANGE),
+                "SELECT COALESCE(SUM(quantity), 0), COALESCE(SUM(total), 0) FROM tape "
+                "WHERE listing_id = ? AND kind = ?",
+                (listing_id, EXCHANGE),
             ).fetchone()
-        return row is not None
+        return int(row[0]), int(row[1])
+
+    def was_sold(self, listing_id: int, offered: int = 1) -> bool:
+        """Esta ordem de câmbio nossa, de `offered` (na unidade do anúncio), aparece vendida até o
+        fim em "Minhas vendas" (`our_fills`) ou nas partes do Histórico? Falso não prova que não
+        vendeu."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM our_fills WHERE listing_id = ?", (listing_id,)
+            ).fetchone()
+        return row is not None or self.traded(listing_id)[0] >= offered
 
     def record_fills(self, at: float, mine: Sequence[Listing]) -> int:
         """As nossas ordens de câmbio vendidas que "Minhas vendas" mostra, com quem levou. A mesma
@@ -414,8 +426,9 @@ class MarketStudy:
         for x in mine:
             if x.status != SOLD:
                 continue
+            quantity, total = x.whole
             got = exchange_order({"kind": x.kind, "currency": x.currency,
-                                  "quantity": x.quantity, "total": x.total})  # fmt: skip
+                                  "quantity": quantity, "total": total})  # fmt: skip
             if got is None:
                 continue
             closed = x.closed_ms or int(at * 1000)

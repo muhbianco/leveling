@@ -352,15 +352,16 @@ def _post_problem(
 
 def _lot_rebuy(action: Action, snap: Snapshot) -> bool:
     """Recompra do tamanho exato do lote vendido: a única ordem fora de 5/10/15/50 (o lote que veio
-    de uma tomada pode ter outro tamanho, 13/12). A recompra maior que o lote (lucro em cristal de
-    02 a 13/12) saiu: o lucro em cristal tem a ordem própria."""
+    de uma tomada pode ter outro tamanho, 13/12; o que sobrou de uma ordem trocada em parte também,
+    28/12: o tamanho é o que ainda falta recomprar). A recompra maior que o lote (lucro em cristal
+    de 02 a 13/12) saiu: o lucro em cristal tem a ordem própria."""
     lot = _lot(snap, action.lot_id)
     return (
         action.side is Side.BID
         and lot is not None
         and lot.state is LotState.BUYING
         and lot.sale_unit is not None
-        and action.diamonds == lot.diamonds
+        and action.diamonds == lot.open_diamonds
     )
 
 

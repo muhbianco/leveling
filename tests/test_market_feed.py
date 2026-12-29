@@ -52,7 +52,7 @@ def fake_bundle() -> str:
 
 def test_schema_from_the_bundle_text_matches_the_file_set() -> None:
     files = descriptors_from_bundle(fake_bundle())
-    assert len(files) == 40
+    assert len(files) == 45
     assert all(f.name.startswith("leveling/v1/") for f in files)
     assert Schema(files).version == schema().version
 

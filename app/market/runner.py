@@ -50,6 +50,7 @@ from app.market.ledger import (
     Order,
     OrderStatus,
     SalePart,
+    Trade,
     WalletPoint,
 )
 from app.market.modals import ModalInfo, ModalRules
@@ -107,6 +108,9 @@ EXPIRY_SLACK_S = 10 * 60.0
 # o aviso de um cancelamento que a tela segue recusando.
 GONE_HISTORY_S = 30 * 60.0
 CANCEL_WARN_S = 2 * 3600.0
+# Depois de um cancelamento, quanto esperar a lista nova de "Minhas vendas" (28/12): é ela que diz
+# quanto a ordem já tinha trocado. O jogo a pede sozinho, logo depois de cancelar.
+CLOSED_LIST_S = 3.0
 # Pausas do mercado (25/12): onde o intervalo em andamento fica no livro, e o que o painel mostra.
 PAUSE_META = "pausa"
 PAUSE_DAYS = 7
@@ -891,14 +895,50 @@ class MarketRunner:
         await self._close_gone(orders, listed, at)
         for order in orders:
             seen = mine.get(order.listing_id)
-            if seen is None or seen.active:
+            if seen is None:
                 continue
-            if seen.status == "MARKET_STATUS_SOLD":
+            if seen.status == model.SOLD or await self._catch_up(order, seen, at) is Trade.WHOLE:
                 await self._sold(order.listing_id, at)
-            else:
-                await asyncio.to_thread(self.ledger.record_closed, order.listing_id, at)
-                await self._event(f"Mercado: ordem {order.listing_id} {_status(seen.status)}")
+            elif not seen.active:
+                await self._close_order(order.listing_id, at)
+                await self._event(f"Mercado: ordem {order.listing_id} {_status(seen.status)}"
+                                  f"{await self._part_of(order.listing_id)}")  # fmt: skip
                 self._activity = True
+
+    async def _catch_up(self, order: Order, seen: model.Listing, at: float) -> Trade:
+        """Põe no livro o que a ordem de câmbio do robô já trocou pelo que "Minhas vendas" mostra: a
+        parte cujo aviso se perdeu, e o total do resto, se mudou."""
+        rest = _exchange(seen)
+        if rest is not None and (rest.diamonds, rest.gold) == (order.diamonds, order.gold):
+            return Trade.SEEN  # o que resta é o que o livro tem
+        trade = await asyncio.to_thread(self.ledger.record_progress, seen.id, seen.sold_quantity,
+                                        seen.sold_total, at,
+                                        (seen.quantity, seen.total))  # fmt: skip
+        after = await asyncio.to_thread(self.ledger.order, seen.id)
+        if after is None:
+            return trade
+        if trade is Trade.PART:
+            self._activity = True
+            await self._event(f"Mercado: ordem {seen.id} do robô {_part(order, after)}, sem o "
+                              "aviso do jogo: gravei no livro")  # fmt: skip
+        elif trade is Trade.SEEN and (order.diamonds, order.gold) != (after.diamonds, after.gold):
+            await self._event(f"Mercado: ordem {seen.id} do robô mudou de preço no jogo: de "
+                              f"{_br(order.gold // order.diamonds)} para "
+                              f"{_br(after.gold // after.diamonds)}")  # fmt: skip
+        return trade
+
+    async def _close_order(self, listing_id: int, at: float) -> None:
+        """Cancelada ou vencida: o que ela já trocou fecha como trocado e só o resto volta."""
+        await asyncio.to_thread(self.ledger.record_closed, listing_id, at,
+                                not self._flags.flags.gold_profit)  # fmt: skip
+
+    async def _part_of(self, listing_id: int) -> str:
+        order = await asyncio.to_thread(self.ledger.order, listing_id)
+        if order is None or not order.traded_diamonds:
+            return ""
+        verb = "vendeu" if order.side == Side.ASK.value else "comprou"
+        back = "sobraram" if order.diamonds > 1 else "sobrou"
+        return f" depois que {verb} {order.traded_diamonds}💎 ({back} {order.diamonds}💎)"
 
     async def _close_gone(self, orders: Sequence[Order], goods: Sequence[Good], at: float) -> None:
         """Fecha no livro a ordem de câmbio e o anúncio de Pedra que estão abertos nele e não
@@ -936,25 +976,32 @@ class MarketRunner:
                 f"{'está' if len(left) == 1 else 'estão'} mais no jogo: fechei no livro"
             )
         for order in orders:
-            end = await self._left_game(order.listing_id, order.expires_ms, at)
+            end = await self._left_game(order.listing_id, order.expires_ms, at, order=order)
             if end is None:
                 continue
             if end is OrderStatus.SOLD:
                 await self._sold(order.listing_id, at)
                 continue
-            await asyncio.to_thread(self.ledger.record_closed, order.listing_id, at)
+            traded = await self._history_trade(order.listing_id)
+            if traded is None:
+                continue
+            await asyncio.to_thread(self.ledger.record_progress, order.listing_id, *traded, at)
+            await self._close_order(order.listing_id, at)
+            part = await self._part_of(order.listing_id)
             await self._event(
                 f"Mercado: ordem {order.listing_id} ({order.side} de {order.diamonds}💎 a "
                 f"{_br(order.gold // max(1, order.diamonds))}) não está mais no jogo e não "
-                "aparece como vendida: fechei no livro (se ela encheu, não entra no lucro)"
+                "aparece como vendida: fechei no livro"
+                + (part or " (se ela encheu, não entra no lucro)")
             )
             self._activity = True
 
     async def _left_game(
-        self, ref: int, expires_ms: int, at: float, good: Good | None = None
-    ) -> OrderStatus | None:
-        """Como acabou a ordem de câmbio (ou o anúncio de Pedra `good`) que o jogo não mostra mais;
-        None = ainda pode existir.
+        self, ref: int, expires_ms: int, at: float, good: Good | None = None,
+        order: Order | None = None,
+    ) -> OrderStatus | None:  # fmt: skip
+        """Como acabou a ordem de câmbio `order` (ou o anúncio de Pedra `good`) que o jogo não
+        mostra mais; None = ainda pode existir.
 
         Lista incompleta não prova nada, e vazia nem entra na conta. Só está fora do jogo o que não
         está em nenhuma das duas listas desta olhada e:
@@ -983,17 +1030,19 @@ class MarketRunner:
         since = self._missing[ref]
         if at - since < GONE_GAP_S:
             return None
-        sold = await self._sold_unseen(ref, good)
+        sold = await self._sold_unseen(ref, good, order)
         if sold:
             return OrderStatus.SOLD
         unread = (self._study is not None and not self._history_off and self._tape_at <= since
                   and at - since < GONE_HISTORY_S)  # fmt: skip
         return None if sold is None or unread else OrderStatus.CLOSED
 
-    async def _sold_unseen(self, listing_id: int, good: Good | None) -> bool | None:
+    async def _sold_unseen(
+        self, listing_id: int, good: Good | None, order: Order | None
+    ) -> bool | None:
         """O estudo viu esta ordem ser vendida (o Histórico público ou "Minhas vendas")? O anúncio
-        de Pedra vende aos pedaços: só vendeu se as partes somam ele inteiro. None = não deu para
-        ler."""
+        de Pedra e, desde 28/12, a ordem de câmbio vendem aos pedaços: só vendeu se as partes somam
+        ela inteira. None = não deu para ler."""
         if self._study is None:
             return False
         if good is not None:
@@ -1002,8 +1051,22 @@ class MarketRunner:
                 return None
             booked, missing = await asyncio.to_thread(self.ledger.unbooked_parts, listing_id, parts)
             return booked + sum(p.quantity for p in missing) >= good.quantity
+        offered = 1
+        if order is not None:
+            offered = (order.diamonds + order.traded_diamonds if order.side == Side.ASK.value
+                       else order.gold + order.traded_gold)  # fmt: skip
         try:
-            return await asyncio.to_thread(self._study.was_sold, listing_id)
+            return await asyncio.to_thread(self._study.was_sold, listing_id, offered)
+        except sqlite3.Error as exc:
+            logger.warning("market study read failed: %s", type(exc).__name__)
+            return None
+
+    async def _history_trade(self, listing_id: int) -> tuple[int, int] | None:
+        """O que o Histórico mostra que esta ordem de câmbio trocou; None = não deu para ler."""
+        if self._study is None:
+            return 0, 0
+        try:
+            return await asyncio.to_thread(self._study.traded, listing_id)
         except sqlite3.Error as exc:
             logger.warning("market study read failed: %s", type(exc).__name__)
             return None
@@ -1368,10 +1431,13 @@ class MarketRunner:
                               "fora do livro; confira a carteira)")  # fmt: skip
             return STOP
         got = next(b for b in self._bought if b.listing_id in twins)
+        diamonds, gold, parts = _took(action, got)
+        if diamonds != action.diamonds:
+            label += f" (só {diamonds}💎 por {_br(gold)})"
         try:
             await asyncio.to_thread(
-                self.ledger.record_take, got.listing_id, action.side.value, action.diamonds,
-                action.gold, action.parts, self._clock(),
+                self.ledger.record_take, got.listing_id, action.side.value, diamonds, gold, parts,
+                self._clock(),
             )  # fmt: skip
         except ValueError as exc:
             logger.error("market ledger refused take %s: %s", got.listing_id, exc)
@@ -1395,6 +1461,7 @@ class MarketRunner:
                  and o.listing_id not in self._missing]  # fmt: skip
         ids = {o.listing_id for o in twins}
         self._canceled -= ids
+        asked = self._clock()
         step = await self._do(
             f"cancelar a ordem {order.listing_id}",
             lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold, len(twins)),
@@ -1418,7 +1485,19 @@ class MarketRunner:
             )
             return STOP
         got = order.listing_id if order.listing_id in self._canceled else min(ids & self._canceled)
-        await asyncio.to_thread(self.ledger.record_closed, got, self._clock())
+        if not await self._read_closed(got, asked):
+            # Sem a lista não se sabe quanto ela já tinha trocado: fica aberta no livro e a próxima
+            # olhada fecha pelo que "Minhas vendas" mostrar.
+            await self._event(f"Mercado: cancelei a ordem {got} e o jogo não mandou a lista nova; "
+                              "fecho no livro na próxima olhada")  # fmt: skip
+            return STOP
+        await self._close_order(got, self._clock())
+        closed = await asyncio.to_thread(self.ledger.order, got)
+        if closed is not None and closed.traded_diamonds > orders[got].traded_diamonds:
+            # Trocou uma parte entre o plano e o cancelamento: sobrou menos do que ele ia repostar.
+            await self._event(f"Mercado: ordem {got} cancelada{await self._part_of(got)}; a "
+                              "próxima olhada refaz o plano")  # fmt: skip
+            return STOP
         if got != order.listing_id:
             await self._event(
                 f"Mercado: cancelei a ordem {got}, igual à {order.listing_id} (o jogo não "
@@ -1426,6 +1505,29 @@ class MarketRunner:
             )
             return STOP
         return OK
+
+    async def _read_closed(self, listing_id: int, asked: float) -> bool:
+        """Espera a lista de "Minhas vendas" de depois do cancelamento (pedida desde `asked`, e nela
+        a ordem não está mais ativa) e põe no livro o que ela já tinha trocado. False = a lista não
+        veio."""
+        view = self.feed.view
+
+        def shown() -> model.Listing | None:
+            return next((x for x in view.mine if x.id == listing_id), None)
+
+        def fresh() -> bool:
+            seen = shown()
+            return view.mine_at >= asked and (seen is None or not seen.active)
+
+        wait = min(self.confirm_wait_s, CLOSED_LIST_S)
+        if not await self._wait(fresh, wait):
+            await self._do("aba Minhas vendas", lambda: self._ui.show_tab(TAB_MINE))
+            if not await self._wait(fresh, wait):
+                return False
+        seen, order = shown(), await asyncio.to_thread(self.ledger.order, listing_id)
+        if seen is not None and order is not None:
+            await self._catch_up(order, seen, self._clock())
+        return True
 
     async def _wait_created(self, selling: bool, diamonds: int, gold: int) -> model.Listing | None:
         def match() -> model.Listing | None:
@@ -1481,13 +1583,19 @@ class MarketRunner:
             paid = f"{event.net}💎" if event.currency == model.DIAMOND else _br(event.net)
             await self._event(f"Mercado: anúncio {whose} vendeu {event.quantity} pedras por "
                               f"{paid} (líquido)")  # fmt: skip
-        if event is not None:
-            await asyncio.to_thread(
-                self.ledger.record_fill, event.listing_id, event.kind, event.def_id,
-                event.quantity, event.currency, event.total, event.fee, event.net, at,
-            )  # fmt: skip
-        side = await asyncio.to_thread(self.ledger.record_sold, listing_id, at,
-                                       not self._flags.flags.gold_profit)  # fmt: skip
+        side = None
+        if event is not None and event.kind == model.EXCHANGE:
+            whole = await self._book_trade(event, at)
+        else:
+            whole = True
+            if event is not None:
+                await asyncio.to_thread(
+                    self.ledger.record_fill, event.listing_id, event.kind, event.def_id,
+                    event.quantity, event.currency, event.total, event.fee, event.net, at,
+                )  # fmt: skip
+        if whole:
+            side = await asyncio.to_thread(self.ledger.record_sold, listing_id, at,
+                                           not self._flags.flags.gold_profit)  # fmt: skip
         # Venda: o mercado está vivo, volta a olhar logo (regra 15).
         self._activity = self._filled_between = True
         self.state.interval_s = self._settings.market_min_interval_s
@@ -1501,6 +1609,28 @@ class MarketRunner:
                 gain = await asyncio.to_thread(self.ledger.rebuy_gain, listing_id)
             tail = f" (+{gain}💎 de lucro em cristal)" if gain else ""
             await self._event(f"Mercado: ordem {listing_id} do robô {verb}{tail}")
+
+    async def _book_trade(self, event: Sold, at: float) -> bool:
+        """Grava o aviso de uma ordem de câmbio (28/12: ela pode sair em partes). True = ela
+        acabou e fecha agora."""
+        before = await asyncio.to_thread(self.ledger.order, event.listing_id)
+        trade = await asyncio.to_thread(
+            self.ledger.record_trade, event.listing_id, event.def_id, event.quantity,
+            event.currency, event.total, event.fee, event.net, event.remaining, at,
+        )  # fmt: skip
+        after = await asyncio.to_thread(self.ledger.order, event.listing_id)
+        if before is not None and after is not None:
+            if trade is Trade.PART:
+                await self._event(f"Mercado: ordem {event.listing_id} do robô "
+                                  f"{_part(before, after)}")  # fmt: skip
+            elif trade is Trade.UNCLEAR:
+                logger.warning("market sale of order %s does not add up: %s for %s, %s left",
+                               event.listing_id, event.quantity, event.total,
+                               event.remaining)  # fmt: skip
+                await self._event(f"Mercado: o aviso de venda da ordem {event.listing_id} não "
+                                  "fecha com o livro; não contei, vale o que Minhas vendas "
+                                  "mostrar")  # fmt: skip
+        return trade is Trade.WHOLE
 
     # --- materiais: Pedra e chaves (30/11) -------------------------------------------------------
 
@@ -2085,9 +2215,10 @@ class MarketRunner:
         return {
             "imported": self.ledger.imported,
             "lots": [
-                {"id": lot.id, "diamonds": lot.diamonds, "state": lot.state.value,
+                {"id": lot.id, "diamonds": lot.open_diamonds, "state": lot.state.value,
                  "cost_unit": lot.cost_unit, "sale_unit": lot.sale_unit, "origin": lot.origin,
-                 "stuck_since": lot.flag_since, "listing_id": lot.listing_id}
+                 "stuck_since": lot.flag_since, "listing_id": lot.listing_id,
+                 "traded": lot.traded}
                 for lot in lots
             ],
             "orders": [
@@ -2250,7 +2381,9 @@ def _exchange(listing: model.Listing) -> model.ExchangeOrder | None:
 
 
 def _same_order(listing: model.Listing, attempt: Attempt) -> bool:
-    order = _exchange(listing)
+    # Pelo tamanho com que foi criada: ela pode ter trocado uma parte antes desta lista.
+    quantity, total = listing.whole
+    order = _exchange(replace(listing, quantity=quantity, total=total))
     return (
         listing.active
         and order is not None
@@ -2258,6 +2391,31 @@ def _same_order(listing: model.Listing, attempt: Attempt) -> bool:
         and order.diamonds == attempt.diamonds
         and order.gold == attempt.gold
     )
+
+
+def _part(before: Order, after: Order) -> str:
+    """O que uma parte levou: "vendeu 3💎 por 2.100.000 (faltam 7💎)"."""
+    verb = "vendeu" if after.side == Side.ASK.value else "comprou"
+    diamonds = after.traded_diamonds - before.traded_diamonds
+    gold = after.traded_gold - before.traded_gold
+    left = "faltam" if after.diamonds > 1 else "falta"
+    return f"{verb} {diamonds}💎 por {_br(gold)} ({left} {after.diamonds}💎)"
+
+
+def _took(action: engine.Action, got: Bought) -> tuple[int, int, tuple[tuple[int, int], ...]]:
+    """(💎, ouro, partes do estoque) que a tomada levou de verdade, pelo que o jogo respondeu: desde
+    28/12 a troca pode sair menor que a ordem do outro jogador."""
+    buying = action.side is Side.BID
+    diamonds, gold = (got.quantity, got.total) if buying else (got.total, got.quantity)
+    if not 0 < diamonds < action.diamonds or gold <= 0:
+        return action.diamonds, action.gold, action.parts
+    parts: list[tuple[int, int]] = []
+    need = diamonds
+    for lot_id, n in action.parts:
+        if need > 0:
+            parts.append((lot_id, min(n, need)))
+            need -= n
+    return diamonds, gold, tuple(parts)
 
 
 def _describe_attempt(a: Attempt) -> str:

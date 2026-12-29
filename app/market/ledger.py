@@ -1,9 +1,15 @@
 """Livro do mercado: lotes (cristal com custo), ordens do robô, fills, decisões e a série de preços.
 
 SQLite em /data/slots/<n>/market.db (arquivo 600, WAL). Métodos síncronos: o runner chama com
-`asyncio.to_thread`, um de cada vez (um processo, um runner por slot). Fills só por append: no
-câmbio, um por ordem (reprocessar o mesmo evento não conta lucro duas vezes); na vitrine, um por
-venda, porque o anúncio de item vende aos pedaços (30/11).
+`asyncio.to_thread`, um de cada vez (um processo, um runner por slot). Fills só por append, um por
+venda: o anúncio de item vende aos pedaços (30/11) e, desde 28/12, a ordem de câmbio também.
+
+Ordem de câmbio em partes: cada parte é um fill com o que ainda restava depois dela (`remaining`).
+O que a ordem já trocou é a soma deles, sem coluna própria para ficar de fora do passo. Ela e o lote
+seguem presos até ela acabar:
+- as partes somam a ordem: fecha como a que saiu de uma vez (`record_sold`);
+- cancelada ou vencida: o lote se divide, a parte trocada fecha como vendida (ou comprada) pelos
+  números dela e só o resto volta (`record_closed`).
 
 O livro não se recupera de um login novo (é o custo de cada lote): o plano prevê backup (F6).
 """
@@ -21,12 +27,12 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from app.market.model import DIAMOND, EXCHANGE, GOLD
 from app.market.pauses import Pause
 
 # A tabela de fills sem o UNIQUE (30/11) não sobe a versão: o keeper anterior lê e grava nela do
 # mesmo jeito, e o rollback de imagem continua possível (com a versão 3 ele recusaria o arquivo).
 SCHEMA_VERSION = 2
-EXCHANGE_KIND = "MARKET_KIND_EXCHANGE"
 ITEM_KIND = "MARKET_KIND_ITEM"
 # O mesmo `MarketSold` de item lido duas vezes chega no mesmo instante; duas vendas iguais do mesmo
 # anúncio, de compradores diferentes, nunca tão juntas.
@@ -97,7 +103,8 @@ CREATE TABLE IF NOT EXISTS fills (
     fee INTEGER NOT NULL,
     net INTEGER NOT NULL,
     robot INTEGER NOT NULL,
-    at REAL NOT NULL
+    at REAL NOT NULL,
+    remaining INTEGER
 );
 CREATE TABLE IF NOT EXISTS cycles (
     id INTEGER PRIMARY KEY,
@@ -222,6 +229,31 @@ CREATE TABLE IF NOT EXISTS writeoffs (
 );
 """
 
+# As ordens com o que já trocaram em partes (`_order`). Só a parte tem `remaining` acima de 0: a
+# venda que acabou com a ordem tem 0, e a do keeper de antes de 28/12, NULL.
+ORDERS = (
+    "SELECT o.*, "
+    "(SELECT SUM(f.quantity) FROM fills f WHERE f.listing_id = o.listing_id AND f.remaining > 0) "
+    "AS sold, "
+    "(SELECT SUM(f.total) FROM fills f WHERE f.listing_id = o.listing_id AND f.remaining > 0) "
+    "AS got FROM orders o"
+)
+# O que o jogo trocou das ordens do robô desde uma hora: a que encheu, de uma vez, quando acabou; da
+# que segue aberta ou fechou sem encher, cada parte na hora dela.
+TRADED = (
+    "WITH traded AS ("
+    "SELECT side, diamonds, gold, closed_at AS at FROM orders "
+    "WHERE status = 'vendida' AND side IN ('compra', 'venda') "
+    "UNION ALL SELECT o.side, CASE o.side WHEN 'venda' THEN f.quantity ELSE f.total END, "
+    "CASE o.side WHEN 'venda' THEN f.total ELSE f.quantity END, f.at "
+    "FROM fills f JOIN orders o ON o.listing_id = f.listing_id "
+    "WHERE f.remaining > 0 AND o.status != 'vendida') "
+    "SELECT MIN(at) AS first, "
+    "COALESCE(SUM(CASE side WHEN 'compra' THEN diamonds ELSE -diamonds END), 0) AS diamonds, "
+    "COALESCE(SUM(CASE side WHEN 'compra' THEN -gold ELSE gold END), 0) AS gold "
+    "FROM traded WHERE at >= ?"
+)
+
 # Baixa de estoque (03/12): o cristal que o dono gasta jogando continuava nos lotes. Em 03/12 o
 # livro tinha 184💎 (139 em estoque + 45 à venda) e a carteira 66; em 01/12 os 168💎 do arco saíram
 # à mão. Passo da baixa parcial: o lote que sobra continua em múltiplo do menor tamanho de ordem.
@@ -234,9 +266,20 @@ class OrderStatus(StrEnum):
     CLOSED = "fechada"  # cancelada ou vencida: o que estava preso voltou
 
 
+class Trade(StrEnum):
+    """O que uma venda avisada ou lida no jogo fez com a ordem de câmbio no livro."""
+
+    WHOLE = "inteira"  # a ordem acabou: quem chamou fecha com `record_sold`
+    PART = "parte"  # gravada; a ordem segue aberta com o resto
+    SEEN = "repetida"  # já estava na conta
+    UNCLEAR = "incerta"  # os números não fecham com a ordem: nada gravado
+
+
 @dataclass(frozen=True, slots=True)
 class Order:
-    """Ordem de câmbio que o robô criou (id do `MarketCreated`)."""
+    """Ordem de câmbio que o robô criou (id do `MarketCreated`). `diamonds` e `gold` são o que
+    ainda está nela: na aberta, o que a tela mostra; na vendida, a ordem toda; na fechada, o que
+    voltou. `traded_*` é o que saiu em partes antes disso."""
 
     listing_id: int
     side: str  # "venda" | "compra" (model.Side)
@@ -247,6 +290,8 @@ class Order:
     created_ms: int
     expires_ms: int
     pivot: bool
+    traded_diamonds: int = 0
+    traded_gold: int = 0
 
 
 class LotState(StrEnum):
@@ -270,6 +315,14 @@ class Lot:
     # Lucro em cristal (02/12): ouro do lote que a última recompra não gastou (menos de 1💎); entra
     # no ouro da recompra seguinte.
     credit_gold: int = 0
+    # O que a ordem aberta do lote já trocou em partes (28/12), ainda dentro de `diamonds`.
+    traded: int = 0
+    traded_gold: int = 0
+
+    @property
+    def open_diamonds(self) -> int:
+        """O que a ordem do lote ainda tem no jogo (ou o lote todo, sem ordem ou sem partes)."""
+        return self.diamonds - self.traded
 
 
 STONE_GUARD_KEY = "stone_guard"
@@ -471,6 +524,11 @@ class Ledger:
             if "credit_gold" not in columns:
                 c.execute("ALTER TABLE lots ADD COLUMN credit_gold INTEGER NOT NULL DEFAULT 0")
             _fills_in_parts(c)
+            # Ordem de câmbio em partes (28/12): o que restava depois de cada venda. Só expande; a
+            # linha do keeper anterior vem sem ele e vale como a ordem inteira, que é como ele a lê.
+            columns = {r["name"] for r in c.execute("PRAGMA table_info(fills)").fetchall()}
+            if "remaining" not in columns:
+                c.execute("ALTER TABLE fills ADD COLUMN remaining INTEGER")
             c.execute("CREATE INDEX IF NOT EXISTS fills_listing ON fills (listing_id)")
             c.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
@@ -533,8 +591,10 @@ class Ledger:
     # --- lotes -----------------------------------------------------------------------------------
 
     def lots(self) -> list[Lot]:
-        rows = self._query("SELECT * FROM lots ORDER BY id")
-        return [_lot(r) for r in rows]
+        with self._lock:
+            rows = self._query("SELECT * FROM lots ORDER BY id")
+            parted = {o.listing_id: o for o in self.open_orders() if o.traded_diamonds}
+        return [_lot(r, parted.get(r["listing_id"])) for r in rows]
 
     def write_off_stock(self, diamonds: int, at: float) -> list[tuple[int, int, int | None]]:
         """Tira até `diamonds` do estoque do livro: cristal que não está mais na carteira (o dono
@@ -616,21 +676,28 @@ class Ledger:
         fee: int,
         net: int,
         at: float,
+        remaining: int = 0,
     ) -> bool:
-        """Grava uma venda de anúncio da conta. False se já estava no livro.
+        """Grava uma venda de anúncio da conta. False se já estava no livro. A de uma ordem de
+        câmbio do robô entra por `record_trade`, que confere os números com a ordem.
 
-        Câmbio: a ordem sai inteira, um fill por ordem. Item da vitrine: o anúncio vende aos pedaços
-        e cada `MarketSold` é uma parte (30/11: a 2ª venda de um anúncio de Pedra se perdia); o
-        mesmo push lido duas vezes no mesmo instante não conta. É do robô a ordem de câmbio dele e o
-        anúncio de Pedra dele (`goods`); o anúncio do robô vendido até o fim fecha ali."""
+        Câmbio: cada parte deixa menos na ordem, então o aviso com `remaining` igual ou maior que o
+        de uma venda já gravada é repetido. Item da vitrine: o anúncio vende aos pedaços e cada
+        `MarketSold` é uma parte (30/11: a 2ª venda de um anúncio de Pedra se perdia); o mesmo push
+        lido duas vezes no mesmo instante não conta. É do robô a ordem de câmbio dele e o anúncio de
+        Pedra dele (`goods`); o anúncio do robô vendido até o fim fecha ali."""
         with self._tx() as c:
             robot = c.execute(
                 "SELECT 1 FROM orders WHERE listing_id = ? "
                 "UNION ALL SELECT 1 FROM goods WHERE kind = ? AND game_id = ? LIMIT 1",
                 (listing_id, GOOD_LISTING, listing_id),
             ).fetchone()
-            if kind == EXCHANGE_KIND:
-                seen = c.execute("SELECT 1 FROM fills WHERE listing_id = ?", (listing_id,))
+            if kind == EXCHANGE:
+                seen = c.execute(
+                    "SELECT 1 FROM fills WHERE listing_id = ? "
+                    "AND (remaining IS NULL OR remaining <= ?)",
+                    (listing_id, remaining),
+                )
             else:
                 seen = c.execute(
                     "SELECT 1 FROM fills WHERE listing_id = ? AND quantity = ? AND total = ? "
@@ -641,9 +708,9 @@ class Ledger:
                 return False
             c.execute(
                 "INSERT INTO fills (listing_id, kind, def_id, quantity, currency, total, fee, net, "
-                "robot, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "robot, at, remaining) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (listing_id, kind, def_id, quantity, currency, total, fee, net, int(bool(robot)),
-                 at),
+                 at, remaining if kind == EXCHANGE else None),
             )  # fmt: skip
             good = c.execute(
                 "SELECT quantity FROM goods WHERE kind = ? AND game_id = ? AND status = ?",
@@ -662,6 +729,87 @@ class Ledger:
                          OrderStatus.OPEN.value),
                     )  # fmt: skip
             return True
+
+    def record_trade(
+        self,
+        listing_id: int,
+        def_id: str,
+        quantity: int,
+        currency: str,
+        total: int,
+        fee: int,
+        net: int,
+        remaining: int,
+        at: float,
+    ) -> Trade:
+        """Um aviso de venda (`MarketSold`) de ordem de câmbio, na unidade do jogo: na venda,
+        `quantity` são os 💎 e `total` o ouro; na compra, o contrário. `remaining` é o que ainda
+        está na ordem, na unidade de `quantity`.
+
+        `remaining` só diminui, então é ele que separa o aviso repetido de outra parte do mesmo
+        tamanho. O aviso só entra se fecha com o que o livro já tem: um "acabou" cujas partes não
+        somam a ordem (uma se perdeu) espera "Minhas vendas" dizer quanto saiu."""
+        with self._lock:
+            c = self._conn
+            row = c.execute("SELECT * FROM orders WHERE listing_id = ?", (listing_id,)).fetchone()
+            if row is not None:
+                if row["status"] == OrderStatus.SOLD.value:
+                    return Trade.SEEN
+                offered, asked = _sides(row)
+                done, paid, lowest = _parts(c, listing_id)
+                if lowest is not None and remaining >= lowest:
+                    return Trade.SEEN
+                fits = (
+                    done + quantity == offered
+                    if remaining == 0
+                    else done + quantity + remaining <= offered and paid + total < asked
+                )
+                if row["status"] != OrderStatus.OPEN.value or min(quantity, total) <= 0 or not fits:
+                    return Trade.UNCLEAR
+            if not self.record_fill(listing_id, EXCHANGE, def_id, quantity, currency, total, fee,
+                                    net, at, remaining):  # fmt: skip
+                return Trade.SEEN
+        return Trade.PART if remaining else Trade.WHOLE
+
+    def record_progress(
+        self, listing_id: int, sold: int, got: int, at: float, rest: tuple[int, int] = (0, 0)
+    ) -> Trade:
+        """Quanto a ordem aberta do robô já trocou ao todo, pelo que o jogo mostra ("Minhas vendas":
+        `sold_quantity` e `sold_total`, na unidade dele, e `rest`, a quantidade e o total do que
+        ainda está nela).
+        O que passa dos avisos gravados é parte cujo aviso se perdeu, e entra agora. Lista mais
+        velha que os avisos não desfaz nada.
+
+        `rest` acerta o total do que falta quando só ele mudou no jogo (o "Baixar preço" de 28/12, à
+        mão): é por ele que o cancelamento acha a linha e que a recompra sabe quanto a venda
+        rendeu."""
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM orders WHERE listing_id = ? AND status = ?",
+                            (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
+            if row is None:
+                return Trade.SEEN
+            offered, asked = _sides(row)
+            done, paid, _ = _parts(c, listing_id)
+            if sold < done:
+                return Trade.SEEN
+            if sold >= offered:
+                return Trade.WHOLE
+            extra = sold - done
+            if extra:
+                total = got - paid if got > paid else max(1, extra * asked // offered)
+                currency = GOLD if row["side"] == "venda" else DIAMOND
+                c.execute(
+                    "INSERT INTO fills (listing_id, kind, def_id, quantity, currency, total, fee, "
+                    "net, robot, at, remaining) VALUES (?, ?, '', ?, ?, ?, 0, ?, 1, ?, ?)",
+                    (listing_id, EXCHANGE, extra, currency, total, total, at, offered - sold),
+                )  # fmt: skip
+                paid += total
+            left, total_left = rest
+            if total_left > 0 and sold + left == offered and paid + total_left != asked:
+                column = "gold" if row["side"] == "venda" else "diamonds"
+                c.execute(f"UPDATE orders SET {column} = ? WHERE listing_id = ?",  # noqa: S608
+                          (paid + total_left, listing_id))  # fmt: skip
+            return Trade.PART if extra else Trade.SEEN
 
     def unbooked_parts(
         self, listing_id: int, parts: Sequence[SalePart]
@@ -717,12 +865,12 @@ class Ledger:
     # --- ordens do robô e o ciclo dos lotes -----------------------------------------------------
 
     def open_orders(self) -> list[Order]:
-        rows = self._query("SELECT * FROM orders WHERE status = ? ORDER BY listing_id",
+        rows = self._query(f"{ORDERS} WHERE o.status = ? ORDER BY o.listing_id",
                            (OrderStatus.OPEN.value,))  # fmt: skip
         return [_order(r) for r in rows]
 
     def order(self, listing_id: int) -> Order | None:
-        rows = self._query("SELECT * FROM orders WHERE listing_id = ?", (listing_id,))
+        rows = self._query(f"{ORDERS} WHERE o.listing_id = ?", (listing_id,))
         return _order(rows[0]) if rows else None
 
     def record_post(
@@ -799,44 +947,85 @@ class Ledger:
                             (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
             if row is None:
                 return None
-            order = _order(row)
-            unit = order.gold // order.diamonds
+            side = str(row["side"])
             c.execute("UPDATE orders SET status = ?, closed_at = ? WHERE listing_id = ?",
                       (OrderStatus.SOLD.value, at, listing_id))  # fmt: skip
-            lot = self._lot_row(c, order.lot_id)
-            if lot is None:
-                return order.side
-            if order.side == "venda":
-                cost = int(lot["cost_unit"] or unit)
-                c.execute(
-                    "INSERT INTO cycles (lot_id, diamonds, buy_unit, sell_unit, profit_gold, "
-                    "pivot, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (lot["id"], order.diamonds, cost, unit, (unit - cost) * order.diamonds,
-                     int(order.pivot), at),
-                )  # fmt: skip
-                c.execute(
-                    "UPDATE lots SET state = ?, sale_unit = ?, listing_id = NULL, "
-                    "flag_since = NULL, updated_at = ? WHERE id = ?",
-                    (LotState.BUYING.value, unit, at, lot["id"]),
-                )
-            else:
-                kept = min(order.diamonds, int(lot["diamonds"]))
-                credit = 0
-                if crystal_profit and lot["sale_unit"] is not None:
-                    budget = int(lot["sale_unit"]) * int(lot["diamonds"]) + int(lot["credit_gold"])
-                    credit = max(0, budget - order.gold)
-                elif (crystal_profit and lot["origin"] == PROFIT_BUY_ORIGIN
-                      and lot["sale_unit"] is None):  # fmt: skip
-                    # A compra do lucro em cristal encheu: o ouro dela sai do crédito dos lotes.
-                    self._spend_credit(c, order.gold, int(lot["id"]), at)
-                c.execute(
-                    "UPDATE lots SET state = ?, diamonds = ?, cost_unit = ?, credit_gold = ?, "
-                    "listing_id = NULL, flag_since = NULL, updated_at = ? WHERE id = ?",
-                    (LotState.STOCK.value, kept, unit, credit, at, lot["id"]),
-                )
-                if order.diamonds > kept:
-                    self._add_profit_crystal(c, order.diamonds - kept, unit, at)
-            return order.side
+            lot = self._lot_row(c, row["lot_id"])
+            if lot is not None:
+                self._settle(c, lot, side, int(row["diamonds"]), int(row["gold"]),
+                             bool(row["pivot"]), at, crystal_profit)  # fmt: skip
+            return side
+
+    def _settle(
+        self, c: sqlite3.Connection, lot: sqlite3.Row, side: str, diamonds: int, gold: int,
+        pivot: bool, at: float, crystal_profit: bool,
+    ) -> None:  # fmt: skip
+        """O lote depois que `diamonds`💎 dele foram trocados por `gold`: a venda fecha o ciclo e
+        espera a recompra; a compra volta ao estoque."""
+        unit = gold // diamonds
+        if side == "venda":
+            cost = int(lot["cost_unit"] or unit)
+            c.execute(
+                "INSERT INTO cycles (lot_id, diamonds, buy_unit, sell_unit, profit_gold, "
+                "pivot, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (lot["id"], diamonds, cost, unit, (unit - cost) * diamonds, int(pivot), at),
+            )
+            c.execute(
+                "UPDATE lots SET state = ?, sale_unit = ?, listing_id = NULL, "
+                "flag_since = NULL, updated_at = ? WHERE id = ?",
+                (LotState.BUYING.value, unit, at, lot["id"]),
+            )
+            return
+        kept = min(diamonds, int(lot["diamonds"]))
+        credit = 0
+        if crystal_profit and lot["sale_unit"] is not None:
+            budget = int(lot["sale_unit"]) * int(lot["diamonds"]) + int(lot["credit_gold"])
+            credit = max(0, budget - gold)
+        elif crystal_profit and lot["origin"] == PROFIT_BUY_ORIGIN and lot["sale_unit"] is None:
+            # A compra do lucro em cristal encheu: o ouro dela sai do crédito dos lotes.
+            self._spend_credit(c, gold, int(lot["id"]), at)
+        c.execute(
+            "UPDATE lots SET state = ?, diamonds = ?, cost_unit = ?, credit_gold = ?, "
+            "listing_id = NULL, flag_since = NULL, updated_at = ? WHERE id = ?",
+            (LotState.STOCK.value, kept, unit, credit, at, lot["id"]),
+        )
+        if diamonds > kept:
+            self._add_profit_crystal(c, diamonds - kept, unit, at)
+
+    def _settle_part(
+        self, c: sqlite3.Connection, order: sqlite3.Row, lot: sqlite3.Row, at: float,
+        crystal_profit: bool,
+    ) -> sqlite3.Row | None:  # fmt: skip
+        """A ordem acabou com uma parte trocada: a parte sai do lote para um lote novo, que fecha
+        como vendido ou comprado pelos números dela. Devolve o lote com o resto, que fica com o id
+        (a repostagem aponta para ele) e com o crédito, como em `_join_lots`; None se não sobrou
+        nada nele."""
+        done, paid, _ = _parts(c, int(order["listing_id"]))
+        if not done:
+            return lot
+        side = str(order["side"])
+        diamonds, gold = (done, paid) if side == "venda" else (paid, done)
+        pivot = bool(order["pivot"])
+        if diamonds >= int(lot["diamonds"]):
+            self._settle(c, lot, side, diamonds, gold, pivot, at, crystal_profit)
+            return None
+        # A compra com ouro novo mantém a origem: é ela que diz se foi a do lucro em cristal.
+        fresh = lot["sale_unit"] is None and lot["cost_unit"] is None
+        origin = lot["origin"] if fresh else f"parte do lote {lot['id']}"
+        cur = c.execute(
+            "INSERT INTO lots (diamonds, state, cost_unit, sale_unit, origin, opened_at, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (diamonds, lot["state"], lot["cost_unit"], lot["sale_unit"], origin, at, at),
+        )
+        part = self._lot_row(c, cur.lastrowid)
+        assert part is not None
+        self._settle(c, part, side, diamonds, gold, pivot, at, crystal_profit)
+        if fresh:  # o lote da ordem vai sumir (nunca teve cristal): ela fica com o que comprou
+            c.execute("UPDATE orders SET lot_id = ? WHERE listing_id = ?",
+                      (part["id"], order["listing_id"]))  # fmt: skip
+        c.execute("UPDATE lots SET diamonds = diamonds - ?, updated_at = ? WHERE id = ?",
+                  (diamonds, at, lot["id"]))  # fmt: skip
+        return self._lot_row(c, lot["id"])
 
     @staticmethod
     def _spend_credit(c: sqlite3.Connection, gold: int, skip: int, at: float) -> int:
@@ -969,21 +1158,24 @@ class Ledger:
             return int(row["n"]) if row["origin"] == PROFIT_BUY_ORIGIN else 0
         return max(0, int(row["gain"]))
 
-    def record_closed(self, listing_id: int, at: float) -> bool:
+    def record_closed(self, listing_id: int, at: float, crystal_profit: bool = False) -> bool:
         """Cancelada ou vencida: o lote volta (venda -> estoque; recompra -> esperando; compra
-        com ouro novo -> some, porque nunca teve cristal)."""
+        com ouro novo -> some, porque nunca teve cristal). A que já tinha trocado uma parte fecha a
+        parte antes (`_settle_part`), com o `crystal_profit` de `record_sold`, e só o resto
+        volta."""
         with self._tx() as c:
             row = c.execute("SELECT * FROM orders WHERE listing_id = ? AND status = ?",
                             (listing_id, OrderStatus.OPEN.value)).fetchone()  # fmt: skip
             if row is None:
                 return False
-            order = _order(row)
             c.execute("UPDATE orders SET status = ?, closed_at = ? WHERE listing_id = ?",
                       (OrderStatus.CLOSED.value, at, listing_id))  # fmt: skip
-            lot = self._lot_row(c, order.lot_id)
+            lot = self._lot_row(c, row["lot_id"])
+            if lot is not None:
+                lot = self._settle_part(c, row, lot, at, crystal_profit)
             if lot is None:
                 return True
-            if order.side == "venda":
+            if row["side"] == "venda":
                 c.execute("UPDATE lots SET state = ?, listing_id = NULL, updated_at = ? "
                           "WHERE id = ?", (LotState.STOCK.value, at, lot["id"]))  # fmt: skip
             elif lot["sale_unit"] is None and lot["cost_unit"] is None:
@@ -1257,50 +1449,38 @@ class Ledger:
                 for r in rows]  # fmt: skip
 
     def exchange_result(self, now: float, days: Sequence[int] = (1, 7)) -> ExchangeResult:
-        """O que o câmbio do robô deixou na conta, nas duas moedas (25/12). Só as ordens dele que o
-        jogo encheu: 💎 comprado menos vendido, ouro recebido menos pago. O que o dono gasta ou põe
-        por fora não entra. Difere de `profit`, que conta o ouro da volta já na venda, antes de
-        recomprar, e não vê o que virou 💎."""
+        """O que o câmbio do robô deixou na conta, nas duas moedas (25/12). Só o que o jogo encheu
+        das ordens dele, com as partes das que seguem abertas ou fecharam sem encher: 💎 comprado
+        menos vendido, ouro recebido menos pago. O que o dono gasta ou põe por fora não entra.
+        Difere de `profit`, que conta o ouro da volta já na venda, antes de recomprar, e não vê o
+        que virou 💎."""
 
         def net(since: float) -> tuple[int, int]:
-            row = self._query(
-                "SELECT COALESCE(SUM(CASE side WHEN 'compra' THEN diamonds ELSE -diamonds END), 0) "
-                "AS diamonds, "
-                "COALESCE(SUM(CASE side WHEN 'compra' THEN -gold ELSE gold END), 0) AS gold "
-                "FROM orders WHERE status = ? AND side IN ('compra', 'venda') AND closed_at >= ?",
-                (OrderStatus.SOLD.value, since),
-            )[0]
+            row = self._query(TRADED, (since,))[0]
             return int(row["diamonds"]), int(row["gold"])
 
-        first = self._query("SELECT MIN(closed_at) AS at FROM orders WHERE status = ? AND side IN "
-                            "('compra', 'venda')", (OrderStatus.SOLD.value,))[0]  # fmt: skip
+        first = self._query(TRADED, (0.0,))[0]["first"]
         price = self._query("SELECT at, best_ask, best_bid FROM prices WHERE best_ask IS NOT NULL "
                             "AND best_bid IS NOT NULL ORDER BY at DESC LIMIT 1")  # fmt: skip
-        waiting = self._query(
-            "SELECT COALESCE(SUM(diamonds), 0) AS diamonds, "
-            "COALESCE(SUM(diamonds * sale_unit), 0) AS gold "
-            "FROM lots WHERE state = ? AND sale_unit IS NOT NULL",
-            (LotState.BUYING.value,),
-        )[0]
-        selling = self._query("SELECT COALESCE(SUM(diamonds), 0) AS n FROM orders WHERE status = ? "
-                              "AND side = 'venda'", (OrderStatus.OPEN.value,))[0]  # fmt: skip
-        buying = self._query(
-            "SELECT COALESCE(SUM(o.diamonds), 0) AS diamonds, COALESCE(SUM(o.gold), 0) AS gold "
-            "FROM orders o JOIN lots l ON l.id = o.lot_id "
-            "WHERE o.status = ? AND o.side = 'compra' AND l.sale_unit IS NULL AND l.origin != ?",
-            (OrderStatus.OPEN.value, PROFIT_BUY_ORIGIN),
-        )[0]
-        credit = self._query("SELECT COALESCE(SUM(credit_gold), 0) AS n FROM lots")[0]
+        lots, orders = self.lots(), self.open_orders()
+        # Vendido que espera a recompra: o que falta das recompras e a parte vendida das ordens de
+        # venda ainda abertas (só é recomprada quando a ordem acabar).
+        waiting = [(lot.open_diamonds, lot.open_diamonds * lot.sale_unit) for lot in lots
+                   if lot.state is LotState.BUYING and lot.sale_unit is not None]  # fmt: skip
+        waiting += [(lot.traded, lot.traded_gold) for lot in lots if lot.state is LotState.SELLING]
+        fresh = {lot.id for lot in lots
+                 if lot.sale_unit is None and lot.origin != PROFIT_BUY_ORIGIN}  # fmt: skip
+        buying = [o for o in orders if o.side == "compra" and o.lot_id in fresh]
         return ExchangeResult(
-            since=None if first["at"] is None else float(first["at"]),
+            since=None if first is None else float(first),
             price=(int(price[0]["best_ask"]) + int(price[0]["best_bid"])) // 2 if price else None,
             periods=(*((d, *net(now - d * 86_400)) for d in days), (None, *net(0.0))),
-            waiting_diamonds=int(waiting["diamonds"]),
-            waiting_gold=int(waiting["gold"]),
-            selling_diamonds=int(selling["n"]),
-            buying_diamonds=int(buying["diamonds"]),
-            buying_gold=int(buying["gold"]),
-            credit_gold=int(credit["n"]),
+            waiting_diamonds=sum(n for n, _ in waiting),
+            waiting_gold=sum(gold for _, gold in waiting),
+            selling_diamonds=sum(o.diamonds for o in orders if o.side == "venda"),
+            buying_diamonds=sum(o.diamonds for o in buying),
+            buying_gold=sum(o.gold for o in buying),
+            credit_gold=sum(lot.credit_gold for lot in lots),
         )
 
     def profit(self) -> dict[str, int]:
@@ -1320,10 +1500,12 @@ class Ledger:
         return [dict(r) for r in rows]
 
     def robot_fill_times(self, since: float) -> list[float]:
-        """Hora de cada fill de câmbio do robô desde `since` (gatilho de varredura do cérebro)."""
+        """Hora da última venda de cada ordem de câmbio do robô desde `since` (gatilho de varredura
+        do cérebro). Uma por ordem: as partes de uma só não são várias ordens enchendo."""
         rows = self._query(
-            "SELECT at FROM fills WHERE robot = 1 AND kind = ? AND at >= ? ORDER BY at LIMIT 200",
-            (EXCHANGE_KIND, since),
+            "SELECT MAX(at) AS at FROM fills WHERE robot = 1 AND kind = ? AND at >= ? "
+            "GROUP BY listing_id ORDER BY at LIMIT 200",
+            (EXCHANGE, since),
         )
         return [float(r["at"]) for r in rows]
 
@@ -1490,7 +1672,7 @@ def _llm_row(r: sqlite3.Row) -> dict[str, Any]:
     return item
 
 
-def _lot(r: sqlite3.Row) -> Lot:
+def _lot(r: sqlite3.Row, order: Order | None = None) -> Lot:
     return Lot(
         id=int(r["id"]),
         diamonds=int(r["diamonds"]),
@@ -1503,17 +1685,46 @@ def _lot(r: sqlite3.Row) -> Lot:
         opened_at=float(r["opened_at"]),
         updated_at=float(r["updated_at"]),
         credit_gold=int(r["credit_gold"] or 0),
+        traded=0 if order is None else order.traded_diamonds,
+        traded_gold=0 if order is None else order.traded_gold,
     )
 
 
+def _sides(row: sqlite3.Row) -> tuple[int, int]:
+    """(quantidade, total) da ordem inteira na unidade do anúncio do jogo."""
+    diamonds, gold = int(row["diamonds"]), int(row["gold"])
+    return (diamonds, gold) if row["side"] == "venda" else (gold, diamonds)
+
+
+def _parts(c: sqlite3.Connection, listing_id: int) -> tuple[int, int, int | None]:
+    """(quantidade, total, o que restava depois da última) das partes já gravadas da ordem."""
+    row = c.execute(
+        "SELECT COALESCE(SUM(quantity), 0) AS sold, COALESCE(SUM(total), 0) AS got, "
+        "MIN(remaining) AS lowest FROM fills WHERE listing_id = ? AND remaining > 0",
+        (listing_id,),
+    ).fetchone()
+    lowest = row["lowest"]
+    return int(row["sold"]), int(row["got"]), None if lowest is None else int(lowest)
+
+
 def _order(r: sqlite3.Row) -> Order:
+    """Uma linha de `ORDERS`."""
+    status, side = OrderStatus(r["status"]), str(r["side"])
+    parts = (int(r["sold"] or 0), int(r["got"] or 0))
+    diamonds, gold = parts if side == "venda" else parts[::-1]
+    if status is OrderStatus.SOLD:
+        diamonds = gold = 0
     return Order(
         listing_id=int(r["listing_id"]),
-        side=str(r["side"]),
-        diamonds=int(r["diamonds"]),
-        gold=int(r["gold"]),
+        side=side,
+        # Uma ordem que o livro tem aberta nunca vale 0 (o preço divide por isto), venha o que vier
+        # nos avisos.
+        diamonds=max(1, int(r["diamonds"]) - diamonds),
+        gold=max(1, int(r["gold"]) - gold),
+        traded_diamonds=diamonds,
+        traded_gold=gold,
         lot_id=None if r["lot_id"] is None else int(r["lot_id"]),
-        status=OrderStatus(r["status"]),
+        status=status,
         created_ms=int(r["created_ms"] or 0),
         expires_ms=int(r["expires_ms"] or 0),
         pivot=bool(r["pivot"]),

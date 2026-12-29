@@ -588,7 +588,7 @@ class BrainRunner:
             "lotes": [
                 {
                     "id": lot.id,
-                    "cristal": lot.diamonds,
+                    "cristal": lot.open_diamonds,
                     "estado": lot.state.value,
                     "custo": lot.cost_unit,
                     "vendido_a": lot.sale_unit,
