@@ -53,28 +53,29 @@ def test_script_sources_have_no_invalid_escapes(module: object) -> None:
         compile(source, str(path), "exec")
 
 
-def test_fx_quality_script_only_touches_the_game_origin(tmp_path: Path) -> None:
-    from app.game import fx_quality_script
+def test_the_game_options_only_touch_the_game_origin(tmp_path: Path) -> None:
+    from app.game import LIGHT_OPTIONS, options_script
 
-    script = fx_quality_script("https://levelingidle2d.com.br/jogar", "baixo")
-    assert '=== "levelingidle2d.com.br"' in script
-    assert "'leveling.fx-quality', \"baixo\"" in script
+    # As opções que o jogo lê ao carregar: janelas sem animação e fusão sem animação (29/12).
+    assert LIGHT_OPTIONS == {"leveling.menuAnimations": "0", "leveling.fusaoSemAnimacao": "1"}
+    options = {**LIGHT_OPTIONS, "leveling.fx-quality": "baixo"}
+    script = options_script("https://levelingidle2d.com.br/jogar", options)
     if NODE is None:
         return
     # Roda no node com um location/localStorage de mentira: grava na origem do jogo e só nela.
-    for host, expected in (("levelingidle2d.com.br", "baixo"), ("accounts.google.com", "null")):
+    for host, expected in (("levelingidle2d.com.br", options), ("accounts.google.com", {})):
         source = tmp_path / f"{host}.js"
         source.write_text(
             "const store = {}; globalThis.localStorage = {setItem: (k, v) => { store[k] = v; }};\n"
             f"globalThis.location = {{hostname: '{host}'}};\n{script}\n"
-            "console.log(store['leveling.fx-quality'] ?? 'null');\n",
+            "console.log(JSON.stringify(store));\n",
             encoding="utf-8",
         )
         result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
             [str(NODE), str(source)], capture_output=True, text=True, timeout=30
         )
         assert result.returncode == 0, result.stderr[-800:]
-        assert result.stdout.strip() == expected
+        assert json.loads(result.stdout) == expected
 
 
 # DOM mínimo para os modais (o jogo monta `.slModal.<classe>` > `h3.slModalTitle`, `.slModalBody`,

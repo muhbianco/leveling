@@ -148,7 +148,8 @@ def test_the_altar_fuses_exactly_the_three_cards_asked(tmp_path: Path) -> None:
         # O jogo põe no altar outra carta que não a clicada.
         ("state.other = true; bag[0].qty = 2;", {}, "altar_diferente"),
         ("state.blocked = 'Bolsa cheia: libere 1 espaço';", {}, "sem_fundir"),
-        ("", {"until": START_MS + 900}, "prazo"),
+        ("", {"until": START_MS - 1}, "prazo"),
+        ("", {"until": START_MS + 700}, "prazo"),  # acaba com as três no altar
     ],
 )
 def test_an_altar_that_is_not_the_one_asked_never_fuses(

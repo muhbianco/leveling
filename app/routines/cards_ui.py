@@ -62,6 +62,9 @@ PASSES_EVERY_S = 600.0
 # Trecho comum: o livro, as abas, as folhas e a leitura de uma carta (precisa de `until` no escopo).
 _COMMON = r"""
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Espera completar `ms` desde `from`. Com a CPU da hel1 no teto cada espera custa um quadro
+  // inteiro do jogo (0,7 s ou mais), e o prazo muitas vezes já passou.
+  const since = async (from, ms) => { const left = from + ms - Date.now(); if (left > 0) await sl(left); };
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const late = () => !!until && Date.now() > until;
   // O que faltou porque o prazo acabou no meio da procura é "prazo", não falta.
@@ -192,20 +195,29 @@ _COMMON = r"""
     b.click();
     return waitFor(() => pageNow().n !== was, 3000);
   };
-  // Passa por todas as folhas, da primeira à última; `fn` que devolve algo para a volta. No fim,
-  // `full` diz se chegou mesmo à última (ou ao que procurava).
+  // Passa por todas as folhas a partir da aberta: vai até a ponta mais perto e volta até a outra,
+  // sem ler duas vezes a mesma. `fn` que devolve algo para a volta. Com `inOrder`, volta à primeira
+  // antes de ler (as sombras: de duas da mesma espécie vale a primeira do jogo). No fim, `full` diz
+  // se passou por todas (ou achou o que procurava).
   let full = true;
-  const everyPage = async (fn) => {
+  const everyPage = async (fn, inOrder = false) => {
     full = false;
-    for (let i = 0; i < 300 && pageNow().n > 1; i += 1) {
+    for (let i = 0; inOrder && i < 300 && pageNow().n > 1; i += 1) {
       if (late() || !(await turn(-1))) return null;
     }
-    for (let i = 0; i < 300 && !late(); i += 1) {
-      const got = await fn();
-      if (got) { full = true; return got; }
+    const seen = new Set();
+    const first = pageNow();
+    let step = first.n - 1 <= first.of - first.n ? -1 : 1;
+    for (let i = 0; i < 600 && !late(); i += 1) {
       const p = pageNow();
-      if (p.n >= p.of) { full = true; return null; }
-      if (!(await turn(1))) return null;
+      if (!seen.has(p.n)) {
+        seen.add(p.n);
+        const got = await fn();
+        if (got) { full = true; return got; }
+      }
+      if (seen.size >= pageNow().of) { full = true; return null; }
+      if (step < 0 ? p.n <= 1 : p.n >= p.of) step = -step;
+      if (!(await turn(step))) return null;
     }
     return null;
   };
@@ -312,7 +324,7 @@ _SHADOWS = r"""
   const findShadow = (species) => everyPage(async () => {
     const t = tileNow(species);
     return t && (await focus(t)) && stageName() === species ? true : null;
-  });
+  }, true);
 """
 
 # Trecho do altar: os três lugares, limpar e a garantia da passagem.
@@ -328,8 +340,7 @@ _ALTAR = r"""
   // Clicar na principal limpa o altar inteiro. O jogo ignora a escolha seguinte por 250 ms.
   const clear = async () => {
     const h = slots().head;
-    if (h) { touch(h); await waitFor(() => !slots().head, 2000); }
-    await sl(300);
+    if (h) { touch(h); await waitFor(() => !slots().head, 2000); await sl(300); }
     return !slots().head && !slots().mats.length;
   };
   // A Fusão na raiz, sem animação nem folha por cima, com o altar limpo e a lista sem filtro.
@@ -354,8 +365,10 @@ _ALTAR = r"""
     const count = () => { const s = slots(); return (s.head ? 1 : 0) + s.mats.length; };
     const n = count();
     if (!touch(c)) return false;
-    const ok = await waitFor(() => count() === n + 1, 2000);
-    await sl(300);
+    const at = Date.now();  // o jogo muda o altar no próprio clique e ignora o próximo por 250 ms
+    const quick = count() === n + 1;
+    const ok = quick || await waitFor(() => count() === n + 1, 2000);
+    await since(quick ? at : Date.now(), 300);
     return ok && count() === n + 1;
   };
   // Com o altar cheio, a página da direita: a chance, a passagem e a tentativa ("Tentativa 5 de 10.
@@ -436,7 +449,7 @@ READ_JS = (
       });
     }
     return null;
-  });
+  }, true);
   if (missed) return {ok: false, why: missed};
   if (!full) return {ok: false, why: miss('lista_incompleta')};
   await restore();
@@ -536,7 +549,7 @@ AREAS_JS = (
         i -= 1;
       }
     }
-    if (nv > 0) areas[name] = nv;
+    if (nv > 0 || !late()) areas[name] = Math.max(0, nv);  // 0 = procurou e o álbum não mostra
   }
   write('');
   await sl(400);
@@ -879,12 +892,13 @@ class CardsUI:
         return Read(result, shadows, free, passes)
 
     async def areas(self, names: list[str]) -> tuple[Result, dict[str, int]]:
+        """O nível da área das espécies que deu tempo de procurar; 0 = o álbum não mostra."""
         raw = await self._run(AREAS_JS, {"names": names})
         result = _result(raw)
         found: dict[str, int] = {}
         if result.ok and isinstance(raw, dict) and isinstance(raw.get("areas"), dict):
             for name, level in raw["areas"].items():
-                if _int(level) > 0:
+                if _int(level) >= 0:
                     found[str(name)] = level
         return result, found
 

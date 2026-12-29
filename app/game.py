@@ -22,7 +22,7 @@ import logging
 import re
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -99,6 +99,11 @@ LOGIN_USER = "#slAuth-username"
 LOGIN_PASSWORD = "#slAuth-password"  # noqa: S105 (seletor)
 LOGIN_SUBMIT = "#slAuthForm button[type=submit]"
 
+# Opções do próprio jogo que deixam a tela mais leve (cliente de 28/12): as janelas aparecem
+# prontas, sem animação nem GIF, e a fusão das cartas mostra só o resultado (dono, 29/12: "existe
+# uma flag no jogo agora pra cancelar a animação da fusão"). Valem só neste navegador.
+LIGHT_OPTIONS = {"leveling.menuAnimations": "0", "leveling.fusaoSemAnimacao": "1"}
+
 # Os textos do jogo: um arquivo por assunto (auth.json, errors.json) até o cliente de 28/12/2026,
 # que junta tudo em core.<hash>.json e panels.<hash>.json (o hash muda a cada build).
 LOCALE_RE = re.compile(r"^/locales/pt-BR/(?:(?:core|panels)\.[0-9a-f]+|auth|errors)\.json$")
@@ -150,14 +155,15 @@ class Driver(Protocol):
     async def screenshot(self) -> bytes | None: ...
 
 
-def fx_quality_script(game_url: str, level: str) -> str:
-    """Script que roda antes do jogo em cada página: grava a qualidade de efeitos que o jogo lê ao
-    carregar (a mesma opção das Configurações). Só na origem do jogo; qualquer outra página passa
-    reto."""
-    host, value = json.dumps(urlsplit(game_url).hostname or ""), json.dumps(level)
+def options_script(game_url: str, options: Mapping[str, str]) -> str:
+    """Script que roda antes do jogo em cada página: grava as opções que o jogo lê ao carregar (as
+    mesmas das Configurações e do altar das cartas). Só na origem do jogo; qualquer outra página
+    passa reto."""
+    host, values = json.dumps(urlsplit(game_url).hostname or ""), json.dumps(dict(options))
     return (
         f"(() => {{ try {{ if (location.hostname === {host}) "
-        f"localStorage.setItem('leveling.fx-quality', {value}); }} catch (e) {{}} }})();"
+        f"for (const [k, v] of Object.entries({values})) localStorage.setItem(k, v); }} "
+        "catch (e) {} })();"
     )
 
 
@@ -265,10 +271,10 @@ class GameDriver:
         self._ctx = ctx
         self._gone = False
         ctx.on("close", self._on_context_close)
+        options = dict(LIGHT_OPTIONS)
         if self._settings.game_fx_quality:
-            await ctx.add_init_script(
-                fx_quality_script(self._settings.game_url, self._settings.game_fx_quality)
-            )
+            options["leveling.fx-quality"] = self._settings.game_fx_quality
+        await ctx.add_init_script(options_script(self._settings.game_url, options))
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         for extra in ctx.pages:
             if extra is not page:

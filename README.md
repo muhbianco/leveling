@@ -246,7 +246,7 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     (dock CAÇADOR → Cartas; o painel virou um livro em 28/12, com "Equipadas" no lugar de "Sombras"). Sombra vazia com carta de ATK livre da espécie: equipa a
     melhor. Com 2 cartas livres da raridade da carta-alvo, de área até 50 níveis abaixo da espécie
     dela (a regra do jogo), tira a carta da sombra, funde (principal e os dois materiais escolhidos
-    pelo keeper, conferidos no altar; a animação é pulada) e põe de volta a que saiu; sem eles,
+    pelo keeper, conferidos no altar; sem animação, pela opção do próprio jogo) e põe de volta a que saiu; sem eles,
     sobe as cartas livres de raridade menor, três a três, com a principal de área que ainda sirva
     de material e os materiais de área mais baixa primeiro. Sem escolha, o alvo é a carta de ATK de
     raridade mais baixa (no empate, a sombra de mais ATK). Cartas livres de espécie com sombra
@@ -668,6 +668,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Sempre sozinho** (dono, 29/11: "nunca em grupo"). Com o dono líder do grupo, o botão
     principal é "Entrar com o grupo" e leva os outros membros junto. A rotina clica em "Entrar
     sozinho" (`.slDgSoloBtn`).
+- **Janelas e fusão sem animação** em todos os slots desde 29/12 (`LIGHT_OPTIONS` em `app/game.py`):
+  as opções "Animações dos menus" desligada e "Fundir sem animação" ligada, do próprio jogo, gravadas
+  só no navegador do keeper.
 - **Efeitos do jogo no "baixo"** em todos os slots (`GAME_FX_QUALITY`, padrão `baixo`; vazio não
   mexe). É a mesma opção das Configurações do jogo e só vale no navegador do keeper. No "alto" (o
   padrão no PC), com duas vagas e as masmorras, o ping foi a 11–25 s em 29/11.

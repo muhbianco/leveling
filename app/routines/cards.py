@@ -156,6 +156,19 @@ def plan(target: Shadow, free: list[Card], areas: dict[str, int],
     return None
 
 
+def spend(free: Iterable[Card], step: Fusion, up: bool) -> list[Card]:
+    """As cartas livres depois da fusão `step` entre livres: os materiais somem sempre; a principal
+    sobe de raridade se deu certo (`up`) e fica como estava se falhou."""
+    left = _units(free)
+    for card in step.materials:
+        left.remove(card)
+    if up:
+        p = step.principal
+        left.remove(p)
+        left.append(Card(p.species, p.rank + 1, p.attr))
+    return left
+
+
 def need_text(target: Shadow, free: list[Card], areas: dict[str, int],
               shadows: list[Shadow]) -> str:  # fmt: skip
     """O que falta para a próxima tentativa do alvo, para o painel."""
@@ -244,6 +257,7 @@ class CardRunner:
         self.active = False
         self._loaded = False
         self._areas: dict[str, int] = {}
+        self._no_area: set[str] = set()  # procuradas nesta sessão e fora do álbum
         # Tentativas do keeper por espécie e raridade: {"Formiga-Soldado": {"3": [tentou, subiu]}}.
         self._tries: dict[str, dict[str, list[int]]] = {}
         # A carta que saiu da sombra e ainda não voltou: {"species", "attr"}.
@@ -447,6 +461,7 @@ class CardRunner:
 
     async def _work(self) -> float:
         await self._set("rodando", "lendo as sombras e as cartas")
+        self._no_area.clear()
         shadows, free = await self._read()
         if shadows is None or free is None:
             return BUSY_RETRY_S
@@ -459,6 +474,10 @@ class CardRunner:
             return BUSY_RETRY_S
         done = ups = 0
         built: dict[int, int] = {}
+        # Reler o livro inteiro depois de cada fusão levava ~70 s com a CPU da hel1 no teto (29/12;
+        # a fusão, 27 s). Entre livres, o que ela gasta e o que ela dá se sabe: a conta fica aqui, e
+        # o altar confere cada carta de novo antes de fundir. Antes de dizer que acabou, relê.
+        counted = False
         while True:
             if not self._flags.flags.cards:
                 # Desligou no painel no meio: a carta da tentativa já voltou (cada fusão termina).
@@ -473,6 +492,12 @@ class CardRunner:
             if not await self._know_areas(target, free):
                 return BUSY_RETRY_S
             step = plan(target, free, self._areas, shadows)
+            if step is None and counted:
+                shadows, free = await self._read()
+                if shadows is None or free is None:
+                    return BUSY_RETRY_S
+                counted = False
+                continue
             if step is None:
                 self.state.need = need_text(target, free, self._areas, shadows)
                 why = f"{target.species}: {self.state.need}"
@@ -488,9 +513,12 @@ class CardRunner:
             ups += fused.up
             if not step.upgrade:
                 built[step.principal.rank] = built.get(step.principal.rank, 0) + 1
+                free, counted = spend(free, step, fused.up), True
+                continue
             shadows, free = await self._read()
             if shadows is None or free is None:
                 return BUSY_RETRY_S
+            counted = False
 
     async def _done(self, shadows: list[Shadow], free: list[Card], why: str) -> float:
         """Nada mais a fundir: a carta que ficou fora da sombra numa tentativa volta antes de a
@@ -513,16 +541,26 @@ class CardRunner:
         return read.shadows, read.free
 
     async def _know_areas(self, target: Shadow, free: list[Card]) -> bool:
-        """O nível da área das espécies em jogo (pela busca do Álbum; gravado, não muda)."""
-        names = sorted({target.species, *(c.species for c in free)} - set(self._areas))
-        if not names:
-            return True
-        result, found = await self._ui.areas(names)
-        if not result.ok:
-            await self._set("erro", f"álbum das cartas: {say(result.why)}")
-            return False
-        self._areas.update(found)
-        await self._save()
+        """O nível da área das espécies em jogo (pela busca do Álbum; gravado, não muda). A que o
+        álbum não mostra é procurada uma vez por sessão: a cada fusão, ela gastava o prazo inteiro
+        da busca de novo (29/12, uns 60 s com a CPU no teto)."""
+        missing = {target.species, *(c.species for c in free)} - set(self._areas) - self._no_area
+        while missing:
+            # A do alvo primeiro: o que não couber no prazo de uma busca fica para a seguinte.
+            names = sorted(missing, key=lambda n: (n != target.species, n))
+            result, found = await self._ui.areas(names)
+            if not result.ok:
+                await self._set("erro", f"álbum das cartas: {say(result.why)}")
+                return False
+            if not found:
+                break  # nem a primeira coube no prazo: segue com as áreas que já tem
+            absent = sorted(n for n, level in found.items() if level <= 0)
+            if absent:
+                logger.info("cards: no area in the album for %s", ", ".join(absent))
+                self._no_area.update(absent)
+            self._areas.update({n: level for n, level in found.items() if level > 0})
+            missing -= set(found)
+            await self._save()
         return True
 
     async def _build(self, step: Fusion) -> Fused | None:

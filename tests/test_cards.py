@@ -147,6 +147,7 @@ class Panel:
     equip_fails: int = 0
     calls: list[str] = field(default_factory=list)
     area_reads: list[list[str]] = field(default_factory=list)
+    areas_per_look: int = 100
 
     async def screen(self) -> Screen:
         return self.screen_seq.pop(0) if self.screen_seq else Screen()
@@ -166,7 +167,8 @@ class Panel:
 
     async def areas(self, names: list[str]) -> tuple[Result, dict[str, int]]:
         self.area_reads.append(names)
-        return Result(True), {n: AREAS[n] for n in names if n in AREAS}
+        shown = names[: self.areas_per_look]  # o prazo de uma busca não alcança todas
+        return Result(True), {n: AREAS.get(n, 0) for n in shown}
 
     async def fuse(self, principal: Card, materials: tuple[Card, Card]) -> Fused:
         need = Counter([principal, *materials])
@@ -334,6 +336,65 @@ async def test_lower_cards_go_up_until_the_try_and_the_chosen_shadow_is_used(
     assert w.panel.free[Card("Rato Sombrio", 2, "ATK")] == 1
     assert "Cartas: 3 fusões nesta olhada (2 subiram): 2 de raras" in events(w)
     assert w.runner.status()["fusions"] == 3 and w.runner.status()["ups"] == 2
+
+
+async def test_the_book_is_not_read_again_after_each_lower_fusion(tmp_path: Path) -> None:
+    # 29/12: reler o livro a cada fusão custava mais que a fusão. A conta das cartas livres fica no
+    # keeper, e o livro é relido só depois da tentativa da sombra e antes de dizer que acabou.
+    free = [Card("Colosso Oco", 2, "DEF", qty=4), Card("Verme Ancestral", 2, "VIDA", qty=5)]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}',
+              outcomes=[False, True, True, True, False])  # fmt: skip
+    await w.runner.tick()
+    steps = [c.split(":")[0] for c in w.panel.calls]
+    # Cinco fusões entre livres ou da sombra, na conta certa: o jogo de mentira recusa carta que
+    # não existe.
+    assert steps.count("fuse") >= 4
+    first = steps.index("fuse")
+    assert steps[:first].count("read") == 1
+    lower = [i for i, c in enumerate(w.panel.calls) if c.startswith("fuse:") and ":2:" in c]
+    assert "read" not in steps[lower[0] : lower[2]]
+    assert steps[-2:] == ["read", "fechar"]  # a última leitura é do jogo, não da conta
+    assert w.runner.status()["state"] == "parado" and not w.flags.flags.cards
+
+
+async def test_a_card_the_count_did_not_know_is_still_used(tmp_path: Path) -> None:
+    # Uma carta que chegou durante o processo: a releitura do fim a encontra e segue fundindo.
+    free = [Card("Colosso Oco", 2, "DEF", qty=3)]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}')
+    fuse = w.panel.fuse
+
+    async def drops(principal: Card, materials: tuple[Card, Card]) -> Any:
+        if not [c for c in w.panel.calls if c.startswith("fuse")]:
+            w.panel.free[Card("Verme Ancestral", 2, "VIDA")] += 3
+        return await fuse(principal, materials)
+
+    w.panel.fuse = drops  # type: ignore[method-assign]
+    await w.runner.tick()
+    fuses = [c for c in w.panel.calls if c.startswith("fuse")]
+    assert fuses[:2] == ["fuse:Colosso Oco:2:ok", "fuse:Verme Ancestral:2:ok"]
+    assert fuses[2].startswith("fuse:Cervo Astral:3")
+
+
+async def test_a_species_out_of_the_album_is_searched_once(tmp_path: Path) -> None:
+    # 29/12: a cada fusão a busca das espécies que o álbum não mostra gastava o prazo de novo (~60 s
+    # dos 97 de cada fusão).
+    free = [Card("Colosso Oco", 2, "DEF", qty=5), Card("Boneco de Neve", 1, "ATK")]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}',
+              outcomes=[False, True])  # fmt: skip
+    await w.runner.tick()
+    assert len([c for c in w.panel.calls if c.startswith("fuse")]) >= 2
+    assert sum("Boneco de Neve" in names for names in w.panel.area_reads) == 1
+
+
+async def test_the_areas_that_did_not_fit_in_one_search_go_in_the_next(tmp_path: Path) -> None:
+    # Com a página lenta o prazo de uma busca cobria poucas espécies: a do alvo vem primeiro, e o
+    # processo não se dá por terminado sem ela.
+    free = [Card("Colosso Oco", 2, "DEF", qty=3), Card("Verme Ancestral", 2, "VIDA", qty=3)]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}',
+              areas_per_look=1)  # fmt: skip
+    await w.runner.tick()
+    assert w.panel.area_reads[0][0] == "Cervo Astral" and len(w.panel.area_reads) == 3
+    assert [c for c in w.panel.calls if c.startswith("fuse")]
 
 
 async def test_an_empty_shadow_gets_the_attack_card_that_dropped(tmp_path: Path) -> None:

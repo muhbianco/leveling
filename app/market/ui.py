@@ -996,8 +996,8 @@ CLAIM_MAIL_JS = (
 # Vitrine (cliente de 28/12, lido em panel-DmN2fkT_.js e na tela em 29/12): agora fica em Comprar
 # (`button.slTab[data-tab="buy"]`) → Vitrine (`button.mkTelaBt[data-tab="showcase"]`). O que mudou:
 # - não há botão de buscar: o jogo busca 350 ms depois da última letra, e só se o texto mudou.
-#   Clicar na aba já aberta também não busca mais. Por isso os filtros (e o texto da busca anterior)
-#   saem sempre antes, senão buscar o mesmo nome duas vezes não traria página nova;
+#   Clicar na aba já aberta também não busca mais. Por isso o mesmo nome duas vezes seguidas passa
+#   pelo texto vazio, senão não traria página nova;
 # - a moeda foi para dentro de "Filtros" (`button.mkFiltroBt`): `.mkSegMoedas` com o texto "Todas" e
 #   os botões com a imagem "Ouro" e "Diamante";
 # - cada filtro ligado vira uma etiqueta na barra (`.mkAtivos button.mkAtivo`; a da moeda tem a
@@ -1013,6 +1013,8 @@ CLAIM_MAIL_JS = (
 # Cada passo espera a resposta do anterior (`.mkGrade[aria-busy]`) e só volta quando a busca pedida
 # terminou na tela: o feed lê toda página que chega, e a atrasada (o mercado inteiro, o nome anterior)
 # passaria por cima da certa. Os cartões do BUY_LISTING_JS também já estão prontos.
+# Só mexe no filtro, na moeda e na ordem que não estiverem certos: cada um traz o mercado inteiro de
+# novo, e com a CPU da hel1 no teto a busca que refazia tudo levava de 15 a 30 s (29/12).
 SEARCH_VITRINE_JS = """async ({name, until}) => {
   const coin = 'Ouro';
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1052,7 +1054,7 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   // Passou do prazo: não clica em mais nada (cada passo daqui manda uma busca ao jogo).
   const late = () => Date.now() > until;
   const calm = async () => {
-    await sl(400);
+    for (const t = Date.now(); !busy() && Date.now() - t < 500;) await sl(50);
     while (busy() && !late()) await sl(100);
   };
   const tooLate = {ok: false, why: 'prazo'};
@@ -1063,11 +1065,11 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   const all = category().find((b) => txt(b) === 'Todos');
   if (all && !all.classList.contains('on')) { all.click(); await calm(); }
   if (late()) return tooLate;
-  const clear = [...w.querySelectorAll('.mkResInfo button.mkLink')].find(vis);
-  if (clear) { clear.click(); await calm(); }
   const chips = () => [...w.querySelectorAll('.mkAtivos button.mkAtivo')].filter(vis);
   const coinOf = (e) => { const i = e.querySelector('img[alt]'); return i ? i.alt : ''; };
   const extra = () => chips().filter((c) => !coinOf(c) || coinOf(c) !== coin);
+  const clear = extra().length ? [...w.querySelectorAll('.mkResInfo button.mkLink')].find(vis) : null;
+  if (clear) { clear.click(); await calm(); }
   for (let k = 0; k < 6 && extra().length && !late(); k += 1) { extra()[0].click(); await calm(); }
   if (late()) return tooLate;
   const coinOn = () => chips().some((c) => coinOf(c) === coin);
@@ -1090,12 +1092,17 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
     await calm();
   }
   const sorted = !!order && order.sel.value === order.opt.value;
+  // O jogo só manda a busca 350 ms depois de digitar, e só se o texto mudou.
+  if (inp.value.trim() === name) {
+    if (Date.now() + 500 > until) return tooLate;
+    setV(inp, '');
+    await calm();
+  }
   // A busca começou: a grade fica ocupada de novo depois do texto. O observador vê a passagem mesmo
   // quando ela dura menos que uma espera daqui (e não a confunde com a busca anterior ainda aberta).
   let started = false;
   const watch = new MutationObserver(() => { if (busy()) started = true; });
   watch.observe(grid, {attributes: true, attributeFilter: ['aria-busy']});
-  // O jogo só manda a busca 350 ms depois de digitar.
   if (Date.now() + 500 > until) return tooLate;
   setV(inp, name);
   while (!(started && !busy()) && Date.now() < until) await sl(100);
