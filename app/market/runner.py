@@ -906,11 +906,16 @@ class MarketRunner:
         for order in orders:
             end = await self._left_game(order.listing_id, order.expires_ms, at, order=order)
             if end is None:
-                continue
-            if end is OrderStatus.SOLD:
-                await self._sold(order.listing_id, at)
+                # Compra que sumiu do jogo e segue aberta no livro: o ouro dela já voltou.
+                if order.side == Side.BID.value and order.listing_id in self._missing:
+                    self._gold_unsure = True
                 continue
             traded = await self._history_trade(order.listing_id)
+            if end is OrderStatus.SOLD:
+                if traded is not None:  # o total de verdade, se o dono baixou o preço
+                    await asyncio.to_thread(self.ledger.settle_total, order.listing_id, *traded)
+                await self._sold(order.listing_id, at)
+                continue
             if traded is None:
                 continue
             await asyncio.to_thread(self.ledger.record_progress, order.listing_id, *traded, at)

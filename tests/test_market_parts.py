@@ -968,6 +968,38 @@ async def test_a_vanished_order_whose_parts_add_up_was_sold(world: World, tmp_pa
         LotState.BUYING, 50)  # fmt: skip
 
 
+async def test_a_vanished_sale_counts_the_total_the_history_shows(
+    world: World, tmp_path: Path
+) -> None:
+    # O dono baixou de 800 para 700 mil com o keeper fora do ar, e ela vendeu: só o Histórico sabe.
+    lot = posted(world)
+    sale_ = replace(history_part(1, 50, world.clock.now), unit_price=700_000, total=35_000_000)
+    await vanish(world, tmp_path, [sale_])
+    assert order_of(world.ledger, REF).status is OrderStatus.SOLD
+    assert lot_of(world.ledger, lot).sale_unit == 700_000
+
+
+async def test_the_gold_of_a_vanished_buy_is_not_free_until_the_book_closes_it(
+    world: World,
+) -> None:
+    # A compra renovada depois de 24 h não aparece entre as encerradas de "Minhas vendas": some, e o
+    # livro só a fecha na 2ª olhada. Até lá, o ouro que voltou é da recompra.
+    lot = posted(world, 10)
+    world.ledger.record_sold(REF, 5.0, True)
+    world.ledger.record_post(REF + 1, "compra", 10, 7_000_000, lot, 0, 0, False, 6.0)
+    world.browser.extra_mine, world.browser.count_active = [], True
+    await world.browser.evaluate(ui.SHOW_TAB_JS, {"name": ui.TAB_EXCHANGE})
+    await reconcile(world)
+    assert REF + 1 in open_by_id(world) and world.runner._gold_unsure
+    # A venda que sumiu não prende ouro nenhum.
+    world.runner._gold_unsure = False
+    world.ledger.record_closed(REF + 1, 7.0)
+    posted(world, 50, ref=REF + 2)
+    world.browser.extra_mine = []
+    await reconcile(world)
+    assert not world.runner._gold_unsure
+
+
 async def test_an_unconfirmed_post_already_traded_in_part_is_adopted(world: World) -> None:
     fifty = next(x for x in world.ledger.lots() if x.diamonds == 50)
     world.runner._uncertain = [
