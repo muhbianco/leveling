@@ -31,7 +31,6 @@ import statistics
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any, Protocol
 
 from playwright.async_api import Error as PlaywrightError
@@ -71,7 +70,7 @@ from app.market.ui import TAB_EXCHANGE, TAB_HISTORY, TAB_MINE, MarketUI, Page, S
 from app.policy import Phase
 from app.reasons import explain, say
 from app.routines.flags import FlagStore
-from app.state import StateStore, utcnow_iso, write_json_atomic
+from app.state import StateStore, utcnow_iso
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +99,9 @@ KEY_HOLD_MAX = materials.KEY_TARGET * materials.KEY_MAX
 KEY_BLIND_S = 2 * 3600.0
 # Quanto tempo o robô deixa de lado o que a tela recusou (cancelar um pedido, comprar um anúncio).
 KEY_SKIP_S = 2 * 3600.0
+# Pedido que não cancelou por algo que passa (jogo lento, limite de ações, pedido que acabou de
+# fechar): a próxima olhada tenta de novo, sem pôr o pedido de lado por `KEY_SKIP_S`.
+TRANSIENT = frozenset({"pedidos_sem_resposta", "prazo", "recusado"})
 # Ordem do livro que não está mais no jogo (25/12): só conta sumida em duas olhadas separadas por
 # isto, e o vencimento só prova alguma coisa com esta folga.
 GONE_GAP_S = 60.0
@@ -127,9 +129,6 @@ GROWTH = 2.0
 # "Minhas vendas" e põe no livro. Folga para a hora de criação e prazo para esquecer.
 ADOPT_SLACK_S = 30.0
 ADOPT_FORGET_S = 600.0
-# Sonda 2: o item que ela escolhe no "Novo pedido" e o que procura na mochila para o "Anunciar".
-PROBE_ORDER_ITEM = "Chave do Ogro Tirano"
-PROBE_SELL_ITEMS = ("Pedra de Encantamento", "Chave do Ogro Tirano", "Chave da Matriarca Tumular")
 
 
 class Slot(Protocol):
@@ -202,7 +201,6 @@ class MarketRunner:
         paused_by: Callable[[], str | None] = lambda: None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        probe_path: Path | None = None,
         rules: ModalRules | None = None,
         knobs: Callable[[float], BrainKnobs] | None = None,
         study: MarketStudy | None = None,
@@ -224,9 +222,7 @@ class MarketRunner:
         self._blocked: str | None = None
         self._failed: str | None = None
         self._cancel_refused: dict[int, tuple[str, float]] = {}
-        # Sonda única dos formulários da F3/F4: roda uma vez, depois de um ciclo ao vivo, e grava
-        # aqui. O arquivo existindo, não roda de novo.
-        self._probe_path = probe_path
+        self._settled_told: set[int] = set()  # fechadas no livro e ativas no jogo, já avisadas
         self._slot_id = slot_id
         self._browser = browser
         self._slot = slot
@@ -464,8 +460,6 @@ class MarketRunner:
             self._materials_at = 0.0  # ligada de novo, olha já no primeiro ciclo
             self.state.materials_notes = [MATERIALS_OFF]
             self.state.materials_info = {}
-        if self.live and self._probe_path is not None and not self._probe_path.exists():
-            await self._probe_forms(self._probe_path)
         # Regra 15: carta no correio ou ordem nova no book = movimento, volta a 2 min; senão dobra.
         # A venda que chegou durante este ciclo já contou aqui: não conta de novo no próximo.
         self._filled_between = False
@@ -477,32 +471,6 @@ class MarketRunner:
             await self._set("ativo", "nada mudou e ordens no lugar; olha de novo em "
                                      f"{_minutes(wait)}")  # fmt: skip
         s.next_read_at = now + wait
-
-    async def _probe_forms(self, path: Path) -> None:
-        """Abre "Novo pedido" e "Anunciar", descreve e fecha sem enviar; grava em `path`."""
-        result: dict[str, Any]
-        try:
-            opened = await self._do("abrir o mercado (sonda)", self._ui.open_market)
-            if not opened.ok:
-                result = {"ok": False, "why": f"mercado: {opened.why}"}
-            else:
-                self._step = "sonda dos formulários"
-                result = await self._ui.probe_forms(PROBE_ORDER_ITEM, list(PROBE_SELL_ITEMS))
-        finally:
-            with contextlib.suppress(PlaywrightError, TimeoutError):
-                await self._ui.close_market()
-        result["at"] = utcnow_iso()
-        await asyncio.to_thread(write_json_atomic, path, result)
-        fields = {}
-        for k in ("pedido", "anuncio"):
-            steps = (result.get(k) or {}).get("steps") or {}
-            fields[k] = len((steps.get("formulario") or {}).get("inputs", []))
-        left = result.get("leftOpen") or []
-        await self._event(
-            f"Mercado: sonda dos formulários gravada (campos {fields or 'nenhum'}"
-            + (f"; ficou aberto: {'; '.join(map(str, left))[:120]}" if left else "")
-            + ")"
-        )
 
     async def _check_mail(self) -> bool:
         """Abre o correio e reivindica tudo. True = veio ouro, 💎, item ou sombra (o mercado mexeu):
@@ -703,7 +671,7 @@ class MarketRunner:
         step = await self._do("aba Histórico", lambda: self._ui.show_tab(TAB_HISTORY))
         if step.why == "sem_aba":
             self._history_off = True
-            await self._event("Estudo do mercado: o jogo não mostrou a aba Histórico; a coleta "
+            await self._event("Estudo do mercado: o jogo não mostrou as Últimas vendas; a coleta "
                               "segue só com o book")  # fmt: skip
             return
         if step.ok and not await self._wait(
@@ -811,10 +779,19 @@ class MarketRunner:
         mine = {x.id: x for x in self.feed.view.mine}
         at = self._clock()
         known = await asyncio.to_thread(self.ledger.known_listings, list(mine))
+        # Ordem que o livro já fechou e segue ativa no jogo: uma parte lida como a ordem inteira
+        # (keeper anterior a 29/12) ou o dono que a renovou. O livro não a segue mais: vai para o
+        # painel como as de fora, e avisa uma vez.
+        settled = await asyncio.to_thread(self.ledger.settled_listings,
+                                          [x.id for x in mine.values() if x.active])  # fmt: skip
+        for ref in sorted(settled - self._settled_told):
+            await self._event(f"Mercado: a ordem {ref} do robô está fechada no livro e segue ativa "
+                              "no jogo: não mexo mais nela (cancele à mão se quiser)")  # fmt: skip
+        self._settled_told = settled
         untracked = []
         for x in mine.values():
             exchange = _exchange(x)
-            if x.active and exchange is not None and x.id not in known:
+            if x.active and exchange is not None and (x.id not in known or x.id in settled):
                 untracked.append({"id": x.id, "side": exchange.side.value,
                                   "diamonds": exchange.diamonds,
                                   "unit": exchange.gold // max(1, exchange.diamonds)})  # fmt: skip
@@ -1293,7 +1270,8 @@ class MarketRunner:
                 if result is STOP:
                     break  # resultado incerto: o próximo ciclo lê e reconcilia antes de agir
                 if result is SKIP:
-                    # A tela recusou antes de clicar: nada mudou no jogo; segue o resto.
+                    # Nada mudou no jogo (a tela ou o jogo recusou), ou o que mudou é só desta
+                    # ordem: o que dependia dela cai, e o resto segue.
                     if action.kind is engine.Kind.CANCEL and action.listing_id is not None:
                         failed.add(action.listing_id)
                     continue
@@ -1320,10 +1298,14 @@ class MarketRunner:
             self._uncertain.append(attempt)  # o clique pode ter chegado ao jogo
             raise
         if not step.ok:
-            # O script recusa antes do clique em "Anunciar" (cotação, prazo, formulário).
+            # O script recusa antes do clique em "Anunciar" (cotação, prazo, formulário), ou o jogo
+            # recusou por escrito. "Calma" é o limite dele de anúncios seguidos: insistir não passa.
             await self._event(
                 f"Mercado: não postei: {say(step.why, step.detail)}: {_describe(action)}"
             )
+            if _rate_limited(step):
+                self._activity = True  # volta em 2 min para postar o que faltou
+                return STOP
             return SKIP
         created = await self._wait_created(selling, action.diamonds, action.gold)
         if created is None:
@@ -1399,17 +1381,28 @@ class MarketRunner:
         selling = order.side == Side.ASK.value
         # Ordens do robô com os mesmos números não se distinguem na tela (29/11): cancela uma
         # delas e o livro registra a que o jogo confirmar.
-        key = (order.side, order.diamonds, order.gold)
+        # 28/12: a linha é achada pelo tamanho com que a ordem foi criada, ao mesmo preço; uma que
+        # já trocou uma parte também pode ser ela, então conta a do robô que resta com o mesmo
+        # ou menos.
+        key = (order.side, order.offered, order.gold // order.diamonds)
         twins = [o for o in orders.values()
-                 if (o.side, o.diamonds, o.gold) == key
+                 if (o.side, o.offered, o.gold // o.diamonds) == key
+                 and o.diamonds <= order.diamonds
                  and o.listing_id not in self._missing]  # fmt: skip
         ids = {o.listing_id for o in twins}
         self._canceled -= ids
         asked = self._clock()
-        step = await self._do(
-            f"cancelar a ordem {order.listing_id}",
-            lambda: self._ui.cancel_exchange(selling, order.diamonds, order.gold, len(twins)),
-        )
+        if self._foreign_twin(key):
+            # Uma ordem do dono igual: a tela não diz de quem é a linha, e a do robô pode ter
+            # acabado agora. Não escolhe.
+            step = StepResult(False, "ambigua")
+        else:
+            step = await self._do(
+                f"cancelar a ordem {order.listing_id}",
+                lambda: self._ui.cancel_exchange(
+                    selling, order.diamonds, order.gold, order.offered, len(twins)
+                ),
+            )
         if not step.ok:
             # O motor pede de novo a cada olhada: a mesma recusa da mesma ordem avisa uma vez a cada
             # 2 h. A que para as ações da olhada (incerta) avisa sempre.
@@ -1418,7 +1411,7 @@ class MarketRunner:
             if stop or why != step.why or now - told_at >= CANCEL_WARN_S:
                 self._cancel_refused[order.listing_id] = (step.why, now)
                 await self._event(f"Mercado: não cancelei a ordem {order.listing_id}: "
-                                  f"{say(step.why)}")  # fmt: skip
+                                  f"{say(step.why, step.detail)}")  # fmt: skip
             else:
                 logger.info("market order %s still not canceled (%s)", order.listing_id, step.why)
             # "sem_confirmacao": o "Cancelar" foi clicado e o modal não apareceu (incerto).
@@ -1431,17 +1424,20 @@ class MarketRunner:
         got = order.listing_id if order.listing_id in self._canceled else min(ids & self._canceled)
         if not await self._read_closed(got, asked):
             # Sem a lista não se sabe quanto ela já tinha trocado: fica aberta no livro e a próxima
-            # olhada fecha pelo que "Minhas vendas" mostrar.
+            # olhada (em 2 min) fecha pelo que "Minhas vendas" mostrar. Só ela espera: os outros
+            # cancelamentos já confirmados não podem ficar sem a ordem nova.
             await self._event(f"Mercado: cancelei a ordem {got} e o jogo não mandou a lista nova; "
                               "fecho no livro na próxima olhada")  # fmt: skip
-            return STOP
+            self._activity = True
+            return SKIP if got == order.listing_id else STOP
         await self._close_order(got, self._clock())
         closed = await asyncio.to_thread(self.ledger.order, got)
         if closed is not None and closed.traded_diamonds > orders[got].traded_diamonds:
             # Trocou uma parte entre o plano e o cancelamento: sobrou menos do que ele ia repostar.
             await self._event(f"Mercado: ordem {got} cancelada{await self._part_of(got)}; a "
                               "próxima olhada refaz o plano")  # fmt: skip
-            return STOP
+            self._activity = True
+            return SKIP if got == order.listing_id else STOP
         if got != order.listing_id:
             await self._event(
                 f"Mercado: cancelei a ordem {got}, igual à {order.listing_id} (o jogo não "
@@ -1449,6 +1445,17 @@ class MarketRunner:
             )
             return STOP
         return OK
+
+    def _foreign_twin(self, key: tuple[str, int, int]) -> bool:
+        """Há em "Minhas vendas" uma ordem ativa fora do livro com o mesmo lado, o mesmo tamanho de
+        quando foi criada e o mesmo preço por 💎 da que o robô quer cancelar?"""
+        loose = {o["id"] for o in self.state.untracked}
+        for x in self.feed.view.mine:
+            rest = _exchange(x) if x.active and x.id in loose else None
+            if rest is not None and key == (rest.side.value, x.quantity + x.sold_quantity,
+                                            rest.gold // max(1, rest.diamonds)):  # fmt: skip
+                return True
+        return False
 
     async def _read_closed(self, listing_id: int, asked: float) -> bool:
         """Espera a lista de "Minhas vendas" de depois do cancelamento (pedida desde `asked`, e nela
@@ -1671,7 +1678,9 @@ class MarketRunner:
             asked = self._clock()
             search = functools.partial(self._ui.search_orders, name)
             step = await self._do(f"pedidos: {name}", search)
-            if not step.ok or not await self._wait(functools.partial(_after, view, asked)):
+            shown = functools.partial(_orders_for, view, asked, name, step.why == "vazio")
+            if not step.ok or not await self._wait(shown):
+                logger.info("requests for %s did not arrive (%s %s)", name, step.why, step.detail)
                 continue
             best = 0
             for o in view.order_page:
@@ -1830,13 +1839,16 @@ class MarketRunner:
         # O resultado de cada busca vai ao log (01/12: o preço da Pedra sumiu por horas e não dava
         # para saber se a vitrine estava sem Pedra em ouro ou se a busca falhava).
         if not step.ok:
-            logger.info("vitrine %s: busca falhou (%s)", name, step.why)
+            logger.info("vitrine %s: busca falhou (%s)", name, f"{step.why} {step.detail}".strip())
             return None
         # Só vale a página DA BUSCA: limpar filtros, Ouro e "Menor preço" trazem antes a página do
         # mercado inteiro. Em 01/12 17:08 (logo depois do reinício, CPU cheia) ela chegou por
         # último: "0 em ouro de outros, 24 na página de 5010", e a regra fixa pôs Pedra a 350.000
         # e cancelou dois pedidos de chave "acima do teto de 180.000".
-        if not await self._wait(functools.partial(_page_for, view, asked, name)):
+        # A página vazia só vale se a tela também mostrou vazio: a da busca anterior chega a
+        # qualquer hora (29/12, na bancada).
+        shown = functools.partial(_page_for, view, asked, name, step.why == "vazio")
+        if not await self._wait(shown):
             if _page_after(view, asked):
                 others = sorted({x.name for x in view.page if not _is_for(x, name)})[:3]
                 logger.info("vitrine %s: página sem o filtro da busca (%s na página de %s; %s)",
@@ -1844,7 +1856,7 @@ class MarketRunner:
             else:
                 logger.info("vitrine %s: a página não chegou", name)
             return None
-        if step.why != "ordenado" and view.page_total > len(view.page):
+        if step.why == "sem_ordem" and view.page_total > len(view.page):
             logger.info("vitrine sem ordem para %s: %s de %s", name, len(view.page),
                         view.page_total)  # fmt: skip
             return None
@@ -2037,7 +2049,7 @@ class MarketRunner:
         tenta de novo."""
         self._canceled.discard(wrong.id)
         step = await self._do("tirar o anúncio na moeda errada", lambda: self._ui.cancel_listing(
-            wrong.name or model.STONE_NAME, wrong.unit_price))  # fmt: skip
+            wrong.name or model.STONE_NAME, wrong.unit_price, wrong.currency))  # fmt: skip
         out = step.ok and await self._wait(lambda: wrong.id in self._canceled, self.confirm_wait_s)
         coin = "💎" if wrong.currency == model.DIAMOND else "ouro"
         fate = ("tirei da vitrine" if out
@@ -2065,7 +2077,8 @@ class MarketRunner:
         step = await self._do(label, lambda: self._ui.buy_listing(
             action.name, action.seller, action.unit, action.quantity))  # fmt: skip
         if not step.ok:
-            self._refused[ref] = self._clock()
+            if not _rate_limited(step):  # com calma o mesmo anúncio serve na próxima olhada
+                self._refused[ref] = self._clock()
             await self._event(f"Mercado: não comprei: {say(step.why, step.detail)}: {label}")
             return False
         if not await self._wait(lambda: any(b.listing_id == ref for b in self._bought),
@@ -2127,13 +2140,13 @@ class MarketRunner:
         if listing:
             self._canceled.difference_update(twins)
             step = await self._do(label, lambda: self._ui.cancel_listing(
-                action.name, action.unit, action.quantity if diamond else None,
-                len(twins)))  # fmt: skip
+                action.name, action.unit, action.currency or model.GOLD,
+                action.quantity if diamond else None, len(twins)))  # fmt: skip
         else:
             self._orders_canceled.pop(ref, None)
             step = await self._do(label, lambda: self._ui.cancel_request(action.name, action.unit))
         if not step.ok:
-            if not listing:
+            if not listing and step.why not in TRANSIENT:
                 self._stuck[ref] = self._clock()
             await self._event(f"Mercado: não cancelei: {say(step.why, step.detail)}: {label}")
             return None if step.why == "sem_confirmacao" else False
@@ -2393,21 +2406,26 @@ def _is_for(listing: Any, name: str) -> bool:
     return name.casefold() in str(listing.name or "").casefold()
 
 
-def _page_for(view: Any, at: float, name: str) -> bool:
-    """Chegou, depois de `at`, a página da busca de `name`: todos os anúncios com o nome buscado
-    (vazia vale: a busca não achou nada). A página do mercado inteiro não vale."""
-    return _page_after(view, at) and all(_is_for(x, name) for x in view.page)
+def _page_for(view: Any, at: float, name: str, empty: bool) -> bool:
+    """Chegou, depois de `at`, a página da busca de `name`: todos os anúncios com o nome buscado.
+    Vazia só vale quando a tela mostrou vazio (`empty`). A página do mercado inteiro não vale."""
+    page = view.page
+    return bool(_page_after(view, at) and empty == (not page)
+                and all(_is_for(x, name) for x in page))  # fmt: skip
 
 
-def _after(view: Any, at: float) -> bool:
-    """A busca de pedidos voltou depois de `at`?"""
-    return bool(view.order_page_at >= at)
+def _rate_limited(step: StepResult) -> bool:
+    """O jogo recusou pelo limite de ações seguidas ("Calma — muitas compras seguidas.")?"""
+    return step.why == "recusado" and step.detail.casefold().startswith("calma")
 
 
-def _orders_for(view: Any, at: float, name: str) -> bool:
-    """Chegou, depois de `at`, a página de pedidos da busca de `name` (a lista sem o filtro, que o
-    jogo manda ao abrir a aba, não vale)."""
-    return _after(view, at) and all(_is_for(o, name) for o in view.order_page)
+def _orders_for(view: Any, at: float, name: str, empty: bool) -> bool:
+    """Chegou, depois de `at`, a página de pedidos que a tela mostrou na busca de `name`? Ao abrir a
+    aba o jogo refaz a busca anterior, e a página vazia dela não pode passar por esta (27/12: 5
+    pedidos abertos lidos como nenhum). Vazia só vale quando a tela mostrou vazio (`empty`)."""
+    page = view.order_page
+    return bool(view.order_page_at >= at and empty == (not page)
+                and all(_is_for(o, name) for o in page))  # fmt: skip
 
 
 def _br(value: int) -> str:

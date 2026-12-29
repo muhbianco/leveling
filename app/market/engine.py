@@ -999,7 +999,10 @@ def plan(snap: Snapshot) -> Plan:
     # vem antes de abrir lote novo (30/11: a compra de 5💎 com sobra de ouro segurava o ouro de que
     # o lote 2 precisava). Sai a menor compra de ouro novo que, somada ao ouro livre, paga a
     # recompra; uma troca por olhada.
-    waiting = [lot for lot in buying if lot.id not in posted and lot.sale_unit is not None]
+    # A sobra de uma venda parcial (menos de 5💎, 28/12) não tira ninguém: espera uma vaga livre, em
+    # vez de trocar uma compra de 50💎 por uma de 1.
+    waiting = [lot for lot in buying if lot.id not in posted and lot.sale_unit is not None
+               and lot.diamonds >= min(SIZES)]  # fmt: skip
     swapped = False
     fresh_bids = sorted(
         (o for o in snap.robot_orders

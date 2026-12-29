@@ -261,10 +261,9 @@ DEFAULT_TEXTS: dict[str, str] = {
     "errors.session.idle": "Sessão encerrada por inatividade.",
     "errors.session.kicked": "Você foi desconectado pelo servidor.",
     "errors.account.banned": "Esta conta foi suspensa.",
-    "errors.session.multi_account": (
-        "Limite de {max} contas no jogo ao mesmo tempo por IP. Burlar essa regra pode levar ao "
-        "banimento da sua conta."
-    ),
+    # Só o começo: o resto mudou em 12/2026 ("por IP. Burlar essa regra..." virou "neste aparelho. A
+    # regra do jogo é de no máximo 2 contas por pessoa...").
+    "errors.session.multi_account": "Limite de {max} contas no jogo ao mesmo tempo",
     "errors.session.multi_account_ip": (
         "Mais de 2 contas no jogo pela mesma internet (IP): todas foram desconectadas."
     ),

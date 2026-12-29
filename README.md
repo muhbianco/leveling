@@ -242,7 +242,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     mina ou numa masmorra; para se o herói entrar numa delas, se o jogo perguntar se está aí (AFK;
     o robô não responde) ou depois de 3 esperas ou erros seguidos (janela que não fecha). Luta do
     Coliseu espera 1 min. Masmorra terminando a viagem: espera. Enquanto roda, o mercado pausa e a
-    mina e as masmorras esperam. Abre o painel das cartas (dock CAÇADOR → Cartas). Sombra vazia com carta de ATK livre da espécie: equipa a
+    mina e as masmorras esperam. Abre o livro das cartas
+    (dock CAÇADOR → Cartas; o painel virou um livro em 28/12, com "Equipadas" no lugar de "Sombras"). Sombra vazia com carta de ATK livre da espécie: equipa a
     melhor. Com 2 cartas livres da raridade da carta-alvo, de área até 50 níveis abaixo da espécie
     dela (a regra do jogo), tira a carta da sombra, funde (principal e os dois materiais escolhidos
     pelo keeper, conferidos no altar; a animação é pulada) e põe de volta a que saiu; sem eles,
@@ -522,7 +523,7 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Estudo do mercado (08/12, `study.py`, `study_report.py`):** só coleta, nada age no jogo.
     A cada olhada grava o book em `slots/<n>/study.db`, um arquivo à parte do `market.db`: cada
     ordem da 1ª à última vez vista, o nível de verdade de cada lado e quando sumiu. A cada 10 min
-    a olhada abre também a aba Histórico (~3 s), que traz as últimas 100 vendas do mercado
+    a olhada abre também o Histórico (~3 s; "Últimas vendas" desde 28/12), que traz as últimas 100 vendas do mercado
     inteiro (sem nomes: o jogo os manda vazios), e as nossas ordens de câmbio vendidas entram com
     o comprador, tirado de "Minhas vendas". Retenção de 60 dias. Se a gravação falhar, avisa uma vez
     e o trading segue. Relatório (só leitura, com o keeper no ar):

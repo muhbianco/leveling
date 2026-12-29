@@ -187,8 +187,7 @@ def runtime_factory(
                                       paused_by=lambda: (mine.pause_reason()
                                                          or dungeons.pause_reason()
                                                          or cards.pause_reason()),
-                                      probe_path=slot_dir / "probe-forms-2.json", rules=rules,
-                                      knobs=board.knobs, study=study)  # fmt: skip
+                                      rules=rules, knobs=board.knobs, study=study)  # fmt: skip
                 # A chave vem do arquivo de segredos, relida a cada uso (nunca do Env da stack).
                 secrets_file = cfg.secrets_file
                 advisor = ClaudeAdvisor(lambda: read_secrets(secrets_file).anthropic_api_key,

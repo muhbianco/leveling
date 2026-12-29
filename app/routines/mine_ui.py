@@ -509,8 +509,9 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
   const fail = (why, detail) => ({ok: false, why, detail: [...(detail || ['', '']),
     String(bought)].slice(-3)});
   const benignRe = new RegExp(benign);
+  // O aviso do bilhete guardado (`.mnCut`, ver SUMMARY_JS) não é pergunta da entrada.
   const asks = () => [...document.querySelectorAll('.slModal')]
-    .filter((m) => vis(m) && !benignRe.test(m.innerText));
+    .filter((m) => vis(m) && !/\\bmnCut\\b/.test(m.className) && !benignRe.test(m.innerText));
   // Uma confirmação que não é a do dourado pedido (invadir, o dourado sem pedir): volta e não
   // entra.
   const refuse = (m) => {
@@ -923,13 +924,23 @@ BOSS_JS = """async () => {
 
 # Fim do bilhete: o jogo tira o herói da mina e abre `.slModal.mnSum` ("FIM DA MINERAÇÃO | PORTAL
 # ... | 5.485 | Pedrinha da Mina | ... | Tudo foi para a sua mochila. | Ir para a oficina |
-# FECHAR").
+# FECHAR"). Dois avisos usam a mesma classe com `mnCut` e NÃO são o fim do bilhete (cutCard-*.js,
+# 28/12): "Sua visita à mina foi interrompida" (o servidor reiniciou) e "Sua mina está esperando
+# você" (a conexão caiu), com "Agora não" (ou "Fechar") e "Voltar para a mina (mm:ss)". Lidos como
+# resumo, davam por acabado um bilhete com tempo: aqui só fecham pelo "Agora não" (o tempo fica
+# guardado) e a volta é a de sempre, pelo portal, sem gastar outro bilhete.
 SUMMARY_JS = """async (waitMs) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const t0 = Date.now();
   while (Date.now() - t0 < waitMs) {
-    const m = [...document.querySelectorAll('.slModal.mnSum')].find(vis);
+    const cut = [...document.querySelectorAll('.slModal.mnSum.mnCut')].find(vis);
+    if (cut) {
+      const later = [...cut.querySelectorAll('.slModalActions > button')]
+        .find((b) => /^(Agora não|Fechar)$/i.test((b.innerText || '').trim()));
+      if (later) { later.click(); await sl(500); }
+    }
+    const m = [...document.querySelectorAll('.slModal.mnSum:not(.mnCut)')].find(vis);
     if (m) {
       const tiles = [...m.querySelectorAll('.mnSumTile')]
         .map((t) => (t.innerText || '').replace(/\\n+/g, ' | '));

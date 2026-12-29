@@ -113,6 +113,13 @@ _ESC_CLOSE = """
       escKey();
       await sl(400);
     }
+    // Janela com moldura própria (`slWinOwn`, o livro das cartas, 28/12) usa o Esc para voltar uma
+    // tela: a folha de filtros e as telas de dentro o engolem. O ✕ dela fecha de qualquer tela.
+    if (open() && el.classList.contains('slWinOwn')) {
+      const x = el.querySelector('.slWinClose');
+      if (x) x.click();
+      for (let i = 0; i < 20 && open(); i += 1) await sl(150);
+    }
     return !open();
   };
 """
@@ -344,31 +351,211 @@ _OPEN_PANEL = """
   };
 """
 
+# Vai para uma tela do Mercado pelo `data-tab`, trecho comum: precisa de `sl` e `until` no escopo.
+#
+# Desde 28/12 (panel-DmN2fkT_.js, `pi`): em cima ficam 4 abas `button.slTab[data-tab]` (a aberta tem
+# `.slTabOn`): buy "Comprar", exchange "Câmbio", orders "Pedidos" e deals "Meus negócios". Dentro de
+# "buy" e de "deals" cada tela é um `button.mkTelaBt[data-tab]` (a aberta tem `.on`), que só existe
+# com a aba dele aberta; o conteúdo fica em `.mkTela`. O cliente antigo tinha uma `.slTab` por tela,
+# achada pelo nome: continua valendo se o jogo voltar atrás.
+#
+# O jogo só consulta o servidor quando a tela é ABERTA: clicar na que já está aberta não faz nada
+# (`s === o` nas abas, `i.get(t) === e` nas telas). Por isso `again`: se ela já está aberta, passa
+# antes numa vizinha e volta, e o pedido sai de novo.
+#
+# `showScreen(w, id, {again, settle})` devolve {ok} ou {ok: false, why: 'sem_aba'}:
+# - w: a janela `.slWin.slPanel-market`; id: showcase | skins | picks | history | exchange |
+#   orders | mine | offers;
+# - again: pede os dados de novo mesmo com a tela já aberta;
+# - settle: espera até tantos ms a tela ser redesenhada depois do pedido (é a resposta chegando: ela
+#   troca os nós da lista). Sem isso, a lista que aparece primeiro é a da última visita.
+_SHOW_SCREEN = """
+  const SCREENS = {
+    showcase: ['buy', 'Vitrine'], skins: ['buy', 'Skins'], picks: ['buy', 'Picaretas'],
+    history: ['buy', 'Histórico'], exchange: ['exchange', 'Câmbio'],
+    orders: ['orders', 'Pedidos de compra'], mine: ['deals', 'Minhas vendas'],
+    offers: ['deals', 'Minhas propostas'],
+  };
+  const showScreen = async (w, id, {again = false, settle = 0} = {}) => {
+    const [group, label] = SCREENS[id] || ['', ''];
+    if (!group) return {ok: false, why: 'sem_aba'};
+    const tabs = () => [...w.querySelectorAll('.slTab')];
+    const isNew = () => tabs().some((t) => t.dataset.tab === 'deals');
+    const find = () => tabs().find((t) => (isNew() ? t.dataset.tab === group
+      : (t.textContent || '').replace(/\\s+/g, ' ').trim().startsWith(label)));
+    // O miolo da janela vem num arquivo à parte: com a CPU no teto as abas demoram.
+    for (let k = 0; k < 40 && !find() && Date.now() < until; k += 1) await sl(250);
+    const tab = find();
+    if (!tab) return {ok: false, why: 'sem_aba'};
+    const inner = isNew() && (group === 'buy' || group === 'deals');
+    const sub = () => (inner ? w.querySelector('.mkTelaBt[data-tab="' + id + '"]') : null);
+    const here = () => tab.classList.contains('slTabOn')
+      && (!inner || (!!sub() && sub().classList.contains('on')));
+    if (again && here()) {
+      const near = inner ? [...w.querySelectorAll('.mkTelaBt')] : tabs();
+      const other = near.filter((b) => b !== (sub() || tab) && !b.hidden);
+      const away = other.find((b) => b.dataset.tab === 'orders') || other[0];
+      if (away) away.click();
+    }
+    const asked = !here();
+    if (!tab.classList.contains('slTabOn')) tab.click();
+    if (inner && sub() && !sub().classList.contains('on')) sub().click();
+    if (isNew() && !here()) return {ok: false, why: 'sem_aba'};
+    const body = () => w.querySelector('.mkTela') || w;
+    if (asked && settle) {
+      let drawn = false;
+      const eye = new MutationObserver(() => { drawn = true; });
+      eye.observe(body(), {childList: true, subtree: true});
+      const end = Math.min(until, Date.now() + settle);
+      while (!drawn && Date.now() < end) await sl(100);
+      eye.disconnect();
+    }
+    while (/carregando/i.test(body().textContent || '') && Date.now() < until) await sl(250);
+    return {ok: true};
+  };
+"""
+
+# O que o jogo escreve quando recusa uma ação do mercado (errors.market.*, errors.ratelimit.market_*,
+# errors.inventory.* e errors.vip.* de 28/12; alguns vêm sem acento, por isso compara sem). Só as
+# frases que garantem que nada foi feito: `refused(texto)`. O resto ("O servidor não respondeu a
+# tempo.", "Conexão perdida.", "Erro interno", texto novo) não garante, e quem decide é a mensagem do
+# protocolo. "Calma" só com a ação do mercado: a do chat não é resposta nossa.
+# `watchErrors()` devolve uma função com os avisos de erro que apareceram desde então; o repetido não
+# abre outro, soma um "x2" no mesmo, por isso compara o texto de cada um.
+_REFUSED = """
+  const refused = (t) => new RegExp([
+    'calma . muit[ao]s (anuncios|cancelamentos|compras|acoes de pedido)', 'saldo insuficiente',
+    'nada foi (comprado|trocado)', 'ja tem \\\\S+ (anuncios|pedidos)', 'alguem comprou (este|parte)',
+    '(anuncio|pedido de compra) (ja (foi encerrado|fechou)|expirou|nao encontrado|invalido)',
+    'so restam \\\\S+ unidades', 'so pode ser comprado inteiro', 'recurso vip', 'vip (pago|recebido)',
+    'proprio (anuncio|pedido)', 'somente oferta', 'de garantia para anunciar', 'cambio invalido',
+    'preco tem que', 'quantidade tem que', 'passa do limite', 'duracao invalida', 'requisicao invalida',
+    'acao nao esta disponivel', 'nao pode ser pedido', 'escolha o nivel', 'pedidos de compra sao',
+    'item (travado|vinculado)', 'nao esta na sua mochila', 'voce tem \\\\S+ unidades?, nao',
+  ].join('|')).test((t || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase());
+  const watchErrors = () => {
+    const all = () => [...document.querySelectorAll('.slToast-error')];
+    const words = (e) => (e.textContent || '').replace(/\\s+/g, ' ').trim();
+    const old = new Map(all().map((e) => [e, words(e)]));
+    return () => all().filter((e) => old.get(e) !== words(e)).map(words);
+  };
+"""
+
+# Ler e escrever na tela do câmbio, trecho comum do anunciar, do cancelar e do tomar.
+# - `money`: um valor do jogo é sempre `.slMoney` (app-core, `ey`), com o número inteiro por extenso
+#   ("7.170.000", nunca abreviado) e a moeda na classe (`slMoneyDia` | `slMoneyGold`).
+# - `perGold`: o preço por 💎 que a tela mostra é arredondado (`Math.round(ouro / 💎)`, `gve`).
+# Vai no começo do corpo da função: deixa a janela do Mercado em `w` e já recusa se ela não existe.
+_TOOLS = (
+    _REFUSED
+    + """
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const txt = (e) => ((e && e.textContent) || '').replace(/\\s+/g, ' ').trim();
+  const said = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const br = (n) => String(n).replace(/\\B(?=(\\d{3})+$)/g, '.');
+  const int = (t) => (/^\\d{1,3}([.]\\d{3})*$|^\\d+$/.test(t) ? Number(t.replace(/[.]/g, '')) : NaN);
+  const money = (e) => {
+    const m = e && (e.matches('.slMoney') ? e : e.querySelector('.slMoney'));
+    return m ? {n: int(txt(m)), dia: m.classList.contains('slMoneyDia')} : {n: NaN, dia: false};
+  };
+  const isMoney = (e, n, dia) => { const m = money(e); return m.n === n && m.dia === dia; };
+  const perGold = (gold, diamonds) => Math.round(gold / diamonds);
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+"""
+)
+
+# Os dois lados do câmbio são botões `.cbLadoBt` (`aria-pressed`): "Comprar diamantes" (as vendas
+# dos outros, e o formulário "Comprar pelo meu preço") e "Vender diamantes" (os lances, e "Vender
+# pelo meu preço"). O clique troca a lista e o formulário na hora. Precisa de `_TOOLS`.
+_PICK_SIDE = """
+  const pickSide = async (label) => {
+    const find = () => [...w.querySelectorAll('button.cbLadoBt')].find((b) => txt(b).startsWith(label));
+    for (let k = 0; k < 20 && !find() && Date.now() < until; k += 1) await sl(250);
+    const on = () => !!find() && find().getAttribute('aria-pressed') === 'true';
+    if (find() && !on()) { find().click(); await sl(300); }
+    return on();
+  };
+"""
+
+# O modal que o nosso clique abre. `openModal(click, ours)` clica e espera um modal novo que passe
+# em `ours` (os que já estavam na tela não contam). `shut(m)` fecha sem confirmar: "Cancelar" ou
+# "Manter" nas ações e, se ele não sair (com o pedido em andamento o "Cancelar" fica desligado), o
+# clique no fundo `.slModalFundo`, que no jogo é sempre fechar sem fazer (app-core, `Qs` e `$z`).
+# `strangers()` fecha pelo fundo o que apareceu no lugar do nosso, sem tocar em botão nenhum dele,
+# e devolve os textos. Precisa de `_TOOLS`.
+_OUR_MODAL = """
+  const shut = async (m, buttons = true) => {
+    const no = buttons && [...m.querySelectorAll('.slModalActions button')]
+      .find((b) => /^(cancelar|manter)$/i.test(txt(b)) && !b.disabled);
+    if (no) { no.click(); await sl(300); }
+    const back = m.isConnected && m.closest('.slModalFundo');
+    if (back) { back.click(); await sl(300); }
+    return !m.isConnected;
+  };
+  const openModal = async (click, ours) => {
+    const before = new Set(document.querySelectorAll('.slModal'));
+    const fresh = () => [...document.querySelectorAll('.slModal')].filter((m) => !before.has(m));
+    click();
+    let md = null;
+    // Pelo relógio, não por voltas: com a CPU no teto cada volta demora, e isto pode começar no
+    // fim do prazo. O modal não depende do servidor, e tudo aqui cabe na folga do Python (GRACE_S).
+    for (const end = Date.now() + 8000; !md && Date.now() < end;) {
+      await sl(200);
+      md = fresh().filter(vis).find(ours) || null;
+    }
+    const strangers = async () => {
+      const seen = [];
+      for (const m of fresh().reverse()) {
+        const text = (said(m) || txt(m)).slice(0, 160);
+        seen.push(text, (await shut(m, false)) ? 'fechou' : 'ficou_aberta');
+      }
+      return seen;
+    };
+    return {md, strangers};
+  };
+  const titled = (m, title) => txt(m.querySelector('.slModalTitle')) === title;
+"""
+
+# A janela aparece na hora com "Carregando…" (o CSS mostra "CARREGANDO…") e o miolo vem depois, num
+# arquivo à parte: aberta de verdade é com as abas na tela. Se elas não vierem no prazo, fecha a
+# janela: quem chama não fecha o que não abriu.
 OPEN_MARKET_JS = (
     """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;"""
     + _OPEN_PANEL
+    + _CLOSE_WIN
     + """  const opened = await openPanel('market', 'economy', /^Mercado/i);
   if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_mercado' : opened.why};
-  const w = document.querySelector('.slWin.slPanel-market');
-  while (/Carregando/.test(w.innerText.slice(0, 300)) && Date.now() < until) await sl(250);
+  const w = () => document.querySelector('.slWin.slPanel-market');
+  const tabs = () => !!w() && !!w().querySelector('.slTab');
+  while (w() && !tabs() && Date.now() < until) await sl(250);
+  if (!tabs()) {
+    const how = w() ? await closeWin(w()) : 'sumiu';
+    return {ok: false, why: how === 'sumiu' ? 'sem_janela' : 'prazo', detail: ['sem abas', how]};
+  }
   return {ok: true, detail: [opened.how]};
 }"""
 )
 
-SHOW_TAB_JS = """async ({name, until}) => {
+# Mostra uma tela do Mercado e faz o jogo pedir os dados dela de novo (o runner espera a mensagem:
+# o book, "Minhas vendas" ou as últimas vendas), mesmo que ela já esteja aberta.
+SHOW_TAB_JS = (
+    """async ({name, until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')]
-    .find((t) => (t.innerText || '').trim().startsWith(name));
-  if (!tab) return {ok: false, why: 'sem_aba'};
-  tab.click();
-  await sl(400);
-  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
-  return {ok: true};
+  if (!w) return {ok: false, why: 'sem_janela'};"""
+    + _SHOW_SCREEN
+    + """  return await showScreen(w, name, {again: true});
 }"""
+)
 
 CLOSE_MARKET_JS = (
     """async () => {
@@ -384,340 +571,396 @@ CLOSE_MARKET_JS = (
 
 # --- ações (portadas do rt.js da trade 1, que rodou de 21 a 29/11) -------------------------------
 
-# Anunciar no câmbio. side "Diamante" = venda de 💎 (a = 💎, b = ouro total); "Ouro" = compra
-# (a = ouro total, b = 💎). Confere "SUA COTAÇÃO" (preço por 💎 formatado) antes de anunciar.
-POST_EXCHANGE_JS = """async ({side, a, b, quote, until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const setV = (inp, v) => {
-    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    s.call(inp, String(v));
-    inp.dispatchEvent(new Event('input', {bubbles: true}));
-  };
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')]
-    .find((t) => (t.innerText || '').trim().startsWith('Câmbio'));
-  if (tab) { tab.click(); await sl(700); }
+# Anunciar no câmbio pelo formulário `.cbForm` ("Vender pelo meu preço" | "Comprar pelo meu preço",
+# conforme o lado). Desde 28/12 ele pede quantos 💎 (`.cbEntradaDima input`) e o preço de CADA 💎
+# (`.cbEntradaOuro input`, que já vem com o melhor preço da hora); o jogo multiplica os dois e manda
+# o total (`Qe`: na venda oferece os 💎 e pede o total; na compra oferece o total e pede os 💎), por
+# 24 h. Então o total tem de ser múltiplo dos 💎: senão recusa antes de tocar na tela
+# ('preco_quebrado'), em vez de anunciar um total arredondado.
+# Antes do clique confere o título do lado, os dois campos e a frase "Você entrega X e recebe Y"
+# (`.cbPreviaTroca`), cada valor como número inteiro e na moeda certa. É a mesma conta que o jogo
+# manda. "Anunciar" (`.cbAnunciar`) envia direto, sem pergunta; desligado, o motivo está em
+# `.cbMotivo`. O outro formulário da tela, "Comprar na hora" (`.cbPacote`), leva as ofertas mais
+# baratas: não se toca nele.
+POST_EXCHANGE_JS = (
+    """async ({selling, diamonds, gold, until}) => {"""
+    + _TOOLS
+    + _SHOW_SCREEN
+    + _PICK_SIDE
+    + """  const unit = gold / diamonds;
+  if (!Number.isSafeInteger(unit) || unit < 1 || !Number.isSafeInteger(diamonds) || diamonds < 1) {
+    return {ok: false, why: 'preco_quebrado', detail: [br(gold) + ' / ' + diamonds]};
+  }
+  const shown = await showScreen(w, 'exchange');
+  if (!shown.ok) return shown;
+  if (!(await pickSide(selling ? 'Vender diamantes' : 'Comprar diamantes'))) return {ok: false, why: 'sem_lado'};
   const f = w.querySelector('.cbForm');
   if (!f) return {ok: false, why: 'sem_formulario'};
-  const seg = [...f.querySelectorAll('button.mkSegBt')].find((x) => x.innerText.trim() === side);
-  if (!seg) return {ok: false, why: 'sem_lado'};
-  seg.click();
-  await sl(400);
-  const ins = f.querySelectorAll('input.slInput');
-  if (ins.length < 2) return {ok: false, why: 'sem_campos'};
-  setV(ins[0], a);
-  await sl(250);
-  setV(ins[1], b);
-  await sl(700);
-  const t = f.innerText;
-  const i = t.indexOf('SUA COTAÇÃO');
-  const seen = i < 0 ? '' : t.slice(i, i + 40).replace(/\\n/g, ' ');
-  if (i < 0 || !seen.includes(quote)) return {ok: false, why: 'cotacao', detail: [seen]};
+  const many = f.querySelector('.cbEntradaDima input.slInput');
+  const each = f.querySelector('.cbEntradaOuro input.slInput');
+  if (!many || !each) return {ok: false, why: 'sem_campos'};
+  // Os campos ficam desligados enquanto o anúncio anterior não é respondido.
+  for (let k = 0; k < 20 && many.disabled && Date.now() < until; k += 1) await sl(250);
+  if (many.disabled) return {ok: false, why: 'sem_campos', detail: ['campos desligados']};
+  setV(many, diamonds);
+  await sl(200);
+  setV(each, unit);
+  await sl(500);
+  const [give, get] = selling ? [diamonds, gold] : [gold, diamonds];
+  const right = () => {
+    const both = [...f.querySelectorAll('.cbPreviaTroca .slMoney')];
+    return txt(f.querySelector('.cbTit')).startsWith(selling ? 'Vender pelo meu preço' : 'Comprar pelo meu preço')
+      && int(many.value) === diamonds && int(each.value) === unit
+      && both.length === 2 && isMoney(both[0], give, selling) && isMoney(both[1], get, !selling);
+  };
+  if (!right()) {
+    return {ok: false, why: 'cotacao', detail: [said(f.querySelector('.cbPreviaTroca')) || 'sem a conta',
+                                               many.value + ' x ' + each.value]};
+  }
   const btn = f.querySelector('button.cbAnunciar');
-  if (!btn || btn.disabled) return {ok: false, why: 'sem_anunciar'};
+  if (!btn || btn.disabled) {
+    return {ok: false, why: 'sem_anunciar', detail: [said(f.querySelector('.cbMotivo')) || said(f.querySelector('.cbVip'))]};
+  }
   // Passou do prazo: o Python já pode ter desistido; não anuncia mais.
   if (Date.now() > until) return {ok: false, why: 'prazo'};
   btn.click();
-  await sl(900);
-  // Depois de "Anunciar", termina a confirmação mesmo além do prazo (a folga do Python cobre).
-  const md = [...document.querySelectorAll('.slModal')].filter(vis).pop();
-  if (md) {
-    const cb = [...md.querySelectorAll('button')].find((x) => /CONFIRMAR|ANUNCIAR/i.test(x.innerText));
-    if (cb) { cb.click(); await sl(900); }
-  }
-  return {ok: true};
-}"""
-
-# Cancelar uma ordem de câmbio pela linha de "Minhas vendas". Só cancela se houver exatamente uma
-# linha ativa igual (o robô só cancela o que criou; uma linha igual do dono faria ambiguidade).
-CANCEL_EXCHANGE_JS = """async ({prefix, total, until, maxRows}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')]
-    .find((t) => (t.innerText || '').trim().startsWith('Minhas vendas'));
-  if (tab) { tab.click(); await sl(800); }
-  const rows = [...w.querySelectorAll('.mkLinha.st-ativo')].filter((r) => {
-    const t = r.innerText.replace(/\\n/g, ' / ');
-    return t.startsWith(prefix) && t.includes(total);
-  });
-  // Mais de uma linha igual só se todas forem do robô (maxRows = quantas ordens iguais ele tem);
-  // uma igual do dono a mais deixa ambíguo e não cancela.
-  if (!rows.length) return {ok: false, why: 'nao_achei'};
-  if (rows.length > Math.max(1, maxRows || 1)) return {ok: false, why: 'ambigua'};
-  const btn = rows[0].querySelector('button.mkCancelar');
-  if (!btn) return {ok: false, why: 'sem_cancelar'};
-  if (Date.now() > until) return {ok: false, why: 'prazo'};
-  btn.click();
-  let confirm = null;
-  for (let k = 0; k < 40 && !confirm; k += 1) {
+  // O resultado vem pelo protocolo (`MarketCreated`). Aqui só espera o formulário voltar, para o
+  // próximo anúncio, e lê o que o jogo escreveu se ele recusou (o clique apaga o erro anterior).
+  for (const end = Date.now() + 6000; Date.now() < end;) {
     await sl(300);
-    const md = [...document.querySelectorAll('.slModal')].find((m) => /CANCELAR ANÚNCIO/i.test(m.innerText));
-    confirm = md && [...md.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Cancelar anúncio');
+    if (!many.disabled) break;
   }
-  if (!confirm) return {ok: false, why: 'sem_confirmacao'};
-  confirm.click();
-  await sl(1200);
-  return {ok: true};
-}"""
-
-# Tomar a ordem de outro jogador pelo "Trocar" do câmbio (ordem cruzada, 13/12). Conferido no bundle
-# público de 13/12 (panel-*.js, a lista "Ofertas de jogadores") e nos textos /locales/pt-BR:
-# - os dois lados são botões `.cbLadoBt`: "Comprar diamantes" (as vendas dos outros: você paga em
-#   ouro) e "Vender diamantes" (os lances: você recebe ouro);
-# - cada linha `.cbLinha` (a nossa tem `.cbMinha` e "Cancelar") junta as ofertas iguais do mesmo
-#   jogador: `.cbVendedor` é o nome, o 1º `.cbLado` é "Você recebe" e o 2º "Você paga", com o valor
-#   por extenso em `.mkPreco` (Intl pt-BR, "8.500.000"); o botão é `.cbComprar` com "Trocar"
-#   ("market.exchange.buy"), desabilitado sem saldo ou sem VIP, e leva a oferta mais antiga da linha;
-# - o "Trocar" abre o confirm do jogo (`.slModal`, role alertdialog): "Você recebe {get} e paga
-#   {pay}. Confirmar a troca?" ("market.exchange.confirm_trade"), botões "Cancelar" e "Trocar";
-#   clicar fora fecha sem trocar;
-# - o resultado vem pelo protocolo (`MarketBought`, o id é o da oferta levada).
-# Só confirma se o confirm cita os dois valores exatos; qualquer outra coisa fecha sem trocar.
-TAKE_EXCHANGE_JS = """async ({side, seller, get, pay, until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Câmbio'));
-  if (tab) { tab.click(); await sl(700); }
-  const lado = [...w.querySelectorAll('button.cbLadoBt')].find((b) => txt(b).includes(side));
-  if (!lado) return {ok: false, why: 'sem_lado'};
-  if (lado.getAttribute('aria-pressed') !== 'true') { lado.click(); await sl(700); }
-  const amount = (r, i) => {
-    const l = r.querySelectorAll('.cbLado')[i];
-    return txt(l && l.querySelector('.mkPreco'));
-  };
-  let row = null;
-  for (let k = 0; k < 12 && !row && Date.now() < until; k += 1) {
-    row = [...w.querySelectorAll('.cbLinha')].filter(vis).find((r) => !r.classList.contains('cbMinha')
-      && txt(r.querySelector('.cbVendedor')) === seller && amount(r, 0) === get && amount(r, 1) === pay);
-    if (!row) await sl(300);
-  }
-  if (!row) return {ok: false, why: 'nao_achei'};
-  const btn = row.querySelector('button.cbComprar');
-  if (!btn || btn.disabled) return {ok: false, why: 'sem_trocar', detail: [btn ? (btn.title || 'desabilitado') : 'sem botao']};
-  if (Date.now() > until) return {ok: false, why: 'prazo'};
-  const before = new Set([...document.querySelectorAll('.slModal')].filter(vis));
-  btn.click();
-  let md = null;
-  for (let k = 0; k < 20 && !md; k += 1) {
-    await sl(250);
-    md = [...document.querySelectorAll('.slModal')].filter(vis).filter((m) => !before.has(m)).pop() || null;
-  }
-  if (!md) return {ok: false, why: 'sem_confirmacao'};
-  const byLabel = (re) => [...md.querySelectorAll('button')].filter(vis).find((x) => re.test(txt(x)) && !x.disabled);
-  const shut = async () => {
-    const no = byLabel(/^cancelar$/i);
-    if (no) { no.click(); await sl(400); }
-    if (vis(md) && md.isConnected) {
-      const back = md.closest('.slModalFundo');
-      if (back) { back.click(); await sl(400); }
-    }
-    return !(vis(md) && md.isConnected);
-  };
-  const said = txt(md);
-  // O número inteiro: 'recebe 10' não casa com 'recebe 100', nem 'paga 6.400' com 'paga 6.400.000'.
-  const whole = (word, n) =>
-    new RegExp(word + ' ' + n.replace(/[.]/g, '[.]') + '(?![0-9]|[.][0-9])').test(said);
-  const cites = /confirmar a troca/i.test(said) && whole('recebe', get) && whole('paga', pay);
-  const yes = byLabel(/^trocar$/i);
-  if (!cites || !yes) {
-    const closed = await shut();
-    return {ok: false, why: cites ? 'sem_confirmar' : 'confirmacao_diferente',
-            detail: [said.slice(0, 160), closed ? 'fechou' : 'ficou_aberta']};
-  }
-  if (Date.now() > until) { await shut(); return {ok: false, why: 'prazo'}; }
-  yes.click();
-  for (let k = 0; k < 15 && vis(md) && md.isConnected; k += 1) await sl(300);
-  return {ok: true};
-}"""
-
-# Correio, o começo de todo ciclo (regra do dono, 29/11): carta nova = algo vendeu, comprou,
-# venceu ou voltou. Reivindica tudo de uma vez ("REIVINDICAR TUDO"); um a um só se o botão não
-# existir. Devolve `why`: nada | tudo | um_a_um | preso (há carta e nada para clicar), e em
-# `detail` "mudou" ou "igual" (as pendentes depois do clique: o runner vê se a reivindicação andou).
-CLAIM_MAIL_JS = (
-    """async ({until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;"""
-    + _OPEN_PANEL
-    + _CLOSE_WIN
-    + """  const opened = await openPanel('mail', 'social', /^Correio/i);
-  if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_correio' : opened.why};
-  const w = document.querySelector('.slWin.slPanel-mail');
-  await sl(600);
-  // Com a CPU no teto o correio leva segundos para listar ("Abrindo o Correio…"), e o
-  // "REIVINDICAR TUDO" fica desabilitado até lá (29/11): espera a lista, dentro do prazo.
-  while (/Abrindo o Correio|Carregando/i.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(300);
-  if (/Abrindo o Correio|Carregando/i.test(w.innerText.slice(0, 600))) {
-    await closeWin(w);
-    return {ok: false, why: 'correio_lento'};
-  }
-  // O jogo põe texto em maiúsculas por CSS e o innerText já vem assim: comparar sem caixa.
-  const pendingText = () => w.innerText.split(/JÁ REIVINDICADAS/i)[0].replace(/\\s+/g, ' ').trim();
-  const buttons = () => [...w.querySelectorAll('button, [role=button]')]
-    .filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
-  const label = (b) => (b.innerText || '').replace(/\\s+/g, ' ').trim();
-  // A lista recarrega com as cartas ainda na tela e o botão desabilitado (29/12): espera ele voltar,
-  // antes e depois do clique ("Reivindicando…").
-  const allBt = () => [...w.querySelectorAll('button')].find((b) => b.classList.contains('slMailClaimAll')
-    || /^(REIVINDICAR TUDO|REIVINDICANDO)/i.test(label(b)));
-  const settle = async () => {
-    for (let k = 0; k < 40 && Date.now() < until; k += 1) {
-      const b = allBt();
-      if (!b || !b.disabled || /Nada para reivindicar/i.test(w.innerText)) return;
-      await sl(250);
-    }
-  };
-  await settle();
-  const before = pendingText();
-  let mode = 'nada';
-  if (!/Nada para reivindicar/i.test(before)) {
-    const all = allBt();
-    if (all && !all.disabled && Date.now() < until) {
-      all.click(); mode = 'tudo';
-      await sl(1500);
-      await settle();
-    } else {
-      mode = 'preso';
-      for (let pass = 0; pass < 30 && Date.now() < until; pass += 1) {
-        const b = buttons().find((x) => /^REIVINDICAR$/i.test(label(x)));
-        if (!b) break;
-        b.click(); mode = 'um_a_um';
-        await sl(800);
-      }
-    }
-  }
-  const after = pendingText();
-  const seen = mode === 'preso'
-    ? ['botões: ' + [...new Set(buttons().map(label))].slice(0, 12).join(' | '), 'pendentes: ' + before.slice(0, 160)]
-    : [];
-  const shut = await closeWin(w);
-  return {ok: true, why: mode,
-          detail: [before === after ? 'igual' : 'mudou', ...seen,
-                   ...(shut === 'x' ? [] : ['fechou: ' + shut])]};
+  const no = said(f.querySelector('.mkErroTxt'));
+  if (refused(no)) return {ok: false, why: 'recusado', detail: [no.slice(0, 160)]};
+  return {ok: true, detail: no ? ['o jogo respondeu: ' + no.slice(0, 160)] : many.disabled ? ['sem resposta ainda'] : []};
 }"""
 )
 
-# Sonda dos formulários que a F3/F4 vai usar (dono, 29/11: "pode fazer a sonda"). A 1ª (29/11
-# 15:49) leu os dois modais vazios: "Novo pedido de compra" começa pela busca do item e "Anunciar
-# no mercado" pela mochila. Esta 2ª digita o item, SELECIONA (escolher não envia) e lê o formulário
-# completo; fecha por Cancelar/✕. Nunca clica em PUBLICAR PEDIDO, CONFIRMAR ANÚNCIO, comprar,
-# vender ou anunciar.
-PROBE_FORMS_JS = """async ({until, orderItem, sellItems}) => {
+# Cancelar uma ordem de câmbio pela linha de "Minhas vendas" (`.mkLinha.st-ativo`), que é a única
+# tela com os totais exatos ("Seus anúncios", no câmbio, só mostra o preço arredondado por 💎).
+# Desde 28/12 a ordem pode sair aos pedaços, e a linha mostra o que RESTA:
+# - venda: nome "6 Diamantes" (`.mkLinhaNome`) e preço "4.314.000" em ouro (`.mkLinhaPreco`);
+# - compra: nome "5.528.000 Ouro" e preço "8" em 💎;
+# - se já trocou uma parte, `.mkVendidoParte`: "Vendido: 4 de 10 · recebido 2.876.000", e o "de 10"
+#   é o tamanho com que ela foi criada (na moeda que ela oferece).
+# A linha é da ordem pedida se foi criada com `offered` (o tamanho com que o robô a criou), está ao
+# mesmo preço e não resta mais do que o pedido (pode ter trocado uma parte que o livro ainda não
+# sabe).
+# Só cancela com no máximo `maxRows` linhas assim (quantas o robô tem): uma igual do dono a mais
+# deixa ambíguo. Entre as do robô, prefere a que resta exatamente o pedido.
+# O "Cancelar" (`.mkCancelar`) abre "Cancelar anúncio?" — "<b>6 Diamantes</b> sai do mercado e volta
+# para você.", botões "Manter" e "Cancelar anúncio" —, e só confirma se ele cita o nome da linha.
+# Quem confirma é o protocolo; a recusa por escrito vem num aviso, e só vale com a linha ainda lá.
+CANCEL_EXCHANGE_JS = (
+    """async ({selling, diamonds, gold, offered, until, maxRows}) => {"""
+    + _TOOLS
+    + _SHOW_SCREEN
+    + _OUR_MODAL
+    + """  const shown = await showScreen(w, 'mine', {again: true, settle: 8000});
+  if (!shown.ok) return shown;
+  const asked = selling ? diamonds : gold;
+  const read = (r) => {
+    const name = txt(r.querySelector('.mkLinhaNome'));
+    const m = name.match(selling ? /^([0-9.]+) Diamantes?$/ : /^([0-9.]+) Ouro$/);
+    const price = money(r.querySelector('.mkLinhaPreco'));
+    if (!m || price.dia === selling) return null;
+    const left = int(m[1]);
+    const part = r.querySelector('.mkVendidoParte');
+    const of = part ? int((txt(part).match(/ de ([0-9.]+)(?![0-9.])/) || ['', ''])[1]) : left;
+    const [dia, coin] = selling ? [left, price.n] : [price.n, left];
+    if (!(dia > 0 && coin > 0 && of >= left)) return null;
+    return {r, name, left, of, exact: dia === diamonds && coin === gold,
+            samePrice: Math.abs(coin / dia - gold / diamonds) < 1};
+  };
+  const ours = (x) => x.of === offered && x.samePrice && x.left <= asked;
+  const matching = () => [...w.querySelectorAll('.mkLinha.st-ativo')].map(read).filter((x) => x && ours(x));
+  let rows = [];
+  for (let k = 0; k < 12 && !rows.length; k += 1) {
+    if (k) await sl(300);
+    rows = matching();
+    if (Date.now() > until) break;
+  }
+  // Sem prazo a lista pode nem ter chegado: não dá para dizer que a ordem não está nela.
+  if (!rows.length) return {ok: false, why: Date.now() > until ? 'prazo' : 'nao_achei'};
+  if (rows.length > Math.max(1, maxRows || 1)) return {ok: false, why: 'ambigua'};
+  const row = rows.find((x) => x.exact) || rows[0];
+  const btn = row.r.querySelector('button.mkCancelar');
+  if (!btn || btn.disabled) return {ok: false, why: 'sem_cancelar'};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  const {md, strangers} = await openModal(() => btn.click(), (m) => titled(m, 'Cancelar anúncio?'));
+  if (!md) {
+    const seen = await strangers();
+    return seen.length ? {ok: false, why: 'confirmacao_diferente', detail: seen} : {ok: false, why: 'sem_confirmacao'};
+  }
+  const cites = [...md.querySelectorAll('.slModalBody b')].some((b) => txt(b) === row.name);
+  const yes = [...md.querySelectorAll('.slModalActions button')]
+    .find((b) => txt(b) === 'Cancelar anúncio' && !b.disabled);
+  if (!cites || !yes) {
+    const text = said(md).slice(0, 160);
+    return {ok: false, why: cites ? 'sem_confirmar' : 'confirmacao_diferente',
+            detail: [text, (await shut(md)) ? 'fechou' : 'ficou_aberta']};
+  }
+  if (Date.now() > until) { await shut(md); return {ok: false, why: 'prazo'}; }
+  const news = watchErrors();
+  yes.click();
+  for (const end = Date.now() + 5000; Date.now() < end;) {
+    await sl(200);
+    const same = matching().length >= rows.length;
+    const no = same && news().find(refused);
+    if (no) return {ok: false, why: 'recusado', detail: [no.slice(0, 160)]};
+    if (!same) break;
+  }
+  return {ok: true, detail: row.of > row.left ? ['restavam ' + br(row.left) + ' de ' + br(row.of)] : []};
+}"""
+)
+
+# Tomar a ordem de outro jogador na lista do câmbio (ordem cruzada, 13/12; tela de 28/12).
+# - Cada linha `.cbLista .cbLinha` (a nossa tem `.cbMinha`) junta as ofertas iguais do mesmo jogador
+#   (quantas, em `.cbVezes`) e mostra o preço por 💎 ARREDONDADO (`.cbCelPreco`), os 💎 ("até 9" |
+#   "só 1", `.cbCelQtd`), o nome (`.cbVendedor`) e o botão `.cbComprar` ("Comprar" | "Vender"), que
+#   leva a mais antiga da linha; desligado sem saldo ou sem VIP (o motivo está no `title`). São 10
+#   linhas por página (`.slPagBtn`); clicar em "Melhor preço" (o 1º de `.cbOrdem`) volta à 1ª.
+# - Mais de 1💎: abre `.slModal.cbParte` com o vendedor, o campo de quantos 💎 (já no máximo que o
+#   saldo cobre) e o resumo "Você recebe" | "Você paga" com os totais EXATOS; confirma no
+#   `.mkComprar` "Comprar 9 diamantes". Escreve a quantidade pedida e só confirma se o resumo e o
+#   botão dizem exatamente ela.
+# - 1💎: abre a pergunta "Você recebe 1 e paga 725.000. Confirmar a troca?" (`.cbConfirma`), botão
+#   "Comprar 1 diamante".
+# - `offered`: quantos 💎 a oferta tem na lista, quando se quer só uma parte (sem ele, ela inteira).
+# O resultado vem pelo protocolo (`MarketBought`: o id é o da oferta levada, com a quantidade e o
+# total de verdade). Se o jogo recusar, ele escreve o motivo no próprio modal: fecha e conta.
+TAKE_EXCHANGE_JS = (
+    """async ({buying, seller, diamonds, gold, offered, until}) => {"""
+    + _TOOLS
+    + _SHOW_SCREEN
+    + _PICK_SIDE
+    + _OUR_MODAL
+    + """  const shown = await showScreen(w, 'exchange', {again: true, settle: 4000});
+  if (!shown.ok) return shown;
+  const verb = buying ? 'Comprar' : 'Vender';
+  if (!(await pickSide(verb + ' diamantes'))) return {ok: false, why: 'sem_lado'};
+  const who = seller.replace(/\\s+/g, ' ').trim();
+  const wanted = (r) => !r.classList.contains('cbMinha') && txt(r.querySelector('.cbVendedor')) === who
+    && isMoney(r.querySelector('.cbCelQtd'), offered || diamonds, true)
+    && isMoney(r.querySelector('.cbCelPreco'), perGold(gold, diamonds), false);
+  const search = async () => {
+    const first = w.querySelector('.cbOrdem button');
+    if (first) first.click();
+    for (let page = 0; page < 60; page += 1) {
+      const hit = [...w.querySelectorAll('.cbLista .cbLinha')].find(wanted);
+      if (hit) return hit;
+      const next = [...w.querySelectorAll('.cbOfertas .slPagBtn')].pop();
+      if (!next || next.disabled) return null;
+      next.click();
+      await sl(30);
+    }
+    return null;
+  };
+  let row = await search();
+  for (let k = 0; k < 12 && !row && Date.now() < until; k += 1) { await sl(300); row = await search(); }
+  if (!row) return {ok: false, why: Date.now() > until ? 'prazo' : 'nao_achei'};
+  const btn = row.querySelector('button.cbComprar');
+  if (!btn || btn.disabled) return {ok: false, why: 'sem_trocar', detail: [btn ? (btn.title || 'desabilitado') : 'sem botao']};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  const {md, strangers} = await openModal(() => btn.click(), (m) => titled(m, verb + ' diamantes')
+    && (m.classList.contains('cbParte') || !!m.querySelector('.cbConfirma')));
+  if (!md) {
+    const seen = await strangers();
+    return seen.length ? {ok: false, why: 'confirmacao_diferente', detail: seen} : {ok: false, why: 'sem_confirmacao'};
+  }
+  const part = md.classList.contains('cbParte');
+  const field = md.querySelector('input.mkPrecoInput');
+  if (part && field) { setV(field, diamonds); await sl(200); }
+  const label = verb + ' ' + br(diamonds) + ' diamante' + (diamonds === 1 ? '' : 's');
+  const yes = () => [...md.querySelectorAll('.slModalActions button')].find((b) => txt(b) === label && !b.disabled);
+  const [get, pay] = buying ? [diamonds, gold] : [gold, diamonds];
+  const cites = () => {
+    const sums = part ? [...md.querySelectorAll('.mkResumo > span')].slice(0, 2)
+      : [...md.querySelectorAll('.cbConfirma .slMoney')];
+    if (sums.length !== 2 || !isMoney(sums[0], get, buying) || !isMoney(sums[1], pay, !buying)) return false;
+    if (!part) return /^Você recebe .* e paga .*Confirmar a troca\\?$/.test(txt(md.querySelector('.cbConfirma')));
+    return !!field && int(field.value) === diamonds
+      && txt(sums[0]).startsWith('Você recebe') && txt(sums[1]).startsWith('Você paga')
+      && [...md.querySelectorAll('.cbParteCab .mkChip')].some((c) => txt(c) === who);
+  };
+  if (!cites() || !yes()) {
+    // O saldo cobre só uma parte da oferta: o jogo diz quanto e não deixa pedir mais.
+    const short = md.querySelector('.cbParteSaldo:not([hidden])');
+    const why = short ? 'quantidade' : cites() ? 'sem_confirmar' : 'confirmacao_diferente';
+    const text = said(short || md).slice(0, 160);
+    return {ok: false, why, detail: [text, (await shut(md)) ? 'fechou' : 'ficou_aberta']};
+  }
+  if (Date.now() > until) { await shut(md); return {ok: false, why: 'prazo'}; }
+  yes().click();
+  const no = () => said(md.querySelector('.mkErroTxt'));
+  for (const end = Date.now() + 6000; md.isConnected && !no() && Date.now() < end;) await sl(300);
+  if (!md.isConnected) return {ok: true};
+  if (refused(no())) {
+    const text = no().slice(0, 160);
+    return {ok: false, why: 'recusado', detail: [text, ...((await shut(md)) ? [] : ['ficou_aberta'])]};
+  }
+  const told = no() ? 'o jogo respondeu: ' + no().slice(0, 160) : 'sem resposta ainda';
+  return {ok: true, detail: [told, (await shut(md)) ? 'fechou' : 'ficou_aberta']};
+}"""
+)
+
+# Correio, o começo de todo ciclo (regra do dono, 29/11): carta nova = algo vendeu, comprou,
+# venceu ou voltou. Reivindica tudo de uma vez ("Reivindicar tudo"); uma a uma só se o botão não
+# existir. Devolve `why`: nada | tudo | um_a_um | preso (há carta e nada para clicar), e em
+# `detail` "mudou" ou "igual" (as pendentes depois do clique: o runner vê se a reivindicação andou),
+# seguido das cartas que ficaram e por quê.
+#
+# Tela de 28/12 (panel-DQ57gv_W.js, `createMailPanel`): `.slWin.slPanel-mail` > `.slMail`, com
+# `.slMailSummary` ("2 correspondências para reivindicar" ou "Nada para reivindicar" e o botão
+# `button.slMailClaimAll`) e as cartas em `.slMailRow.slMailRowPending` / `.slMailRowClaimed`.
+# - O jogo guarda o painel fechado e, ao reabrir, mostra a lista ANTIGA enquanto relê, com
+#   `.slMailBusy` no `.slMail` e todo botão de carta desligado. O "preso" de 29/12 com só "✕" e
+#   "Como funciona o Correio?" era isso: a lista ainda não tinha chegado. Pelo mesmo motivo, um
+#   "Nada para reivindicar" antes de a lista chegar é o da visita anterior, e não vale.
+# - Na primeira visita não há lista antiga: vêm os `.slMailSkeleton` ("Abrindo o Correio…"). Se a
+#   leitura falha, a mesma frase fica no topo, com "Falha ao carregar." e "Tentar de novo".
+# - Se a releitura falha, a lista antiga volta a parecer pronta e só um aviso diz
+#   (`.slToast-error`, "O servidor não respondeu a tempo." ou "Conexão perdida."): aí a tela não vale.
+# - Carta que chega com a janela aberta faz uma releitura sem sinal nenhum na tela, e o clique dado
+#   nessa hora é ignorado. O clique que valeu liga o `.slMailBusy` na hora ("Reivindicando…").
+# - Não há o que selecionar nem abrir. Ficam no correio, com o "Reivindicar tudo" ligado: a Bless
+#   igual à que está ativa, a carta "Em análise" (`.slMailHeld`) e o que não coube na mochila
+#   (`.slMailResultWarn`). O texto da janela muda nesses casos (a faixa "Nada foi reivindicado."),
+#   por isso "mudou" compara as cartas, e não o texto.
+CLAIM_MAIL_JS = (
+    """async ({until}) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
-  const cls = (e) => String((e && e.className && e.className.baseVal !== undefined) ? e.className.baseVal : ((e && e.className) || '')).slice(0, 80);
-  const describe = (root) => ({
-    cls: cls(root),
-    text: txt(root).slice(0, 1500),
-    inputs: [...root.querySelectorAll('input,select,textarea')].filter(vis).slice(0, 25).map((i) => ({
-      tag: i.tagName.toLowerCase(), type: i.type || '', name: i.name || '', ph: i.placeholder || '',
-      cls: cls(i), value: String(i.value || '').slice(0, 30), min: i.min || '', max: i.max || '',
-      label: txt(i.closest('label') || i.parentElement).slice(0, 80),
-      options: i.tagName === 'SELECT' ? [...i.options].slice(0, 20).map((o) => o.text) : null})),
-    buttons: [...root.querySelectorAll('button,[role=button],[role=option],li')].filter(vis).slice(0, 60).map((b) => ({
-      tag: b.tagName.toLowerCase(), text: txt(b).slice(0, 50), cls: cls(b), disabled: !!b.disabled})),
-  });
-  const setV = (inp, v) => {
-    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    s.call(inp, String(v));
-    inp.dispatchEvent(new Event('input', {bubbles: true}));
-    inp.dispatchEvent(new Event('change', {bubbles: true}));
+  const raw = (e) => ((e && e.textContent) || '').replace(/\\s+/g, ' ').trim();"""
+    + _OPEN_PANEL
+    + _CLOSE_WIN
+    + """  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  // Os avisos de erro do jogo que apareceram desde o começo. O repetido não abre outro: soma um
+  // "x2" no mesmo, por isso guarda o texto de cada um.
+  const errors = () => [...document.querySelectorAll('.slToast-error')];
+  const old = new Map();
+  const note = () => errors().forEach((t) => old.set(t, raw(t)));
+  note();
+  const fresh = () => errors().filter((t) => old.get(t) !== raw(t)).map(raw);
+  const opened = await openPanel('mail', 'social', /^Correio/i);
+  if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_correio' : opened.why};
+  const w = document.querySelector('.slWin.slPanel-mail');
+  const shutWin = async () => {
+    const how = await closeWin(w);
+    return how === 'x' ? [] : ['fechou: ' + how];
   };
-  const never = /publicar|confirmar|comprar|vender|anunciar/i;
-  const shut = /^(✕|\\u00d7|x|fechar|cancelar|voltar)$/i;
-  const containers = () => [...document.querySelectorAll('.slModal,[role=dialog],.slWin')].filter(vis);
-  const closeIt = async (root) => {
-    const x = root.classList.contains('slWin') ? root.querySelector('.slWinClose') : null;
-    const b = x || [...root.querySelectorAll('button,[role=button]')].filter(vis)
-      .find((e) => shut.test(txt(e)) || /^(fechar|close)/i.test(e.getAttribute('aria-label') || ''));
-    if (!b) return null;
-    b.click(); await sl(700);
-    return txt(b) || 'x';
+  // Ainda sem lista, relendo ou recolhendo.
+  const busy = () => {
+    const box = w.querySelector('.slMail');
+    return !box || box.classList.contains('slMailBusy') || !!box.querySelector('.slMailSkeletons');
   };
-  // O menor elemento visível cujo texto começa pelo nome (preferindo os clicáveis), dentro do form.
-  const pickByName = (root, name) => {
-    const want = name.toLowerCase();
-    const cands = [...root.querySelectorAll('button,[role=option],[role=button],li,.mkTile,div,span')]
-      .filter((e) => vis(e) && !e.querySelector('input,select') && txt(e).toLowerCase().startsWith(want)
-        && !never.test(txt(e).slice(name.length)));
-    const area = (e) => { const r = e.getBoundingClientRect(); return r.width * r.height; };
-    cands.sort((x, y) => area(x) - area(y));
-    const clickable = (e) => e.matches('button,[role=option],[role=button],li,.mkTile');
-    return cands.find((e) => clickable(e) && txt(e).toLowerCase() === want)
-      || cands.find(clickable) || cands[0] || null;
+  const idle = async (limit) => {
+    while (busy() && Date.now() < limit) await sl(200);
+    return !busy();
   };
-  const openAndFill = async (button, fill) => {
-    const before = new Set(containers());
-    button.click(); await sl(1500);
-    while (/Carregando/i.test(document.body.innerText.slice(0, 2000)) && Date.now() < until) await sl(250);
-    const fresh = containers().filter((c) => !before.has(c));
-    const form = fresh.length ? fresh[fresh.length - 1] : null;
-    const read = {where: form ? (form.classList.contains('slWin') ? 'janela nova' : 'modal') : 'nada abriu'};
-    if (form) {
-      try { read.steps = await fill(form); } catch (e) { read.fillError = String(e).slice(0, 200); }
-      read.closedWith = await closeIt(form);
-    }
-    return read;
-  };
-  const fillOrder = async (form) => {
-    const steps = {};
-    const busca = form.querySelector('input.mkBuscaInput, input[type=search]');
-    if (!busca) return {why: 'sem_busca'};
-    setV(busca, orderItem); await sl(1800);
-    steps.sugestoes = describe(form);
-    const pick = pickByName(form, orderItem);
-    steps.escolhido = pick ? {tag: pick.tagName.toLowerCase(), cls: cls(pick), text: txt(pick).slice(0, 60)} : null;
-    if (pick && Date.now() < until) { pick.click(); await sl(1500); steps.formulario = describe(form); }
-    return steps;
-  };
-  const fillSale = async (form) => {
-    const steps = {};
-    const busca = form.querySelector('input.mkBuscaInput, input[type=search]');
-    for (const item of sellItems) {
-      if (Date.now() > until) break;
-      if (busca) { setV(busca, item); await sl(1500); }
-      const tile = [...form.querySelectorAll('.mkTile')].filter(vis)
-        .find((t) => txt(t).toLowerCase().includes(item.toLowerCase()));
-      if (!tile) continue;
-      steps.item = item;
-      steps.tile = {cls: cls(tile), text: txt(tile).slice(0, 80)};
-      tile.click(); await sl(1500);
-      steps.formulario = describe(form);
-      break;
-    }
-    if (!steps.item) steps.semItem = txt(form).slice(0, 400);
-    return steps;
-  };
-  let w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = async (name) => {
-    w = document.querySelector('.slWin.slPanel-market');
-    const t = w && [...w.querySelectorAll('.slTab')].find((b) => txt(b).startsWith(name));
-    if (!t) return false;
-    t.click(); await sl(700);
-    while (/Carregando/i.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
-    return true;
-  };
-  const out = {ok: true, version: 2};
-  if (await tab('Pedidos de compra')) {
-    const nb = [...w.querySelectorAll('button')].filter(vis).find((b) => /NOVO PEDIDO/i.test(txt(b)));
-    if (nb && Date.now() < until) out.pedido = await openAndFill(nb, fillOrder);
+  const loadError = () => w.querySelector('.slMailState:not(.slMailEmpty)');
+  await sl(600);
+  let ready = await idle(until);
+  for (let k = 0; k < 2 && ready && loadError() && Date.now() < until; k += 1) {
+    const again = loadError().querySelector('button');
+    if (!again) break;
+    note();  // sem lista antiga na tela, o aviso desta tentativa já foi visto
+    again.click();
+    await sl(300);
+    ready = await idle(until);
   }
-  if (Date.now() < until && await tab('Vitrine')) {
-    const ab = [...w.querySelectorAll('button')].filter(vis)
-      .find((b) => /^\\+?\\s*ANUNCIAR$/i.test(txt(b)) && !b.classList.contains('cbAnunciar'));
-    if (ab && Date.now() < until) out.anuncio = await openAndFill(ab, fillSale);
+  // Aviso de erro junto com a lista: pode ser a antiga, e não dá para saber. Fica para a próxima.
+  if (!ready || loadError() || fresh().length) {
+    const seen = ready ? 'o jogo não leu o correio' : 'a lista não chegou';
+    return {ok: false, why: 'correio_lento', detail: [seen, ...fresh().slice(0, 2), ...(await shutWin())]};
   }
-  out.leftOpen = containers().filter((c) => !c.classList.contains('slPanel-market')).map((c) => cls(c) + ': ' + txt(c).slice(0, 50));
-  return out;
+  const allBt = () => w.querySelector('button.slMailClaimAll');
+  const rows = () => [...w.querySelectorAll('.slMailRowPending')];
+  // Quantas faltam, contando as das outras páginas (a lista mostra 20 por página).
+  const waiting = () => {
+    const head = raw(w.querySelector('.slMailSummaryText strong'));
+    const n = /^[\\d.]+/.exec(head);
+    return n ? Number(n[0].replace(/[.]/g, '')) : /^Nada para reivindicar/i.test(head) ? 0 : rows().length;
+  };
+  const subject = (r) => raw(r.querySelector('.slMailSubject'));
+  // A carta sem os textos que mudam sozinhos ("há 2 min", "Expira em 3 dias").
+  const sign = (r) => [subject(r), (r.querySelector('.slMailWhen') || {}).title || '',
+    raw(r.querySelector('.slMailContents')),
+    [...r.querySelectorAll('.slMailContents [title]')].map((e) => e.title).join(',')].join('|');
+  const picture = () => [waiting(), ...rows().map(sign)].join(' / ');
+  // Clica e confere que o jogo aceitou o clique; sem isso, tenta de novo dentro do prazo.
+  const press = async (find) => {
+    for (let k = 0; k < 40 && Date.now() < until; k += 1) {
+      const b = find();
+      if (b && !b.disabled) {
+        b.click();
+        if (busy()) return true;
+      }
+      await sl(300);
+    }
+    return false;
+  };
+  // Depois do clique a resposta vem mesmo além do prazo (a folga do Python cobre).
+  const answerBy = until + 8000;
+  const before = picture();
+  let mode = 'nada';
+  let answered = true;
+  if (waiting() > 0) {
+    if (Date.now() > until) {
+      await shutWin();
+      return {ok: false, why: 'prazo'};
+    }
+    if (allBt()) {
+      if (!(await press(allBt))) {
+        return {ok: false, why: 'correio_lento', detail: ['o Reivindicar tudo não respondeu', ...(await shutWin())]};
+      }
+      mode = 'tudo';
+      answered = await idle(answerBy);
+    } else {
+      mode = 'preso';
+      const tried = new Set();  // a que não sai não recebe o segundo clique
+      for (let pass = 0; pass < 30 && answered && Date.now() < until; pass += 1) {
+        const row = rows().find((r) => {
+          const b = r.querySelector('button.slMailClaimBtn');
+          return b && !b.disabled && !tried.has(sign(r));
+        });
+        if (!row) break;
+        const mark = sign(row);
+        const same = () => rows().filter((r) => sign(r) === mark);
+        const count = same().length;
+        if (!(await press(() => same().length && same()[0].querySelector('button.slMailClaimBtn')))) break;
+        mode = 'um_a_um';
+        answered = await idle(answerBy);
+        if (same().length >= count) tried.add(mark);
+      }
+    }
+  }
+  const moved = picture() !== before;
+  const notes = [];
+  if (!answered) notes.push('o jogo não respondeu');
+  notes.push(...fresh().slice(0, 2));
+  if (mode !== 'nada') {
+    const why = (r) => {
+      const pills = [...r.querySelectorAll('.slMailContents > *')];
+      if (r.querySelector('.slMailHeld')) return raw(r.querySelector('.slMailHeld'));
+      if (r.classList.contains('slMailRowDeath')) return 'aviso de morte na Praça';
+      if (pills.length && pills.every((p) => p.classList.contains('slMailGrant'))) return pills.map(raw).join(', ');
+      return pills.length ? 'com itens ou moeda' : 'sem anexo';
+    };
+    if (w.querySelector('.slMailResultWarn')) notes.push('mochila cheia');
+    const left = rows();
+    if (left.length) {
+      notes.push('ficou: ' + left.slice(0, 4).map((r) => subject(r) + ' (' + why(r) + ')').join(', ')
+        + (waiting() > 4 ? ' e mais ' + (waiting() - 4) : ''));
+    }
+    if (mode === 'preso') {
+      const labels = [...w.querySelectorAll('button')].filter((b) => vis(b) && !b.disabled).map(raw);
+      notes.push('botões: ' + [...new Set(labels)].slice(0, 12).join(' | '));
+    }
+  }
+  return {ok: true, why: mode, detail: [moved ? 'mudou' : 'igual', ...notes, ...(await shutWin())]};
 }"""
+)
 
 # --- materiais (F3/F4, 30/11): portados do rt.js da trade 1, que anunciou Pedra e pediu chave ao
 # vivo de 21 a 27/11 (mkCriarBt, .mkModalCard, .mkBuscaInput, .mkPrecoInput, "Máx", "2 DIAS",
@@ -725,503 +968,879 @@ PROBE_FORMS_JS = """async ({until, orderItem, sellItems}) => {
 # A tela só dispara a busca: o que ela devolve (MarketPage, MarketOrderPage, MarketMyOrders) vem
 # pelo protocolo. Nas ações, o RESUMO tem de mostrar o preço antes do clique final; senão, cancela.
 
-# Vitrine (lida ao vivo em 30/11): limpa os filtros que o dono tenha deixado (em 30/11 havia "LEVEL
-# mín 4", que esconde chave e Pedra; a trava da trade 1 em 22/11 foi o filtro de categoria), põe a
-# moeda em Ouro (`button.mkSegMoeda` com a imagem "Ouro"; "Limpar filtros" volta para "Todas") e
-# ORDENAR em "Menor preço", e busca (`input.mkBuscaInput` + `button.mkBuscaBt`). `why` = "ordenado"
-# quando conseguiu ordenar: a 1ª página traz os mais baratos. Os cartões são `button.mkCard`
-# (.mkCardNome, .mkCardPreco, .mkCardPe com o vendedor).
-SEARCH_VITRINE_JS = """async ({name, coin, until}) => {
+# Vitrine (cliente de 28/12, lido em panel-DmN2fkT_.js e na tela em 29/12): agora fica em Comprar
+# (`button.slTab[data-tab="buy"]`) → Vitrine (`button.mkTelaBt[data-tab="showcase"]`). O que mudou:
+# - não há botão de buscar: o jogo busca 350 ms depois da última letra, e só se o texto mudou.
+#   Clicar na aba já aberta também não busca mais. Por isso os filtros (e o texto da busca anterior)
+#   saem sempre antes, senão buscar o mesmo nome duas vezes não traria página nova;
+# - a moeda foi para dentro de "Filtros" (`button.mkFiltroBt`): `.mkSegMoedas` com o texto "Todas" e
+#   os botões com a imagem "Ouro" e "Diamante";
+# - cada filtro ligado vira uma etiqueta na barra (`.mkAtivos button.mkAtivo`; a da moeda tem a
+#   imagem dela), e "Remover todos os filtros" (`.mkResInfo button.mkLink`) limpa filtros, moeda e
+#   texto, mas não a categoria nem a ordem. Em Sombras e Cartas o filtro de classe fica guardado sem
+#   aparecer no "Remover todos": a categoria volta para "Todos" antes;
+# - ORDENAR (`.mkOrdem select`) só ganha "Menor preço" quando a configuração do mercado chega.
+# As etiquetas dizem o que está ligado de verdade: se sobrar uma que o robô não pediu (em 30/11 era
+# "LEVEL mín 4", que esconde chave e Pedra), a leitura não vale (`filtro_preso`).
+# `why` = "ordenado" quando a 1ª página traz os mais baratos em ouro; sem a ordem ou sem a moeda,
+# "sem_ordem" (com as duas moedas juntas, os preços em 💎 tomariam a 1ª página); "vazio" quando a tela
+# não mostrou nenhum anúncio.
+# Cada passo espera a resposta do anterior (`.mkGrade[aria-busy]`) e só volta quando a busca pedida
+# terminou na tela: o feed lê toda página que chega, e a atrasada (o mercado inteiro, o nome anterior)
+# passaria por cima da certa. Os cartões do BUY_LISTING_JS também já estão prontos.
+SEARCH_VITRINE_JS = """async ({name, until}) => {
+  const coin = 'Ouro';
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const txt = (e) => ((e && e.textContent) || '').replace(/\\s+/g, ' ').trim();
   const setV = (inp, v) => {
     const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     s.call(inp, String(v));
     inp.dispatchEvent(new Event('input', {bubbles: true}));
   };
+  const waitFor = async (get, ms) => {
+    const end = Math.min(until, Date.now() + ms);
+    while (!get() && Date.now() < end) await sl(150);
+    return get();
+  };
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Vitrine'));
+  // A janela abre com "Carregando…" e as abas vêm depois.
+  const tab = await waitFor(() => w.querySelector('button.slTab[data-tab="buy"]'), 10000);
   if (!tab) return {ok: false, why: 'sem_aba'};
   tab.click();
-  await sl(700);
-  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
-  const bs = () => [...w.querySelectorAll('button')].filter(vis);
-  for (const label of ['Limpar filtros', 'Remover todos os filtros']) {
-    const b = bs().find((x) => txt(x) === label);
-    if (b) { b.click(); await sl(400); }
-  }
-  const todos = bs().find((x) => x.classList.contains('mkCat') && txt(x) === 'Todos');
-  if (todos && !todos.classList.contains('on')) { todos.click(); await sl(400); }
-  // MOEDA: "Ouro" pelo ícone; "Todas" (o estudo das insígnias e núcleos, vendidos em 💎 e em ouro)
-  // é o botão de texto do mesmo grupo, não o "Todas" das classes (`mkClasse`).
-  // Sempre procurado de novo: o clique redesenha o grupo.
-  const seg = () => (coin === 'Todas'
-    ? [...w.querySelectorAll('button.mkSegBt')].filter(vis).find((b) => txt(b) === 'Todas')
-    : [...w.querySelectorAll('button.mkSegMoeda')].find((b) => b.querySelector(`img[alt="${coin}"]`)));
-  if (seg() && !seg().classList.contains('on')) { seg().click(); await sl(400); }
-  let sorted = false;
-  for (const sel of [...w.querySelectorAll('select')].filter(vis)) {
-    const opt = [...sel.options].find((o) => /^Menor pre[çc]o$/i.test(o.text.trim()));
-    if (!opt) continue;
-    if (sel.value !== opt.value) {
-      sel.value = opt.value;
-      sel.dispatchEvent(new Event('input', {bubbles: true}));
-      sel.dispatchEvent(new Event('change', {bubbles: true}));
-      await sl(400);
+  const screen = await waitFor(() => w.querySelector('button.mkTelaBt[data-tab="showcase"]'), 5000);
+  if (!screen) return {ok: false, why: 'sem_aba'};
+  screen.click();
+  const inp = await waitFor(() => [...w.querySelectorAll('.mkCorpo .mkBusca input.mkBuscaInput')].find(vis), 5000);
+  const grid = w.querySelector('.mkCorpo .mkGrade');
+  if (!inp || !grid) return {ok: false, why: 'sem_busca'};
+  const cheapest = () => {
+    for (const sel of [...w.querySelectorAll('.mkOrdem select')].filter(vis)) {
+      const opt = [...sel.options].find((o) => /^Menor pre[çc]o$/i.test(o.text.trim()));
+      if (opt) return {sel, opt};
     }
-    sorted = sel.value === opt.value;
+    return null;
+  };
+  await waitFor(cheapest, 8000);
+  const busy = () => grid.getAttribute('aria-busy') === 'true';
+  const calm = async () => {
+    await sl(400);
+    while (busy() && Date.now() < until) await sl(100);
+  };
+  await calm();
+  // Sempre procurados de novo: cada clique redesenha a barra.
+  const category = () => [...w.querySelectorAll('button.mkCat')].filter(vis);
+  const all = category().find((b) => txt(b) === 'Todos');
+  if (all && !all.classList.contains('on')) { all.click(); await calm(); }
+  const clear = [...w.querySelectorAll('.mkResInfo button.mkLink')].find(vis);
+  if (clear) { clear.click(); await calm(); }
+  const chips = () => [...w.querySelectorAll('.mkAtivos button.mkAtivo')].filter(vis);
+  const coinOf = (e) => { const i = e.querySelector('img[alt]'); return i ? i.alt : ''; };
+  const extra = () => chips().filter((c) => !coinOf(c) || coinOf(c) !== coin);
+  for (let k = 0; k < 6 && extra().length; k += 1) { extra()[0].click(); await calm(); }
+  const coinOn = () => chips().some((c) => coinOf(c) === coin);
+  if (!coinOn()) {
+    const filters = [...w.querySelectorAll('button.mkFiltroBt')].find(vis);
+    const opened = !!filters && filters.getAttribute('aria-expanded') !== 'true';
+    if (opened) { filters.click(); await sl(300); }
+    const seg = [...w.querySelectorAll('.mkSegMoedas button.mkSegMoeda')].find((b) => coinOf(b) === coin);
+    if (seg) { seg.click(); await calm(); }
+    if (opened) { filters.click(); await sl(200); }
   }
-  const inp = w.querySelector('input.mkBuscaInput') || [...w.querySelectorAll('input[type="search"]')].find(vis);
-  if (!inp) return {ok: false, why: 'sem_busca'};
+  const on = category().find((b) => b.classList.contains('on'));
+  const left = [...extra().map((c) => txt(c.querySelector('span') || c)), ...(on && txt(on) !== 'Todos' ? [txt(on)] : [])];
+  if (left.length) return {ok: false, why: 'filtro_preso', detail: left};
+  const order = cheapest();
+  if (order && order.sel.value !== order.opt.value) {
+    order.sel.value = order.opt.value;
+    order.sel.dispatchEvent(new Event('change', {bubbles: true}));
+    await calm();
+  }
+  const sorted = !!order && order.sel.value === order.opt.value;
+  // A busca começou: a grade fica ocupada de novo depois do texto. O observador vê a passagem mesmo
+  // quando ela dura menos que uma espera daqui (e não a confunde com a busca anterior ainda aberta).
+  let started = false;
+  const watch = new MutationObserver(() => { if (busy()) started = true; });
+  watch.observe(grid, {attributes: true, attributeFilter: ['aria-busy']});
   setV(inp, name);
-  await sl(300);
-  const go = w.querySelector('button.mkBuscaBt') || bs().find((x) => txt(x) === 'Buscar');
-  if (go) go.click();
-  await sl(800);
-  return {ok: true, why: sorted ? 'ordenado' : 'sem_ordem', detail: [seg() && seg().classList.contains('on') ? coin : 'moeda?']};
+  while (!(started && !busy()) && Date.now() < until) await sl(100);
+  watch.disconnect();
+  if (!started || busy()) return {ok: false, why: 'prazo'};
+  const failed = [...w.querySelectorAll('.mkCorpo .mkErro')].find(vis);
+  if (failed) return {ok: false, why: 'sem_resposta', detail: [txt(failed.querySelector('.mkErroTxt') || failed)]};
+  const cards = grid.querySelectorAll('button.mkCard').length;
+  return {ok: true, why: !cards ? 'vazio' : sorted && coinOn() ? 'ordenado' : 'sem_ordem',
+          detail: [coinOn() ? coin : 'moeda?', String(cards)]};
 }"""
 
-# Comprar um anúncio da vitrine (só chave de Pedra abaixo do teto; G6). O cartão tem de ter o nome,
-# o preço e o vendedor esperados; no detalhe (.slModal.mkModalCard, lido ao vivo em 30/11:
-# "vendido por <vendedor>", `input.mkQtdCompra`, "TOTAL <total> <preço> x <qtd>", "Fechar" e
-# `button.mkComprar`) confere quantidade e total antes de COMPRAR. Sem bater, fecha sem comprar.
-BUY_LISTING_JS = """async ({name, seller, quote, quantity, total, until}) => {
+# Comprar um anúncio da vitrine (só chave de Pedra abaixo do teto; G6), na tela de 28/12 (lida em
+# panel-DmN2fkT_.js e na tela em 29/12). Tudo se confere pelo elemento certo e pelo valor inteiro,
+# nunca por trecho do texto do modal (o rodapé traz também "Seu saldo", que pode conter o total):
+# - cartão `.mkGrade button.mkCard` (o nosso tem `.mkCardMeu`): `.mkCardNome` "<nome>" ou "<nome>
+#   (sinal de vezes)<quantidade>", `.mkCardPreco` com o preço de um e `.mkCardPe i span` com o
+#   vendedor. Do mesmo vendedor no mesmo preço vale o 1º, como o `_buyable` do runner espera;
+# - todo valor em ouro vem em `.slMoneyGold` (em 💎, `.slMoneyDia`), sempre por extenso
+#   ("3.200.000");
+# - o detalhe (`.slModal.mkModalCard`) abre na hora com "Carregando…" e o nome entra no título
+#   (`.mkDetNome`) quando o jogo responde; se o anúncio acabou, o jogo fecha o modal sozinho;
+# - vendedor em `.mkDetMeta b`; quantidade em `input.mkQtdCompra` (com `max`), que não existe no
+#   anúncio de uma unidade só;
+# - a palavra TOTAL saiu: o rodapé `.mkPeTotal` tem `.mkTotal` "665.000" e "7 (vezes) 95.000 cada";
+# - `.mkComprar` diz "Comprar 7" (ou "Comprar", com uma unidade; "Saldo insuficiente" sem ouro). No
+#   anúncio "Somente oferta" o mesmo botão faz uma proposta: o rótulo tem de ser o de comprar;
+# - o clique redesenha o MESMO modal: `.mkConfirma` "Deseja comprar <nome> (vezes)7 por 665.000?" no
+#   lugar do rodapé, "Voltar" e outro `.mkComprar`, "Confirmar compra". Só confirma se a pergunta
+#   traz o nome, a quantidade e o total exatos em ouro. Um modal novo no meio também não confirma.
+# Fechar: "Fechar" (na confirmação, "Voltar" antes). O ✕ do modal não existe mais; o que sobra fecha
+# pelo clique no fundo dele (`.slModalFundo`, que fecha só aquele modal) e, por último, pelo Esc.
+BUY_LISTING_JS = (
+    """async ({name, seller, quote, quantity, total, until}) => {"""
+    + _REFUSED
+    + """
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const txt = (e) => ((e && e.textContent) || '').replace(/\\s+/g, ' ').trim();
+  const seen = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const gold = (e) => txt(e && e.querySelector('.slMoneyGold'));
+  const br = (n) => String(n).replace(/\\B(?=(\\d{3})+$)/g, '.');
   const setV = (inp, v) => {
     const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     s.call(inp, String(v));
     inp.dispatchEvent(new Event('input', {bubbles: true}));
-    inp.dispatchEvent(new Event('change', {bubbles: true}));
   };
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
-  // Nome exato (a quantidade, "\u00d74", pode vir junto), preço e vendedor exatos.
-  const nameOk = (t) => t === name || t.startsWith(name + ' \u00d7');
-  const card = [...w.querySelectorAll('button.mkCard')].filter(vis).find((c) =>
-    nameOk(txt(c.querySelector('.mkCardNome'))) && txt(c.querySelector('.mkCardPreco')).split(' ')[0] === quote
-    && txt(c.querySelector('.mkCardPe')).split(' ')[0] === seller);
+  // Nome exato (a quantidade do anúncio, "\\u00d740", pode vir junto), preço em ouro e vendedor.
+  const nameOk = (t) => t === name || (t.startsWith(name + ' \\u00d7') && /^[\\d.]+$/.test(t.slice(name.length + 2)));
+  const find = () => [...w.querySelectorAll('.mkGrade button.mkCard')].filter(vis).find((c) =>
+    !c.classList.contains('mkCardMeu') && nameOk(txt(c.querySelector('.mkCardNome')))
+    && gold(c.querySelector('.mkCardPreco')) === quote && txt(c.querySelector('.mkCardPe i span')) === seller);
+  // A busca acabou de voltar: com a CPU cheia, a grade pode ainda estar se desenhando.
+  let card = find();
+  for (let i = 0; i < 10 && !card && Date.now() < until; i += 1) { await sl(300); card = find(); }
   if (!card) return {ok: false, why: 'nao_achei'};
-  const before = new Set([...document.querySelectorAll('.slModal')].filter(vis));
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  const modals = () => [...document.querySelectorAll('.slModal')].filter(vis);
+  const before = new Set(modals());
   card.click();
   let md = null;
-  for (let i = 0; i < 30 && !md && Date.now() < until; i += 1) {
-    await sl(300);
-    md = [...document.querySelectorAll('.slModal.mkModalCard')].filter(vis).filter((m) => !before.has(m))
-      .find((m) => txt(m).toLowerCase().startsWith(name.toLowerCase()));
+  for (let i = 0; i < 10 && !md; i += 1) {
+    md = modals().find((m) => m.classList.contains('mkModalCard') && !before.has(m)) || null;
+    if (!md) await sl(200);
   }
   if (!md) return {ok: false, why: 'sem_detalhe'};
-  const close = async () => {
-    const f = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Fechar');
-    if (f) { f.click(); await sl(400); }
-  };
-  if (!txt(md).includes('vendido por ' + seller)) { await close(); return {ok: false, why: 'outro_vendedor'}; }
-  const qty = md.querySelector('input.mkQtdCompra');
-  if (!qty) { await close(); return {ok: false, why: 'sem_quantidade'}; }
-  if (Number(qty.max || quantity) < quantity) { await close(); return {ok: false, why: 'menos_disponivel', detail: [String(qty.max)]}; }
-  setV(qty, quantity);
-  await sl(400);
-  const t = txt(md);
-  const i = t.indexOf('TOTAL');
-  const seen = i < 0 ? '' : t.slice(i, i + 60);
-  if (String(qty.value) !== String(quantity) || !seen.includes(total) || !seen.includes(quote)) {
-    await close();
-    return {ok: false, why: 'total', detail: [seen, String(qty.value)]};
-  }
-  const buy = md.querySelector('button.mkComprar') || [...md.querySelectorAll('button')].find((x) => txt(x) === 'COMPRAR');
-  if (!buy || buy.disabled) { await close(); return {ok: false, why: 'sem_comprar'}; }
-  if (Date.now() > until) { await close(); return {ok: false, why: 'prazo'}; }
-  buy.click();
-  // Passo de confirmação (visto em 01/12 10:40: o jogo troca o conteúdo do MESMO modal para a
-  // confirmação, com "Voltar"; o script antigo procurava outro modal, não achou, e a janela ficou
-  // aberta parando o mercado). Confirma só se o passo cita o item e a conta (total, ou quantidade
-  // e preço). Qualquer outra coisa: Voltar e Fechar, nunca deixa a janela aberta.
-  // Conferido no bundle público de 01/12 (panel-*.js) e nos textos /locales/pt-BR: o COMPRAR
-  // ("market.actions.buy") só redesenha o mesmo modal com "Voltar" ("common.back") e "Confirmar
-  // compra" ("market.detail.confirm_purchase", também `.mkComprar`, elemento novo); a dica do jogo
-  // é "Você revisa o valor antes de confirmar". O total sai por extenso (Intl pt-BR, "3.200.000").
-  const labels = (root) => [...root.querySelectorAll('button')].filter(vis).map(txt);
-  const byLabel = (root, re) => [...root.querySelectorAll('button')].filter(vis)
-    .find((x) => re.test(txt(x)) && !x.disabled);
+  const open = () => md.isConnected && vis(md);
+  const button = (re) => [...md.querySelectorAll('button')].filter(vis).find((b) => re.test(txt(b)) && !b.disabled);
+  const gone = async () => { for (let k = 0; k < 6 && open(); k += 1) await sl(100); return !open(); };
   const shut = async () => {
-    const back = vis(md) && byLabel(md, /^voltar$/i);
-    if (back) { back.click(); await sl(500); }
-    for (let k = 0; k < 2 && vis(md) && md.isConnected; k += 1) {
-      const f = byLabel(md, /^(fechar|✕|\u00d7)$/i) || md.querySelector('.slModalClose');
-      if (!f) break;
-      f.click();
-      await sl(500);
-    }
-    if (vis(md) && md.isConnected) {
+    const back = open() && !button(/^fechar$/i) && button(/^voltar$/i);
+    if (back) { back.click(); await sl(300); }
+    const close = open() && button(/^fechar$/i);
+    if (close) { close.click(); await gone(); }
+    const fundo = open() && md.closest('.slModalFundo');
+    if (fundo) { fundo.click(); await gone(); }
+    if (open()) {
       window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
-      await sl(500);
+      await gone();
     }
-    return !(vis(md) && md.isConnected);
+    return !open();
   };
-  let step = null;
+  const refuse = async (why, detail) => {
+    const closed = await shut();
+    return {ok: false, why, detail: [...(detail || []), ...(closed ? [] : ['ficou_aberta'])]};
+  };
+  // O nome no título diz que o detalhe chegou (o jogo desiste sozinho em 15 s e mostra `.mkErro`).
+  const title = () => md.querySelector('.slModalTitle .mkDetNome');
+  while (open() && !title() && !md.querySelector('.mkErro') && Date.now() < until) await sl(200);
+  if (!open() || txt(title()) !== name) return refuse('sem_detalhe', [seen(md).slice(0, 80)]);
+  if (txt(md.querySelector('.mkDetMeta b')) !== seller) return refuse('outro_vendedor');
+  const foot = () => md.querySelector('.slModalActions .mkPeTotal');
+  const qty = md.querySelector('input.mkQtdCompra');
+  if (!qty && quantity !== 1) return foot() ? refuse('menos_disponivel', ['1']) : refuse('sem_quantidade');
+  if (qty) {
+    if (!(Number(qty.max) >= quantity)) return refuse('menos_disponivel', [String(qty.max)]);
+    setV(qty, quantity);
+    await sl(400);
+  }
+  // "665.000" e "7 (vezes) 95.000 cada"; com uma unidade só, a segunda linha não existe.
+  const sum = foot() && gold(foot().querySelector('.mkTotal'));
+  const each = [...((foot() && foot().querySelectorAll('small')) || [])]
+    .map((e) => ({count: (/^([\\d.]+) \\u00d7 /.exec(txt(e)) || [])[1], unit: gold(e)})).find((x) => x.count);
+  const count = each ? Number(each.count.replace(/\\./g, '')) : 0;
+  const mathOk = sum === total && (qty ? String(qty.value) === String(quantity) && count === quantity && each.unit === quote
+    : !each && total === quote);
+  if (!mathOk) return refuse('total', [seen(foot()).slice(0, 80), qty ? String(qty.value) : '1']);
+  const buy = md.querySelector('.slModalActions button.mkComprar');
+  const label = txt(buy).replace(/\\./g, '').toLowerCase();
+  if (!buy || buy.disabled || label !== (qty ? 'comprar ' + quantity : 'comprar')) {
+    return refuse('sem_comprar', [txt(buy), ...(buy && buy.title ? [buy.title.slice(0, 120)] : [])]);
+  }
+  if (Date.now() > until) return refuse('prazo');
+  buy.click();
+  const newModal = () => modals().filter((m) => m !== md && !before.has(m)).pop();
+  const ask = () => md.querySelector('.slModalActions .mkConfirma');
   for (let k = 0; k < 20 && Date.now() < until; k += 1) {
     await sl(300);
-    if (!vis(md) || !md.isConnected) return {ok: true, detail: ['sem_confirmacao']};
-    const extra = [...document.querySelectorAll('.slModal')].filter(vis)
-      .filter((m) => m !== md && !before.has(m)).pop();
-    const root = extra || md;
-    const back = byLabel(root, /^voltar$/i);
-    const again = buy.isConnected && vis(buy) && root === md;
-    if (back || extra || !again) { step = root; break; }
+    if (!open() || ask() || newModal()) break;
   }
-  if (!step) { await shut(); return {ok: false, why: 'sem_resposta'}; }
-  const said = txt(step);
-  // O total por extenso ("3.200.000") ou abreviado ("3,2M"); o cabeçalho do anúncio continua no
-  // modal e traz a quantidade do anúncio, então quantidade e preço sozinhos não bastam.
-  const sum = Number(quote.replace(/\\./g, '')) * quantity;
-  const short = [];
-  for (const [div, suf] of [[1e6, 'M'], [1e3, 'K']]) {
-    if (sum < div) continue;
-    for (const d of [0, 1, 2]) {
-      const v = (sum / div).toFixed(d);
-      if (Math.round(Number(v) * div) === sum) short.push(v.replace('.', ',') + suf, v + suf);
-    }
-    break;
-  }
-  const flat = said.toUpperCase().replace(/\\s+/g, '');
-  const cites = said.toLowerCase().includes(name.toLowerCase())
-    && (said.includes(total) || short.some((x) => flat.includes(x)));
-  const confirm = byLabel(step, /^(confirmar|comprar)/i);
-  // O mesmo botão do COMPRAR só vale se o passo mudou (apareceu o Voltar).
-  const same = confirm === buy && !byLabel(step, /^voltar$/i);
-  if (!cites || !confirm || same) {
-    const seenLabels = labels(step).slice(0, 6).join(' | ');
+  // Fechou sem perguntar: pode ter comprado; quem diz é o protocolo (MarketBought).
+  if (!open()) return {ok: true, detail: ['sem_confirmacao']};
+  if (!ask() && !newModal()) return refuse('sem_resposta');
+  const step = newModal() || md;
+  const question = ask() && ask().querySelector('p');
+  const cites = step === md && !!question && /^deseja comprar /i.test(txt(question))
+    && txt(question.querySelector('b')) === name + (qty ? ' \\u00d7' + br(quantity) : '') && gold(question) === total;
+  const confirm = button(/^confirmar compra$/i);
+  const ready = !!confirm && confirm !== buy && confirm.classList.contains('mkComprar') && !!button(/^voltar$/i);
+  if (!cites || !ready) {
+    const labels = [...step.querySelectorAll('button')].filter(vis).map(txt).slice(0, 6).join(' | ');
+    const said = seen(step === md ? ask() : step).slice(0, 160);
     const closed = await shut();
     return {ok: false, why: cites ? 'sem_confirmar' : 'confirmacao_diferente',
-            detail: [seenLabels, said.slice(0, 160), closed ? 'fechou' : 'ficou_aberta']};
+            detail: [labels, said, closed ? 'fechou' : 'ficou_aberta']};
   }
-  if (Date.now() > until) { await shut(); return {ok: false, why: 'prazo'}; }
+  if (Date.now() > until) return refuse('prazo');
   confirm.click();
-  for (let k = 0; k < 15 && vis(step) && step.isConnected && txt(step) === said; k += 1) await sl(300);
-  // O resultado vem pelo protocolo (MarketBought); a janela não pode ficar aberta.
-  if (vis(md) && md.isConnected) await shut();
-  return {ok: true, detail: ['confirmou']};
+  // O modal fecha sozinho quando o jogo responde; se recusar, fica com o motivo em `.mkErro`. O
+  // resultado vem pelo protocolo (MarketBought), e a janela não pode ficar aberta. Espera até 12 s
+  // (cabe na folga do Python, mesmo com o clique no fim do prazo).
+  const end = Date.now() + 12000;
+  while (open() && !md.querySelector('.mkErro') && Date.now() < end) await sl(300);
+  const error = open() ? txt(md.querySelector('.mkErro .mkErroTxt')) : '';
+  if (refused(error)) return refuse('recusado', [error.slice(0, 160)]);
+  const closed = await shut();
+  return {ok: true, detail: ['confirmou', ...(error ? ['o jogo respondeu: ' + error] : []), ...(closed ? [] : ['ficou_aberta'])]};
 }"""
+)
 
-# Pedidos de compra abertos de todo mundo, buscando pelo nome do item.
-SEARCH_ORDERS_JS = """async ({name, both, until}) => {
+# A tela nova, lida no bundle público (create-DTCvkPoj.js, funções `pt` = aba e `gt` = formulário;
+# as abas em panel-DmN2fkT_.js) e conferida na conta do dono em 29/12:
+# - a aba é `button.slTab[data-tab="orders"]` ("Pedidos", era "Pedidos de compra") e desenha um
+#   `.mkPedidos` que o jogo guarda entre uma abertura e outra, com a lista escolhida e o texto da
+#   última busca;
+# - em cima (`.mkPedidosTopo`), "Pedidos abertos" e "Meus pedidos" são `button.mkSegBt` (`.on` na
+#   lista escolhida) e "+ Novo pedido" é `button.mkNovoPedido` (desabilitado sem VIP);
+# - a lista é `.mkMinhas`. O jogo põe nela a classe `mkCarregando` no mesmo instante em que pede ao
+#   servidor e tira quando a resposta chega, já descartando a de um pedido anterior. Resposta com
+#   erro (15 s sem resposta é "O servidor não respondeu a tempo.") deixa a lista VELHA na tela com um
+#   `.mkErro` em cima;
+# - cada pedido é `.mkLinha.mkPedidoLinha` (`.fechado` nos encerrados): nome em `.mkLinhaNome` (com
+#   "· nível" quando o item tem), preço em `.mkLinhaPreco .slMoney` (`.slMoneyGold` ou `.slMoneyDia`),
+#   "Retido: N" em `.mkRetido` e `button.mkCancelar` nos nossos abertos.
+#
+# A lista vazia que não era vazia (27/12, com 5 pedidos abertos; refeito na bancada em 29/12): abrir a
+# aba refaz a busca ANTERIOR, e só depois sai a do nome digitado. O script antigo esperava 1,2 s e
+# voltava; com o jogo lento (mais de 0,8 s), a única resposta que tinha chegado era a da busca
+# anterior, e se ela não tinha pedidos o keeper aceitava a página vazia dela. Agora uma busca só sai
+# depois da resposta da outra, e o script só volta com a resposta da busca certa na tela, dizendo se
+# ela veio com pedidos ("lista") ou sem ("vazio").
+#
+# Trecho comum aos quatro scripts; precisa de `until`. `vis` e `sl` ficam aqui para o _ESC_CLOSE.
+_ORDERS_SCREEN = """
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
-  const setV = (inp, v) => {
-    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    s.call(inp, String(v));
-    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  // O CSS do jogo põe alguns rótulos em maiúsculas (e o `innerText` acompanha): compara sem caixa.
+  const same = (e, label) => txt(e).toLowerCase() === label.toLowerCase();
+  const on = (b) => !!b && b.classList.contains('on');
+  const fail = (why, detail) => ({ok: false, why, detail: detail || []});
+  const market = document.querySelector('.slWin.slPanel-market');
+  const panel = () => (market ? [...market.querySelectorAll('.mkPedidos')].find(vis) : null) || null;
+  const seg = (box, label) => (panel() ? [...panel().querySelectorAll(box + ' button.mkSegBt')] : [])
+    .find((b) => vis(b) && same(b, label)) || null;
+  const list = () => (panel() ? panel().querySelector('.mkMinhas') : null);
+  const loading = () => !!list() && list().classList.contains('mkCarregando');
+  const error = () => txt(list() && list().querySelector('.mkErroTxt'));
+  // Espera a resposta do jogo; verdadeiro só com a lista dela na tela (sem erro e sem prazo vencido).
+  const settled = async () => {
+    while (loading() && Date.now() < until) await sl(150);
+    return !!list() && !loading() && !list().querySelector('.mkErro, .mkVazioCarregando');
   };
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
-  if (!tab) return {ok: false, why: 'sem_aba'};
-  tab.click();
-  await sl(700);
-  const seg = (label) => [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === label);
-  const open = seg('Pedidos abertos');
-  if (open) { open.click(); await sl(700); }
-  // Só o estudo das insígnias (22/12): o pedido pode ser em ouro ou em 💎, e a lista tem de trazer
-  // os dois (o padrão do jogo). A busca das chaves não mexe no filtro: chave é só em ouro.
-  const coins = both && seg('Ouro e diamante');
-  if (coins && !coins.classList.contains('on')) { coins.click(); await sl(400); }
-  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
-  const inp = [...w.querySelectorAll('input[type="search"]')].find(vis);
-  if (!inp) return {ok: false, why: 'sem_busca'};
-  setV(inp, name);
-  await sl(1200);
-  return {ok: true};
-}"""
-
-# "Meus pedidos" (o protocolo manda a lista com o que falta de cada um).
-MY_ORDERS_JS = """async ({until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
-  if (!tab) return {ok: false, why: 'sem_aba'};
-  tab.click();
-  await sl(700);
-  const mine = [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === 'Meus pedidos');
-  if (!mine) return {ok: false, why: 'sem_meus_pedidos'};
-  mine.click();
-  await sl(800);
-  while (/Carregando/.test(w.innerText.slice(0, 600)) && Date.now() < until) await sl(250);
-  return {ok: true};
-}"""
-
-# Anunciar um item da mochila por 2 dias, em `currency` ("Ouro" ou "Diamante", o botão
-# `button.mkSegBt` do formulário). `quantity` nulo = tudo ("Máx"); com número, vai no campo de
-# quantidade (o `input.slInput` que não é o de preço). O RESUMO (lido em 04/12, Pedra em 💎) tem de
-# trazer o preço (`quote`), "x<quantidade>" (o sinal de vezes) e, com `receive`, "Você receberá |
-# <líquido>": "Pedra de Encantamento | x10 | Preço unitário | 1 | Total | 10 | Taxa do mercado
-# (10%) | i | - | 1 | Garantia do anúncio | i | 1 | devolvida | Você receberá | 9". O preço em 💎
-# não traz o nome da moeda, e 10 pedras a 1 de ouro dariam o mesmo "Você receberá | 9": a moeda se
-# confere duas vezes, pelo botão dela ligado e, com `deposit`, pela linha "Garantia do anúncio" (a
-# garantia só vem em anúncio com preço em 💎: captura de 29/11, ver `_held_outside` no runner). Os
-# números valem inteiros, não como começo de outro (revisão de 04/12).
-SELL_ITEM_JS = """async ({name, price, quote, currency, quantity, receive, deposit, until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
-  const first = (e) => ((e && e.innerText) || '').split('\\n')[0].trim();
-  const setV = (inp, v) => {
-    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    s.call(inp, String(v));
-    inp.dispatchEvent(new Event('input', {bubbles: true}));
-  };
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const open = w.querySelector('button.mkCriarBt');
-  if (!open) return {ok: false, why: 'sem_anunciar'};
-  open.click();
-  let md = null;
-  for (let i = 0; i < 40 && !md && Date.now() < until; i += 1) {
-    await sl(300);
-    md = [...document.querySelectorAll('.slModal.mkModalCard')].filter(vis)
-      .filter((m) => /ANUNCIAR NO MERCADO/i.test(m.innerText) && m.querySelector('input.mkBuscaInput')).pop();
-  }
-  if (!md) return {ok: false, why: 'sem_modal'};
-  const cancel = async () => {
-    const c = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
-    if (c) { c.click(); await sl(400); }
-  };
-  // A Pedra está na aba "Mochila" do formulário (a outra é "Sombras"; o jogo pode lembrar a última).
-  const bag = [...md.querySelectorAll('button')].filter(vis).find((x) => txt(x) === 'Mochila');
-  if (bag && !bag.classList.contains('on')) { bag.click(); await sl(600); }
-  setV(md.querySelector('input.mkBuscaInput'), name);
-  // O ladrilho vem com a quantidade na frente: "\u00d726 Pedra de Encantamento" (sonda de 29/11).
-  // Tira o "\u00d7N" antes de comparar e espera a lista aparecer (com a CPU no teto, 1 s não bastou:
-  // 30/11 10:00 e 10:09, "sem_item"; a sonda esperava 1,5 s).
-  const bare = (b) => txt(b).replace(/^\u00d7\\s*[\\d.]+\\s*/, '');
-  let hits = [];
-  for (let i = 0; i < 25 && !hits.length && Date.now() < until; i += 1) {
-    await sl(300);
-    const tiles = [...md.querySelectorAll('.mkTile, button')].filter(vis);
-    hits = tiles.filter((b) => first(b) === name || bare(b) === name);
-    if (!hits.length) hits = tiles.filter((b) => bare(b).startsWith(name));
-  }
-  if (hits.length !== 1) {
-    // O que havia na tela vai para o evento (para achar a diferença na próxima vez).
-    const seen = [...md.querySelectorAll('.mkTile')].filter(vis).slice(0, 6).map((t) => txt(t).slice(0, 60));
-    await cancel();
-    return {ok: false, why: hits.length ? 'item_ambiguo' : 'sem_item', detail: seen.length ? seen : ['nenhum ladrilho']};
-  }
-  hits[0].click();
-  await sl(1200);
-  // O clique na moeda redesenha os botões (04/12): o "ligado" se lê de novo, não no botão clicado.
-  const coins = () => [...md.querySelectorAll('button.mkSegBt')].filter((x) => txt(x) === currency);
-  const coinOn = () => coins().some((x) => x.classList.contains('on'));
-  if (!coins().length) { await cancel(); return {ok: false, why: 'sem_moeda', detail: [currency]}; }
-  if (!coinOn()) { coins()[0].click(); await sl(300); }
-  const priceIn = md.querySelector('input.mkPrecoInput');
-  if (!priceIn) { await cancel(); return {ok: false, why: 'sem_preco'}; }
-  setV(priceIn, price);
-  await sl(300);
-  if (quantity) {
-    const qty = [...md.querySelectorAll('input.slInput')]
-      .filter((x) => vis(x) && !x.classList.contains('mkPrecoInput'))[0];
-    if (!qty) { await cancel(); return {ok: false, why: 'sem_quantidade'}; }
-    setV(qty, quantity);
-  } else {
-    const max = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Máx');
-    if (max) max.click();
-  }
-  await sl(300);
-  const two = [...md.querySelectorAll('button')].find((x) => txt(x) === '2 DIAS');
-  if (two) { two.click(); await sl(400); }
-  const t = md.innerText;
-  const i = t.indexOf('RESUMO');
-  const res = i < 0 ? '' : t.slice(i, i + 420).replace(/\\n/g, ' | ');
-  // Número inteiro, não o começo de outro: "x10" não vale por "x100", nem "| 9" por "| 90".
-  const edge = (c) => !/[\\d.]/.test(c);
-  const has = (w) => {
-    for (let k = res.indexOf(w); k >= 0; k = res.indexOf(w, k + 1)) {
-      if (edge(res.charAt(k - 1)) && edge(res.charAt(k + w.length))) return true;
+  // Abre a aba Pedidos na lista `label` (sem ela, na que estiver). Trocar de aba ou de lista já pede a
+  // lista ao jogo; se ela já estava escolhida nada sairia, então com `fresh` vai à outra e volta.
+  const openOrders = async (label, fresh) => {
+    if (!vis(market)) return fail('sem_janela');
+    const tab = () => market.querySelector('button.slTab[data-tab="orders"]')
+      || [...market.querySelectorAll('button.slTab')].find((t) => /^pedidos/i.test(txt(t)));
+    // A janela pode ainda estar em "Carregando…" (as abas chegam com o pedaço do painel).
+    const limit = Math.min(until, Date.now() + 15000);
+    while (!tab() && Date.now() < limit) await sl(250);
+    if (!tab()) return fail('sem_aba');
+    if (!tab().classList.contains('slTabOn') || !panel()) tab().click();
+    while (!panel() && Date.now() < limit) await sl(150);
+    if (!panel()) return fail('sem_aba');
+    if (!label) return null;
+    const view = () => seg('.mkPedidosTopo', label);
+    if (!view()) return label === 'Meus pedidos' ? fail('sem_meus_pedidos') : fail('sem_aba');
+    if (fresh && on(view()) && !loading()) {
+      const other = [...panel().querySelectorAll('.mkPedidosTopo button.mkSegBt')].find((b) => !on(b));
+      if (other) other.click();
     }
-    return false;
+    if (!on(view())) view().click();
+    return on(view()) ? null : fail('sem_aba');
   };
-  const want = [quote];
-  if (quantity && quantity > 1) want.push('\\u00d7' + quantity);
-  if (receive !== null && receive !== undefined) want.push('Você receberá | ' + receive);
-  if (deposit) want.push('Garantia do anúncio');
-  const on = coinOn();
-  if (!on || want.some((w) => !has(w))) {
-    await cancel();
-    return {ok: false, why: 'resumo', detail: [on ? res : 'moeda ' + currency + ' desligada']};
-  }
-  const go = [...md.querySelectorAll('button')].find((x) => txt(x) === 'CONFIRMAR ANÚNCIO');
-  if (!go || go.disabled) { await cancel(); return {ok: false, why: 'sem_confirmar'}; }
-  if (Date.now() > until) { await cancel(); return {ok: false, why: 'prazo'}; }
-  go.click();
-  await sl(1500);
-  return {ok: true, detail: [res]};
-}"""
+"""
 
-# Tirar um anúncio de item da vitrine (Minhas vendas): só com exatamente uma linha ativa com o
-# nome e o preço (o resto é do dono). Com `quantity` (anúncio de Pedra em 💎, 06/12: o preço é
-# "1", que aparece em quase toda linha) o preço e a quantidade valem como números inteiros, como no
-# RESUMO do anúncio, e até `maxRows` linhas iguais podem ser todas do robô (cancela a primeira).
-CANCEL_LISTING_JS = """async ({name, quote, quantity, maxRows, until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
-  const edge = (c) => !/[\\d.]/.test(c);
-  const has = (t, w) => {
-    for (let k = t.indexOf(w); k >= 0; k = t.indexOf(w, k + 1)) {
-      if (edge(t.charAt(k - 1)) && edge(t.charAt(k + w.length))) return true;
-    }
-    return false;
-  };
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Minhas vendas'));
-  if (tab) { tab.click(); await sl(800); }
-  const named = [...w.querySelectorAll('.mkLinha.st-ativo')].filter((r) => txt(r).startsWith(name));
-  const rows = named.filter((r) => (quantity
-    ? has(txt(r), quote) && has(txt(r), String(quantity))
-    : txt(r).includes(quote)));
-  if (!rows.length) {
-    return {ok: false, why: 'nao_achei', detail: named.slice(0, 4).map((r) => txt(r).slice(0, 100))};
-  }
-  if (rows.length > Math.max(1, maxRows || 1)) return {ok: false, why: 'ambigua'};
-  const btn = rows[0].querySelector('button.mkCancelar')
-    || [...rows[0].querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
-  if (!btn) return {ok: false, why: 'sem_cancelar'};
-  if (Date.now() > until) return {ok: false, why: 'prazo'};
-  btn.click();
-  let confirm = null;
-  for (let k = 0; k < 40 && !confirm; k += 1) {
-    await sl(300);
-    const md = [...document.querySelectorAll('.slModal')].find((m) => /CANCELAR ANÚNCIO/i.test(m.innerText));
-    confirm = md && [...md.querySelectorAll('button')].find((x) => /^Cancelar an/i.test(txt(x)));
-  }
-  if (!confirm) return {ok: false, why: 'sem_confirmacao'};
-  confirm.click();
-  await sl(1200);
-  return {ok: true};
-}"""
-
-# Novo pedido de compra: busca o item, escolhe a sugestão com o nome exato, preço em ouro,
-# quantidade e 2 dias. Confere o RESUMO e a quantidade antes de publicar.
-NEW_REQUEST_JS = """async ({name, price, quantity, quote, until}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+# Só dos dois scripts que agem (publicar e cancelar): digitar, ler a recusa do jogo e fechar o modal.
+_ORDERS_ACT = (
+    _ESC_CLOSE
+    + _REFUSED
+    + """
   const setV = (inp, v) => {
     const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     s.call(inp, String(v));
     inp.dispatchEvent(new Event('input', {bubbles: true}));
     inp.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  const w = document.querySelector('.slWin.slPanel-market');
-  if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
-  if (!tab) return {ok: false, why: 'sem_aba'};
-  tab.click();
-  await sl(700);
-  const modal = () => [...document.querySelectorAll('.slModal')].filter(vis)
-    .filter((m) => /NOVO PEDIDO/i.test(m.innerText)).pop();
-  let md = modal();
-  if (!md) {
-    const nb = [...w.querySelectorAll('button')].filter(vis).find((b) => /NOVO PEDIDO/i.test(txt(b)));
-    if (!nb) return {ok: false, why: 'sem_novo_pedido'};
-    nb.click();
-    for (let i = 0; i < 40 && !(md = modal()) && Date.now() < until; i += 1) await sl(300);
-  }
-  if (!md) return {ok: false, why: 'sem_modal'};
-  const cancel = async () => {
-    const c = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar');
-    if (c) { c.click(); await sl(400); }
+  const ownTitle = (m) => ((m.querySelector(':scope > .slModalTitle') || {}).textContent || '')
+    .replace(/\\s+/g, ' ').trim();
+  const shown = () => [...document.querySelectorAll('.slModal')].filter(vis);
+  // O clique abriu outra coisa no lugar do modal esperado: fecha pelo Esc o que não estava lá antes.
+  const closeNew = async (before) => {
+    for (const m of shown().filter((x) => !before.has(x)).reverse()) await escClose(m);
   };
-  // O passo de preço só aparece depois de escolher o item (pode já existir escondido no DOM).
-  if (!vis(md.querySelector('input.mkPrecoInput'))) {
-    const busca = md.querySelector('input.mkBuscaInput');
-    if (!busca) { await cancel(); return {ok: false, why: 'sem_busca'}; }
-    setV(busca, name);
-    await sl(1300);
-    const pick = [...md.querySelectorAll('button.mkOpcao, .mkSug, [role=option], li')].filter(vis)
-      .find((x) => txt(x) === name);
-    if (!pick) { await cancel(); return {ok: false, why: 'sem_item'}; }
-    pick.click();
-    await sl(1000);
-  }
-  const gold = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Ouro');
-  if (gold && !gold.classList.contains('on')) { gold.click(); await sl(300); }
-  const priceIn = md.querySelector('input.mkPrecoInput');
-  const qtyIn = [...md.querySelectorAll('input.slInput')].find((i) => !i.classList.contains('mkPrecoInput'));
-  if (!priceIn || !qtyIn) { await cancel(); return {ok: false, why: 'sem_campos'}; }
-  setV(priceIn, price);
-  await sl(300);
-  setV(qtyIn, quantity);
-  await sl(300);
-  const two = [...md.querySelectorAll('button')].find((x) => txt(x) === '2 DIAS');
-  if (two) { two.click(); await sl(400); }
-  if (String(qtyIn.value) !== String(quantity)) { await cancel(); return {ok: false, why: 'quantidade', detail: [String(qtyIn.value)]}; }
-  const t = md.innerText;
-  const i = t.indexOf('RESUMO');
-  const res = i < 0 ? '' : t.slice(i, i + 300).replace(/\\n/g, ' | ');
-  if (!res.includes(quote)) { await cancel(); return {ok: false, why: 'resumo', detail: [res]}; }
-  const pub = [...md.querySelectorAll('button')].find((x) => txt(x) === 'PUBLICAR PEDIDO');
-  if (!pub || pub.disabled) { await cancel(); return {ok: false, why: 'sem_publicar'}; }
-  if (Date.now() > until) { await cancel(); return {ok: false, why: 'prazo'}; }
-  pub.click();
-  await sl(1200);
-  const md2 = [...document.querySelectorAll('.slModal')].filter(vis).pop();
-  if (md2 && /Você está pedindo|Confirm/i.test(md2.innerText)) {
-    const p2 = [...md2.querySelectorAll('button')].find((x) => /PUBLICAR|CONFIRMAR/i.test(txt(x)));
-    if (p2) { p2.click(); await sl(1200); }
-  }
-  return {ok: true, detail: [res]};
-}"""
+  // Fecha o modal que o script abriu pelo botão de desistir dele; se ficar, pelo Esc do jogo.
+  const giveUp = async (md, label) => {
+    const b = [...md.querySelectorAll('.slModalActions button')].find((x) => same(x, label) && !x.disabled);
+    if (b) b.click();
+    for (let i = 0; i < 10 && vis(md); i += 1) await sl(150);
+    if (vis(md)) await escClose(md);
+  };
+"""
+)
 
-# Cancelar um pedido de compra (Meus pedidos): o cartão com o nome, o preço e "Retido", com um
-# único "Cancelar"; o modal tem de citar o item.
-CANCEL_REQUEST_JS = """async ({name, quote, until}) => {
+# Pedidos abertos de todo mundo, buscando pelo nome do item, só os em ouro (o robô não compra com 💎).
+# A busca é `.mkPedidosBarra input.mkBuscaInput`: o jogo busca 0,4 s depois da última tecla ou na hora
+# com o Enter, que é o usado aqui, porque pede sempre, mesmo com o texto igual ao da busca anterior. O
+# Enter vai só para o campo (sem subir: na janela do jogo ele abre o chat). A moeda é `.mkSegMoedas`
+# ("Ouro e diamante", "Ouro", "Diamante") e o jogo lembra a escolhida: em "Diamante" a lista viria
+# vazia com pedidos em ouro abertos. `why` = "lista" ou "vazio" (a tela mostrou a resposta desta
+# busca), e o detalhe é o número de linhas (a página traz até 24, os mais caros primeiro).
+SEARCH_ORDERS_JS = (
+    """async ({name, until}) => {"""
+    + _ORDERS_SCREEN
+    + """
+  const bad = await openOrders('Pedidos abertos', false);
+  if (bad) return bad;
+  // A resposta da busca que a aba refez sai antes: o feed lê toda página que chega, até a dela.
+  await settled();
+  const gold = () => seg('.mkSegMoedas', 'Ouro');
+  if (gold() && !on(gold())) {
+    gold().click();
+    if (!on(gold())) return fail('sem_moeda');
+    await settled();
+  }
+  const box = () => (panel() ? [...panel().querySelectorAll('.mkPedidosBarra input.mkBuscaInput')].find(vis) : null);
+  if (!box()) return fail('sem_busca');
+  let done = false;
+  for (let turn = 0; turn < 2 && !done; turn += 1) {
+    if (turn) {
+      if (!/^calma/i.test(error()) || Date.now() + 5000 > until) break;
+      await sl(3000);  // o limite de buscas seguidas passa com uma pausa; o resto fica para a próxima olhada
+    }
+    const inp = box();
+    if (!inp) return fail('sem_busca');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, name);
+    inp.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', cancelable: true}));
+    if (!loading()) return fail('sem_busca', ['o Enter não buscou']);
+    done = await settled();
+  }
+  if (!done) return fail('pedidos_sem_resposta', [error()]);
+  // A lista na tela é mesmo a desta busca? O nome vale por trecho e sem acento, como no jogo.
+  const plain = (s) => s.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().trim();
+  const rows = [...list().querySelectorAll('.mkPedidoLinha')];
+  const ours = !!box() && box().value === name && on(seg('.mkPedidosTopo', 'Pedidos abertos'))
+    && (!gold() || on(gold()))
+    && rows.every((r) => plain(txt(r.querySelector('.mkLinhaNome'))).includes(plain(name)));
+  if (!ours || (!rows.length && !list().querySelector('.mkVazio'))) {
+    return fail('pedidos_sem_resposta', ['a lista na tela era de outra busca']);
+  }
+  return {ok: true, why: rows.length ? 'lista' : 'vazio', detail: [String(rows.length)]};
+}"""
+)
+
+# "Meus pedidos" (o protocolo manda a lista com o que falta de cada um). Pede a lista de novo mesmo com
+# ela já na tela e só volta com a resposta: "vazio" é a conta sem pedido aberto, não a lista que ainda
+# não chegou (`.mkCapacidade` só existe depois da primeira resposta).
+MY_ORDERS_JS = (
+    """async ({until}) => {"""
+    + _ORDERS_SCREEN
+    + """
+  const bad = await openOrders('Meus pedidos', true);
+  if (bad) return bad;
+  if (!(await settled()) || !on(seg('.mkPedidosTopo', 'Meus pedidos')) || !list().querySelector('.mkCapacidade')) {
+    return fail('pedidos_sem_resposta', [error()]);
+  }
+  const open = list().querySelectorAll('.mkPedidoLinha:not(.fechado)').length;
+  return {ok: true, why: open ? 'lista' : 'vazio', detail: [String(open)]};
+}"""
+)
+
+# Anunciar um item da mochila por 2 dias, em `currency` ("Ouro" ou "Diamante"). `quantity` nulo =
+# tudo ("Máx"); com número, vai no campo de quantidade.
+#
+# Tela de 28/12 (create-DTCvkPoj.js, `openCreateListing`): o "+ VENDER" (`button.mkCriarBt`, no topo
+# da janela em qualquer aba) abre `.slModal.mkModalCard` "Anunciar no mercado":
+# - passo 1: "Mochila"/"Sombras" (`button.mkSegFonte`), a busca (`input.mkBuscaInput`, sem botão:
+#   filtra 250 ms depois de digitar) e os itens em `.mkEscolha`, em grade (`button.mkTile` com
+#   `.mkTileNome`) ou em lista (`button.mkOpcao` com `.mkOpcaoNome`), como o jogador deixou. Com a
+#   lista a caminho, `.mkEscolha` fica com `mkCarregando` e os itens de antes na tela. O travado vem
+#   desligado, com o motivo no `title`;
+# - passo 2 (`.mkForm`): moeda e duração em `button.mkSegBt` (o ligado tem `on`), preço em
+#   `input.mkPrecoInput`, "Somente oferta" (tem de ficar desligado), quantidade em `.mkQtdLinha`.
+#   Trocar a moeda apaga o preço, e trocar a duração redesenha o formulário. A duração começa em
+#   "1 dia": "2 dias" é conferido ligado, porque o RESUMO não fala dela;
+# - o RESUMO (`.mkResumo`): `.mkResumoItem` "Você está anunciando: <b>nome</b> x10" (sem o x quando
+#   é 1) e uma `.mkResumoLinha` por valor: "Preço unitário" (só com mais de 1), "Total", "Taxa do
+#   mercado (10%)", "Garantia do anúncio" (só com preço em 💎) e "Você receberá". Cada valor é um
+#   `.slMoney` com a moeda na classe (`slMoneyGold` ou `slMoneyDia`): o ouro e o 💎 se conferem no
+#   próprio RESUMO. Sem poder anunciar, o RESUMO traz só o motivo;
+# - publica em `.slModalActions button.mkComprar` "Anunciar" (era "CONFIRMAR ANÚNCIO"), num clique
+#   só. Aceito, o jogo fecha o modal; recusado, o motivo aparece em `.mkErro` e o modal fica.
+# `recusado` = o jogo disse não, com o texto dele (`refused`). Falha de conexão não é recusa (o anúncio
+# pode ter saído): devolve ok, e quem confirma é o protocolo, como sempre.
+SELL_ITEM_JS = (
+    """async ({name, price, quote, currency, quantity, receive, deposit, until}) => {"""
+    + _REFUSED
+    + """
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const txt = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+  const raw = (e) => ((e && e.textContent) || '').replace(/\\s+/g, ' ').trim();
+  const br = (n) => String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.');
+  const plain = (s) => s.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase();
+  const setV = (inp, v) => {
+    const s = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    s.call(inp, String(v));
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+  };
   const w = document.querySelector('.slWin.slPanel-market');
   if (!w) return {ok: false, why: 'sem_janela'};
-  const tab = [...w.querySelectorAll('.slTab')].find((t) => txt(t).startsWith('Pedidos de compra'));
-  if (!tab) return {ok: false, why: 'sem_aba'};
-  tab.click();
-  await sl(700);
-  const mine = [...w.querySelectorAll('button')].filter(vis).find((b) => txt(b) === 'Meus pedidos');
-  if (mine) { mine.click(); await sl(900); }
-  const cards = [...w.querySelectorAll('*')].filter((n) => txt(n).startsWith(name) && /Retido/i.test(txt(n))
-    && txt(n).includes(quote) && [...n.querySelectorAll('button')].filter((x) => txt(x) === 'Cancelar').length === 1);
-  // Cada cartão casa também pelos ancestrais com um só "Cancelar": conta os botões distintos. Mais de
-  // um = há outro pedido com o mesmo nome e preço (pode ser do dono): não cancela nenhum (G5).
-  const btns = new Set(cards.map((n) => [...n.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar')));
-  if (btns.size > 1) return {ok: false, why: 'ambiguo'};
-  const card = cards.sort((a, b) => txt(a).length - txt(b).length)[0];
-  if (!card) return {ok: false, why: 'nao_achei'};
   if (Date.now() > until) return {ok: false, why: 'prazo'};
-  [...card.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar').click();
+  const open = w.querySelector('button.mkCriarBt');
+  if (!open || open.disabled) return {ok: false, why: 'sem_anunciar'};
+  const before = new Set(document.querySelectorAll('.slModal'));
+  open.click();
+  let md = null;
+  for (let i = 0; i < 40 && !md; i += 1) {
+    await sl(300);
+    md = [...document.querySelectorAll('.slModal.mkModalCard')].filter((m) => vis(m) && !before.has(m)
+      && /^anunciar no mercado$/i.test(raw(m.querySelector('.slModalTitle')))
+      && m.querySelector('input.mkBuscaInput')).pop() || null;
+    if (Date.now() > until) break;
+  }
+  if (!md) {
+    // Abriu outra coisa no lugar: fecha pelo fundo (no jogo é sempre sair sem fazer).
+    const seen = [];
+    for (const m of [...document.querySelectorAll('.slModal')].filter((x) => vis(x) && !before.has(x)).reverse()) {
+      const back = m.closest('.slModalFundo');
+      seen.push(raw(m.querySelector('.slModalTitle')) || raw(m).slice(0, 80));
+      if (back) { back.click(); await sl(400); }
+    }
+    return {ok: false, why: 'sem_modal', detail: seen};
+  }
+  // Fecha pelo "Cancelar"; se não fechou, pelo fundo do modal (o próprio jogo: só fecha).
+  const shut = async () => {
+    const no = [...md.querySelectorAll('.slModalActions button')].find((b) => raw(b) === 'Cancelar');
+    if (no) { no.click(); await sl(400); }
+    if (md.isConnected) {
+      const back = md.closest('.slModalFundo');
+      if (back) { back.click(); await sl(400); }
+    }
+    return !md.isConnected;
+  };
+  const fail = async (why, detail) => {
+    const closed = await shut();
+    return {ok: false, why, detail: [...(detail || []), ...(closed ? [] : ['ficou_aberta'])]};
+  };
+  // A Pedra está em "Mochila" (a outra fonte é "Sombras").
+  const bag = () => [...md.querySelectorAll('button.mkSegFonte')].find((b) => raw(b) === 'Mochila');
+  if (bag() && !bag().classList.contains('on')) { bag().click(); await sl(300); }
+  setV(md.querySelector('input.mkBuscaInput'), name);
+  const tiles = () => [...md.querySelectorAll('.mkEscolha .mkTile, .mkEscolha .mkOpcao')].filter(vis);
+  const label = (b) => raw(b.querySelector('.mkTileNome, .mkOpcaoNome'));
+  const told = (b) => (label(b) + ' ' + raw(b.querySelector('.mkTileQtd, .mkOpcao > em'))).trim();
+  // Só vale a lista já filtrada: com item de outro nome na tela, a busca ainda não chegou.
+  let hits = [];
+  let empty = 0;
+  await sl(400);
+  for (let i = 0; i < 40 && !hits.length && empty < 4 && Date.now() < until; i += 1) {
+    await sl(250);
+    const box = md.querySelector('.mkEscolha');
+    if (!box || box.classList.contains('mkCarregando')) continue;
+    const all = tiles();
+    if (all.some((b) => !plain(label(b)).includes(plain(name)))) continue;
+    hits = all.filter((b) => label(b) === name);
+    if (!hits.length) empty += 1;
+  }
+  if (hits.length > 1) return fail('item_ambiguo', hits.slice(0, 6).map(told));
+  if (!hits.length && Date.now() > until) return fail('prazo');
+  if (!hits.length || hits[0].disabled) {
+    // O que havia na tela vai para o evento (para achar a diferença na próxima vez).
+    const seen = hits.length ? [hits[0].title] : tiles().slice(0, 6).map(told);
+    return fail('sem_item', seen.length ? seen : ['nenhum item na lista']);
+  }
+  hits[0].click();
+  for (let i = 0; i < 10 && raw(md.querySelector('.mkEscolhido b')) !== name; i += 1) await sl(200);
+  if (raw(md.querySelector('.mkEscolhido b')) !== name) return fail('sem_item', ['o item não ficou escolhido']);
+  // Cada clique redesenha os botões: o "ligado" se lê de novo, não no botão clicado (04/12).
+  const seg = (text) => [...md.querySelectorAll('.mkForm button.mkSegBt')]
+    .find((b) => raw(b).toLowerCase() === text.toLowerCase());
+  const isOn = (text) => !!seg(text) && seg(text).classList.contains('on');
+  const days = '2 dias';
+  if (!seg(currency)) return fail('sem_moeda', [currency]);
+  if (!isOn(currency)) { seg(currency).click(); await sl(300); }
+  if (seg(days) && !isOn(days)) { seg(days).click(); await sl(300); }
+  const priceIn = md.querySelector('.mkForm input.mkPrecoInput');
+  if (!priceIn) return fail('sem_preco');
+  setV(priceIn, price);
+  await sl(300);
+  const qtyIn = () => md.querySelector('.mkForm .mkQtdLinha input.slInput');
+  if (!qtyIn()) return fail('sem_quantidade');
+  if (quantity) {
+    setV(qtyIn(), quantity);
+  } else {
+    const max = md.querySelector('.mkForm button.mkMaxBt');  // com 1 só na mochila não há "Máx"
+    if (max) max.click();
+  }
+  await sl(400);
+  const units = Number(quantity || qtyIn().max);
+  const res = () => ((md.querySelector('.mkResumo') || {}).innerText || '').replace(/\\s*\\n\\s*/g, ' | ').trim();
+  const coin = currency === 'Diamante' ? 'slMoneyDia' : 'slMoneyGold';
+  const line = (text) => [...md.querySelectorAll('.mkResumo .mkResumoLinha')].find((l) => {
+    const head = l.querySelector('.mkResumoRot');
+    return !!head && !!head.firstChild && raw(head.firstChild) === text;
+  });
+  // O que está diferente do pedido; vazio = o RESUMO e o formulário batem em tudo.
+  const wrong = () => {
+    const out = [];
+    const value = (text, want) => {
+      const m = line(text) && line(text).querySelector('.mkResumoVal .slMoney');
+      if (!m || raw(m) !== want || !m.classList.contains(coin)) {
+        out.push(text + ' ' + (m ? raw(m) : 'ausente') + ', esperado ' + want + ' em ' + currency);
+      }
+    };
+    const item = md.querySelector('.mkResumo .mkResumoItem');
+    const said = item && raw(item.querySelector('b'));
+    const count = item && /\\u00d7([\\d.]+)$/.exec(raw(item).slice(raw(item).indexOf(said) + said.length));
+    if (!item) return ['o jogo não deixa anunciar'];
+    if (said !== name) out.push('item ' + said);
+    if ((count ? count[1] : '1') !== br(units)) out.push('quantidade ' + (count ? count[1] : '1') + ', esperada ' + br(units));
+    if (units > 1) value('Preço unitário', quote);
+    value('Total', br(price * units));
+    if (receive !== null && receive !== undefined) value('Você receberá', receive);
+    if (!!line('Garantia do anúncio') !== !!deposit) out.push(deposit ? 'sem a garantia' : 'com garantia em 💎');
+    if (!isOn(currency)) out.push('moeda ' + currency + ' desligada');
+    if (!isOn(days)) out.push('prazo de ' + days + ' desligado');
+    const offers = md.querySelector('.mkSoOfertaToggle input');
+    if (offers && offers.checked) out.push('Somente oferta ligado');
+    return out;
+  };
+  const bad = wrong();
+  if (bad.length) return fail('resumo', [...bad.slice(0, 3), res()]);
+  const summary = res();
+  const go = md.querySelector('.slModalActions button.mkComprar');
+  if (!go || go.disabled || !/^anunciar$/i.test(raw(go))) return fail('sem_confirmar', [go ? raw(go) + ' ' + go.title : 'sem botão']);
+  // Passou do prazo: o Python já pode ter desistido; não anuncia mais.
+  if (Date.now() > until) return fail('prazo');
+  go.click();
+  const error = () => raw(md.querySelector('.mkErro .mkErroTxt'));
+  const limit = Date.now() + 8000;
+  while (md.isConnected && !error() && Date.now() < limit) await sl(250);
+  if (!md.isConnected) return {ok: true, detail: [summary]};
+  const said = error();
+  if (refused(said)) return fail('recusado', [said]);
+  const closed = await shut();
+  return {ok: true, detail: [summary, said || 'o jogo não respondeu', ...(closed ? [] : ['ficou_aberta'])]};
+}"""
+)
+
+# Tirar um anúncio de item da vitrine: só com exatamente uma linha ativa com o nome e o preço (o
+# resto é do dono). Com `quantity` (anúncio de Pedra em 💎, 06/12: o preço é "1", igual em várias
+# linhas) a quantidade também tem de bater, e até `maxRows` linhas iguais podem ser todas do robô
+# (cancela a primeira).
+#
+# Tela de 28/12 (panel-DmN2fkT_.js): "Minhas vendas" fica dentro de "Meus negócios"
+# (`.slTab[data-tab="deals"]` > `button.mkTelaBt[data-tab="mine"]`). Ao abrir, o jogo mostra a lista
+# da visita anterior enquanto relê e troca os nós de `.mkMinhas` quando a resposta chega: o robô
+# espera essa troca. Linha `.mkLinha.st-ativo`: `.mkLinhaNome` com o nome e `em.mkQtd` "x14" (o que
+# AINDA está à venda; sem o x quando é 1), preço de cada um em `.mkLinhaPreco .slMoney`, e em
+# `.mkLinhaAcoes` "Renovar", "Baixar preço" (os dois `.mkRenovarBt`, nunca tocados) e "Cancelar"
+# (`.mkCancelar`). Nome, preço e quantidade se leem cada um no seu lugar: "Vendido: 50 de 64" e o
+# prazo não se confundem com eles, e o preço só vale na moeda pedida (`slMoneyGold` ou `slMoneyDia`).
+# O jogo pergunta num `.slModal[role=alertdialog]` "Cancelar
+# anúncio?": "<b>Pedra de Encantamento x14</b> sai do mercado e volta para você.", com "Manter" e
+# "Cancelar anúncio". Só confirma se o <b> é igual ao nome da linha clicada.
+CANCEL_LISTING_JS = (
+    """async ({name, quote, coin, quantity, maxRows, until}) => {"""
+    + _REFUSED
+    + """
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const raw = (e) => ((e && e.textContent) || '').replace(/\\s+/g, ' ').trim();
+  const w = document.querySelector('.slWin.slPanel-market');
+  if (!w) return {ok: false, why: 'sem_janela'};
+  if (Date.now() > until) return {ok: false, why: 'prazo'};
+  const top = () => (w.querySelector('.mkMinhas') || {}).firstElementChild || null;
+  let old = null;  // a lista de antes da releitura
+  const tab = w.querySelector('.slTab[data-tab="deals"]');
+  if (!tab) return {ok: false, why: 'sem_aba'};
+  if (!tab.classList.contains('slTabOn')) { tab.click(); old = top(); }
+  const screen = w.querySelector('.mkTelaBt[data-tab="mine"]');
+  if (!screen) return {ok: false, why: 'sem_aba'};
+  if (!screen.classList.contains('on')) { screen.click(); old = top(); }
+  for (let k = 0; k < 60 && old && top() === old && Date.now() < until; k += 1) await sl(250);
+  await sl(300);
+  const read = (r) => {
+    const cell = r.querySelector('.mkLinhaNome');
+    const count = cell && cell.querySelector('.mkQtd');
+    const full = raw(cell);
+    return {row: r, full, units: count ? raw(count).replace(/[^\\d]/g, '') : '1',
+      item: count ? full.slice(0, full.length - raw(count).length).trim() : full,
+      price: raw(r.querySelector('.mkLinhaPreco .slMoney.' + coin))};
+  };
+  const named = () => [...w.querySelectorAll('.mkMinhas .mkLinha.st-ativo')].map(read).filter((x) => x.item === name);
+  const matching = () => named().filter((x) => x.price === quote && (!quantity || x.units === String(quantity)));
+  const hits = matching();
+  if (!hits.length) {
+    if (Date.now() > until) return {ok: false, why: 'prazo'};
+    return {ok: false, why: 'nao_achei', detail: named().slice(0, 4).map((x) => x.full + ' a ' + (x.price || 'outra moeda'))};
+  }
+  if (hits.length > Math.max(1, maxRows || 1)) return {ok: false, why: 'ambigua'};
+  const btn = hits[0].row.querySelector('button.mkCancelar');
+  if (!btn || btn.disabled) return {ok: false, why: 'sem_cancelar'};
+  const before = new Set(document.querySelectorAll('.slModal'));
+  btn.click();
   let md = null;
   for (let k = 0; k < 40 && !md; k += 1) {
-    await sl(300);
-    md = [...document.querySelectorAll('.slModal')].filter(vis).filter((m) => /CANCELAR PEDIDO/i.test(m.innerText)).pop();
+    await sl(250);
+    md = [...document.querySelectorAll('.slModal')].find((m) => vis(m) && !before.has(m)
+      && /^cancelar anúncio\\?$/i.test(raw(m.querySelector('.slModalTitle')))) || null;
   }
-  if (!md) return {ok: false, why: 'sem_confirmacao'};
-  if (!md.innerText.includes(name)) return {ok: false, why: 'outro_pedido'};
-  const go = [...md.querySelectorAll('button')].find((x) => txt(x) === 'Cancelar pedido');
-  if (!go) return {ok: false, why: 'sem_confirmacao'};
-  go.click();
-  await sl(1300);
+  if (!md) {
+    // Uma pergunta que não é a esperada: fecha pelo fundo (= manter) e não cancela.
+    const other = [...document.querySelectorAll('.slModal')].filter((m) => vis(m) && !before.has(m));
+    const seen = other.map((m) => raw(m).slice(0, 160));
+    for (const m of other.reverse()) {
+      const back = m.closest('.slModalFundo');
+      if (back) { back.click(); await sl(400); }
+    }
+    return {ok: false, why: seen.length ? 'confirmacao_inesperada' : 'sem_confirmacao', detail: seen};
+  }
+  const button = (text) => [...md.querySelectorAll('.slModalActions button')]
+    .find((b) => raw(b) === text && !b.disabled);
+  const fail = async (why, detail) => {
+    const keep = button('Manter');
+    if (keep) { keep.click(); await sl(400); }
+    if (md.isConnected) {
+      const back = md.closest('.slModalFundo');  // o próprio jogo: clique no fundo = manter
+      if (back) { back.click(); await sl(400); }
+    }
+    return {ok: false, why, detail: [...(detail || []), ...(md.isConnected ? ['ficou_aberta'] : [])]};
+  };
+  const said = raw(md.querySelector('.slModalBody b'));
+  const yes = button('Cancelar anúncio');
+  if (said !== hits[0].full || !yes) return fail('confirmacao_inesperada', [raw(md.querySelector('.slModalBody')).slice(0, 160)]);
+  if (Date.now() > until) return fail('prazo');
+  const news = watchErrors();
+  yes.click();
+  // Quem confirma é o protocolo; a recusa por escrito vem num aviso, e só vale com a linha ainda lá.
+  for (const end = Date.now() + 5000; Date.now() < end;) {
+    await sl(200);
+    const same = matching().length >= hits.length;
+    const no = same && news().find(refused);
+    if (no) return {ok: false, why: 'recusado', detail: [no.slice(0, 160)]};
+    if (!same) break;
+  }
   return {ok: true};
 }"""
+)
 
-TAB_EXCHANGE = "Câmbio"
-TAB_MINE = "Minhas vendas"
-# Últimas 100 vendas do mercado inteiro, com vendedor e comprador (laboratório de 29/11: 3 s).
-TAB_HISTORY = "Histórico"
+# Novo pedido de compra, em ouro e por 2 dias. O formulário é `.slModal.mkModalCard`, título "Novo
+# pedido de compra": digitar em `input.mkBuscaInput` lista `button.mkOpcao` (nome em `.mkOpcaoNome`; o
+# `.mkSug` acabou) e escolher desenha o resto em `.mkForm`: o escolhido (`.mkEscolhidoInfo b`), a moeda
+# e a duração ("6 horas", "12 horas", "1 dia", "2 dias"; o padrão do jogo é 1 dia) em `button.mkSegBt`,
+# o preço em `input.mkPrecoInput` (o jogo põe os pontos) e a quantidade em `input[type=number]`. Moeda e
+# duração vêm antes dos números porque o clique nelas redesenha os campos. O RESUMO é `.mkResumo`:
+# "Você está pedindo: <item>" com a quantidade, "Preço unitário" e "Total retido agora"; quando o pedido
+# não pode sair ele vira `.mkResumoVazio` com o motivo ("Saldo insuficiente: faltam N"). O botão final é
+# `button.mkComprar` "Publicar pedido" e publica direto, sem segunda pergunta: o formulário fecha com a
+# confirmação ou fica aberto com o erro em `.mkErroTxt`.
+NEW_REQUEST_JS = (
+    """async ({name, price, quantity, quote, until}) => {"""
+    + _ORDERS_SCREEN
+    + _ORDERS_ACT
+    + """
+  if (Date.now() > until) return fail('prazo');
+  const bad = await openOrders('', false);
+  if (bad) return bad;
+  const forms = () => shown().filter((m) => /^novo pedido de compra$/i.test(ownTitle(m)));
+  // Um formulário esquecido aberto pode ter outro item escolhido: começa sempre de um novo.
+  for (const m of forms()) await giveUp(m, 'Cancelar');
+  if (forms().length) return fail('sem_modal', ['um formulário antigo não fechou']);
+  const start = panel().querySelector('button.mkNovoPedido');
+  if (!vis(start) || start.disabled) return fail('sem_novo_pedido', [start ? start.title : '']);
+  const before = new Set(shown());
+  start.click();
+  // Sem a configuração do mercado, o jogo a pede antes de abrir (até 15 s).
+  for (let i = 0; i < 80 && !forms().length && Date.now() < until; i += 1) await sl(200);
+  const md = forms().pop();
+  if (!md) {
+    await closeNew(before);
+    return Date.now() > until ? fail('prazo') : fail('sem_modal');
+  }
+  const leave = async (why, detail) => {
+    await giveUp(md, 'Cancelar');
+    return Date.now() > until ? fail('prazo', detail) : fail(why, detail);
+  };
+  const find = md.querySelector('input.mkBuscaInput');
+  if (!find) return leave('sem_busca');
+  setV(find, name);
+  let options = [];
+  for (let i = 0; i < 40 && !options.length && Date.now() < until; i += 1) {
+    await sl(200);
+    options = [...md.querySelectorAll('.mkPedidoEscolha button.mkOpcao')].filter(vis);
+    if (md.querySelector('.mkPedidoEscolha .mkVazio')) break;
+  }
+  const named = options.filter((x) => txt(x.querySelector('.mkOpcaoNome')) === name);
+  if (!named.length) return leave('sem_item', options.slice(0, 4).map(txt));
+  if (named.length > 1) return leave('ambiguo');
+  named[0].click();
+  const field = (sel) => [...md.querySelectorAll('.mkForm ' + sel)].find(vis) || null;
+  for (let i = 0; i < 20 && !field('input.mkPrecoInput') && Date.now() < until; i += 1) await sl(150);
+  if (txt(field('.mkEscolhidoInfo b')) !== name) return leave('sem_item');
+  // Gema e chave por dificuldade pedem o nível, e item sem raridade própria pede a raridade; o jogo já
+  // vem com o primeiro escolhido. O robô só pede item sem nenhum dos dois: não adivinha.
+  if ([...md.querySelectorAll('.mkForm .mkCampo > .mkRotulo')].some((l) => /^(nível|raridade)/i.test(txt(l)))) {
+    return leave('nivel');
+  }
+  // Clica na opção e procura de novo: o formulário é redesenhado.
+  const choose = async (label) => {
+    const opt = () => [...md.querySelectorAll('.mkForm .mkSeg button.mkSegBt')].find((b) => vis(b) && same(b, label));
+    if (opt() && !on(opt())) { opt().click(); await sl(200); }
+    return on(opt());
+  };
+  if (!(await choose('Ouro'))) return leave('sem_moeda');
+  if (!(await choose('2 dias'))) return leave('duracao');
+  const priceIn = field('input.mkPrecoInput');
+  const qtyIn = field('input.slInput[type="number"]');
+  if (!priceIn || !qtyIn) return leave('sem_campos');
+  setV(priceIn, price);
+  await sl(250);
+  setV(qtyIn, quantity);
+  await sl(250);
+  if (String(qtyIn.value) !== String(quantity)) return leave('quantidade', [String(qtyIn.value)]);
+  // O RESUMO tem de trazer o item, a quantidade, o preço e o total, inteiros e em ouro.
+  const digits = (s) => s.replace(/\\./g, '');
+  const summary = md.querySelector('.mkResumo');
+  const said = txt(summary);
+  const line = (label) => [...(summary ? summary.querySelectorAll('.mkResumoLinha') : [])]
+    .find((l) => same(l.querySelector('.mkResumoRot'), label));
+  const gold = (label) => txt(line(label) && line(label).querySelector('.mkResumoVal .slMoneyGold'));
+  const item = summary && summary.querySelector('.mkResumoItem');
+  const right = !!item && !summary.classList.contains('mkResumoVazio')
+    && txt(item.querySelector('b')) === name
+    && digits(txt(item)).endsWith(digits(name) + ' \u00d7' + quantity)
+    && gold('Preço unitário') === quote && digits(quote) === String(price)
+    && digits(gold('Total retido agora')) === String(price * quantity);
+  if (!right) return leave('resumo', [said]);
+  if (!(await choose('Ouro'))) return leave('sem_moeda');
+  if (!(await choose('2 dias'))) return leave('duracao');
+  const publish = md.querySelector('.slModalActions button.mkComprar');
+  if (!publish || publish.disabled || !same(publish, 'Publicar pedido')) return leave('sem_publicar');
+  if (Date.now() > until) return leave('prazo');
+  publish.click();
+  // O formulário fecha com a resposta do jogo (até 15 s) ou mostra o erro.
+  const end = Math.max(Date.now() + 8000, Math.min(until, Date.now() + 18000));
+  while (Date.now() < end) {
+    await sl(200);
+    if (!vis(md)) return {ok: true, detail: [said]};
+    const problem = txt(md.querySelector('.mkErroTxt'));
+    if (!problem) continue;
+    await giveUp(md, 'Cancelar');
+    return refused(problem) ? fail('recusado', [problem]) : {ok: true, detail: ['sem confirmação: ' + problem, said]};
+  }
+  await giveUp(md, 'Cancelar');
+  return {ok: true, detail: ['sem confirmação', said]};
+}"""
+)
+
+# Cancelar um pedido de compra ("Meus pedidos"): a linha aberta com o nome e o preço exatos, em ouro, e
+# uma só (outra igual pode ser do dono: não cancela nenhuma, G5). A pergunta do jogo é um
+# `.slModal[role=alertdialog]` "Cancelar pedido de compra?": "O pedido de <item> fecha e o que falta
+# comprar (<unidades>) deixa de ser comprado. Volta para a sua carteira: <valor>.", com "Manter" e
+# "Cancelar pedido". Só confirma se ela cita o item, o ouro que a linha mostrava retido e as unidades
+# que dão essa conta no preço; senão, "Manter".
+CANCEL_REQUEST_JS = (
+    """async ({name, quote, until}) => {"""
+    + _ORDERS_SCREEN
+    + _ORDERS_ACT
+    + """
+  if (Date.now() > until) return fail('prazo');
+  const bad = await openOrders('Meus pedidos', true);
+  if (bad) return bad;
+  if (!(await settled()) || !on(seg('.mkPedidosTopo', 'Meus pedidos'))) {
+    return Date.now() > until ? fail('prazo') : fail('pedidos_sem_resposta', [error()]);
+  }
+  const named = () => [...list().querySelectorAll('.mkPedidoLinha:not(.fechado)')]
+    .filter((r) => vis(r) && txt(r.querySelector('.mkLinhaNome')) === name);
+  const rows = () => named().filter((r) => txt(r.querySelector('.mkLinhaPreco .slMoneyGold')) === quote);
+  if (!rows().length) return fail('nao_achei', named().slice(0, 4).map((r) => txt(r).slice(0, 100)));
+  if (rows().length > 1) return fail('ambiguo');
+  const row = rows()[0];
+  const held = ((/([\\d.]+)$/.exec(txt(row.querySelector('.mkRetido')))) || [])[1] || '';
+  const btn = row.querySelector('button.mkCancelar');
+  if (!btn || btn.disabled) return fail('sem_cancelar');
+  if (Date.now() > until) return fail('prazo');
+  const before = new Set(shown());
+  btn.click();
+  let md = null;
+  for (let i = 0; i < 40 && !md; i += 1) {
+    await sl(150);
+    md = shown().find((m) => !before.has(m) && /^cancelar pedido/i.test(ownTitle(m))) || null;
+  }
+  if (!md) {
+    await closeNew(before);
+    return fail('sem_confirmacao');
+  }
+  const leave = async (why, detail) => {
+    await giveUp(md, 'Manter');
+    return fail(why, detail);
+  };
+  const digits = (s) => s.replace(/\\./g, '');
+  const cited = [...md.querySelectorAll('.slModalBody b')].map(txt);
+  const back = txt(md.querySelector('.slModalBody .slMoneyGold'));
+  if (cited[0] !== name || !held || back !== held
+    || Number(digits(cited[1] || '')) * Number(digits(quote)) !== Number(digits(held))) {
+    return leave('outro_pedido', [txt(md).slice(0, 200)]);
+  }
+  const go = [...md.querySelectorAll('.slModalActions button')].find((x) => same(x, 'Cancelar pedido'));
+  if (!go || go.disabled) return leave('sem_confirmar');
+  if (Date.now() > until) return leave('prazo');
+  const news = watchErrors();
+  go.click();
+  // O jogo recarrega a lista depois da resposta. Quem confirma é o protocolo (MarketOrderCanceled);
+  // aqui só a recusa por escrito vira recusa.
+  const end = Math.max(Date.now() + 8000, Math.min(until, Date.now() + 18000));
+  while (Date.now() < end) {
+    await sl(200);
+    if (!vis(md) && list() && !loading() && !rows().length) return {ok: true, detail: [cited[1] + ' a ' + quote]};
+    const problem = news().find(refused) || news()[0] || '';
+    if (refused(problem) && !loading()) return fail('recusado', [problem]);
+    if (problem && !loading()) return {ok: true, detail: ['sem confirmação: ' + problem]};
+  }
+  if (vis(md)) await giveUp(md, 'Manter');
+  return {ok: true, detail: ['sem confirmação']};
+}"""
+)
+
+# As telas pelo `data-tab` do jogo (28/12; antes eram os nomes "Câmbio", "Minhas vendas" e
+# "Histórico", que mudaram).
+TAB_EXCHANGE = "exchange"
+TAB_MINE = "mine"
+# Últimas 100 vendas do mercado inteiro ("Últimas vendas", dentro de "Comprar"), com vendedor e
+# comprador (laboratório de 29/11: 3 s).
+TAB_HISTORY = "history"
 
 
 def br_number(value: int) -> str:
@@ -1290,47 +1909,39 @@ class MarketUI:
         return await self._run(CLOSE_MARKET_JS, {}, READ_BUDGET_S)
 
     async def post_exchange(self, selling: bool, diamonds: int, gold: int) -> StepResult:
-        """Anuncia no câmbio (a janela do Mercado precisa estar aberta)."""
-        unit = gold // diamonds
-        arg = (
-            {"side": "Diamante", "a": diamonds, "b": gold, "quote": br_number(unit)}
-            if selling
-            else {"side": "Ouro", "a": gold, "b": diamonds, "quote": br_number(unit)}
-        )
+        """Anuncia no câmbio (a janela do Mercado precisa estar aberta). `gold` é o total e tem de
+        ser múltiplo de `diamonds`: o jogo pede o preço de cada 💎."""
+        arg = {"selling": selling, "diamonds": diamonds, "gold": gold}
         return await self._run(POST_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def cancel_exchange(
-        self, selling: bool, diamonds: int, gold: int, max_rows: int = 1
+        self, selling: bool, diamonds: int, gold: int, offered: int, max_rows: int = 1
     ) -> StepResult:
-        """Cancela a ordem de câmbio que tem estes números em Minhas vendas. Com `max_rows` > 1
-        (o robô tem tantas ordens iguais), cancela a primeira de até tantas linhas iguais."""
-        if selling:
-            arg: dict[str, Any] = {"prefix": f"{diamonds} Diamante", "total": br_number(gold)}
-        else:
-            arg = {"prefix": f"{br_number(gold)} Ouro", "total": f"/ {diamonds} /"}
-        arg["maxRows"] = max_rows
+        """Cancela em Minhas vendas a ordem de câmbio em que restam `diamonds` por `gold`. `offered`:
+        o que ela oferecia quando foi criada (💎 na venda, ouro na compra), que acha a linha mesmo
+        se uma parte já foi trocada. Com `max_rows` > 1 (o robô tem tantas ordens iguais), cancela
+        uma de até tantas linhas iguais."""
+        arg = {"selling": selling, "diamonds": diamonds, "gold": gold, "offered": offered,
+               "maxRows": max_rows}  # fmt: skip
         return await self._run(CANCEL_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def take_exchange(
-        self, buying: bool, seller: str, diamonds: int, gold: int
+        self, buying: bool, seller: str, diamonds: int, gold: int, offered: int | None = None
     ) -> StepResult:
-        """Toma a ordem de câmbio de `seller` pelo "Trocar" (a janela do Mercado precisa estar
-        aberta). `buying`: leva a venda dele (recebe 💎, paga ouro); senão vende no lance dele
-        (recebe ouro, paga 💎)."""
-        dia, coin = br_number(diamonds), br_number(gold)
-        arg = (
-            {"side": "Comprar diamantes", "seller": seller, "get": dia, "pay": coin}
-            if buying
-            else {"side": "Vender diamantes", "seller": seller, "get": coin, "pay": dia}
-        )
+        """Toma a ordem de câmbio de `seller` (a janela do Mercado precisa estar aberta). `buying`:
+        leva a venda dele (recebe 💎, paga ouro); senão vende no lance dele (recebe ouro, paga 💎).
+        `offered`: os 💎 da oferta na lista, se é para levar só uma parte dela. Só confirma se o
+        jogo cobrar exatamente `diamonds` por `gold`."""
+        arg = {"buying": buying, "seller": seller, "diamonds": diamonds, "gold": gold,
+               "offered": offered}  # fmt: skip
         return await self._run(TAKE_EXCHANGE_JS, arg, ACT_BUDGET_S)
 
     async def claim_mail(self) -> StepResult:
         return await self._run(CLAIM_MAIL_JS, {}, ACT_BUDGET_S)
 
-    async def search_vitrine(self, name: str, coin: str = "Ouro") -> StepResult:
-        """Busca `name` em "Menor preço"; `coin`: "Ouro" (só anúncios em ouro) ou "Todas"."""
-        return await self._run(SEARCH_VITRINE_JS, {"name": name, "coin": coin}, READ_BUDGET_S)
+    async def search_vitrine(self, name: str) -> StepResult:
+        """Busca `name` em "Menor preço", só anúncios em ouro."""
+        return await self._run(SEARCH_VITRINE_JS, {"name": name}, READ_BUDGET_S)
 
     async def buy_listing(self, name: str, seller: str, unit: int, quantity: int) -> StepResult:
         """Compra `quantity` do anúncio de `seller` a `unit` cada (a busca da vitrine pelo nome
@@ -1339,10 +1950,9 @@ class MarketUI:
                "total": br_number(unit * quantity)}  # fmt: skip
         return await self._run(BUY_LISTING_JS, arg, ACT_BUDGET_S)
 
-    async def search_orders(self, name: str, both: bool = False) -> StepResult:
-        """Busca `name` nos pedidos abertos de todo mundo; `both` garante ouro e 💎 na lista (as
-        insígnias e os núcleos). As chaves não usam: só se compram em ouro."""
-        return await self._run(SEARCH_ORDERS_JS, {"name": name, "both": both}, READ_BUDGET_S)
+    async def search_orders(self, name: str) -> StepResult:
+        """Busca `name` nos pedidos abertos de todo mundo, só os em ouro."""
+        return await self._run(SEARCH_ORDERS_JS, {"name": name}, READ_BUDGET_S)
 
     async def my_orders(self) -> StepResult:
         return await self._run(MY_ORDERS_JS, {}, READ_BUDGET_S)
@@ -1362,11 +1972,14 @@ class MarketUI:
         return await self._run(SELL_ITEM_JS, arg, ACT_BUDGET_S)
 
     async def cancel_listing(
-        self, name: str, unit: int, quantity: int | None = None, max_rows: int = 1
-    ) -> StepResult:
-        """Tira o anúncio da vitrine. Com `quantity`, preço e quantidade conferidos como números
-        inteiros na linha, e até `max_rows` linhas iguais (todas do robô)."""
-        arg = {"name": name, "quote": br_number(unit), "quantity": quantity, "maxRows": max_rows}
+        self, name: str, unit: int, currency: str = GOLD, quantity: int | None = None,
+        max_rows: int = 1,
+    ) -> StepResult:  # fmt: skip
+        """Tira o anúncio de `unit` cada, na moeda `currency`, da vitrine. Com `quantity`, preço e
+        quantidade conferidos como números inteiros na linha, e até `max_rows` linhas iguais (todas
+        do robô)."""
+        arg = {"name": name, "quote": br_number(unit), "quantity": quantity, "maxRows": max_rows,
+               "coin": "slMoneyDia" if currency == DIAMOND else "slMoneyGold"}  # fmt: skip
         return await self._run(CANCEL_LISTING_JS, arg, ACT_BUDGET_S)
 
     async def new_request(self, name: str, unit: int, quantity: int) -> StepResult:
@@ -1376,10 +1989,3 @@ class MarketUI:
     async def cancel_request(self, name: str, unit: int) -> StepResult:
         return await self._run(CANCEL_REQUEST_JS, {"name": name, "quote": br_number(unit)},
                                ACT_BUDGET_S)  # fmt: skip
-
-    async def probe_forms(self, order_item: str, sell_items: list[str]) -> dict[str, Any]:
-        """A sonda devolve a descrição crua (vai para um arquivo do slot, não para o painel)."""
-        until = int((time.time() + ACT_BUDGET_S) * 1000)
-        arg = {"until": until, "orderItem": order_item, "sellItems": sell_items}
-        raw = await self._page.evaluate(PROBE_FORMS_JS, arg, wait_s=ACT_BUDGET_S + GRACE_S)
-        return raw if isinstance(raw, dict) else {"ok": False, "why": "resposta_invalida"}

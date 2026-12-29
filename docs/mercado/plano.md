@@ -1081,6 +1081,33 @@ Cada fase só começa com a anterior aceita.
       ordem acaba. Resto fora de 5/10/15/50 não é repostado: sai do book quando a ordem precisaria
       se mexer. Sobra de menos de 5💎 no estoque completa a próxima venda, se tem lucro no preço.
     - **Preço mudado à mão** ("Baixar preço", novo no jogo): o livro segue o total que a lista mostra.
+    - **Fechada no livro e ativa no jogo** (uma parte lida como a ordem inteira por um keeper
+      anterior, ou o dono que a renovou): aparece no painel como as de fora e avisa uma vez.
+    - **Sobra de menos de 5💎 esperando a recompra** não tira o lugar de uma compra maior: espera uma
+      vaga livre.
+  - **Telas de 28/12.** O jogo trocou a janela do Mercado, e o keeper parou de achar as abas às 08:23
+    de 29/12. Lido no pacote público do cliente e conferido na tela do dono (só leitura):
+    - 4 abas `.slTab[data-tab]`: buy, exchange, orders e deals; dentro de buy e deals, as telas
+      `.mkTelaBt[data-tab]` (showcase, skins, picks, history; mine, offers). Os scripts procuram
+      pelo `data-tab`, não pelo nome. Clicar na tela já aberta não pede os dados de novo: o keeper
+      passa por uma vizinha e volta.
+    - Câmbio: o formulário pede quantos 💎 e o preço de CADA um (o total tem de ser múltiplo). O
+      outro formulário, "Comprar na hora", leva as ofertas mais baratas: nunca é tocado.
+    - "Trocar" virou "Comprar"/"Vender" com a quantidade; o keeper escreve a que quer e só confirma
+      se o resumo e o botão dizem exatamente ela.
+    - Vitrine sem botão de buscar e com a moeda dentro de "Filtros". Cada passo espera a resposta do
+      anterior, porque o feed lê toda página que chega. Página vazia só vale se a tela também mostrou
+      vazio, e o mesmo nos pedidos (27/12: 5 pedidos abertos lidos como nenhum).
+    - Anunciar item: a duração começa em "1 dia" e o RESUMO não fala dela. "2 dias" é conferido ligado.
+    - **Cancelar câmbio:** a linha é achada pelo tamanho com que a ordem nasceu ("Vendido: 4 de 10") e
+      pelo preço. Com uma ordem do dono igual, não cancela nenhuma.
+    - **Recusa por escrito** (`refused`, em `ui.py`): só as frases do jogo que garantem que nada foi
+      feito viram "recusado". Falha de conexão continua incerta, e quem decide é o protocolo. "Calma"
+      (muitas ações seguidas) para os anúncios da olhada e volta em 2 min.
+    - **Prova:** o cliente de verdade do jogo, inteiro, no Edge sem janela, contra um servidor de
+      mentira em 127.0.0.1 (nada chega ao jogo). Fica fora do repositório, porque tem o código do
+      jogo: `D:\MUHBIANCO\_refs\leveling-bancada` (`LEIAME.md`). Os testes daqui usam um DOM de
+      mentira (`tests/mini_dom.py`).
   - **Pausas (25/12, dono: "temos um timer crescente... isso é decisão minha"):** o ritmo não muda;
     `PauseMeter` só mede. Enquanto o timer não venceu, a espera é dele, mesmo com o mercado
     impedido; o que passa disso é de quem impediu. O intervalo em andamento vai para `meta` de
@@ -1256,8 +1283,8 @@ toggle desliga e o herói volta pra caçada em grupo; vender as pedras a preço 
   pela "Ir para a caçada do grupo" e a rotina desliga a própria chave; ligada sem chave, desliga na
   hora. O mínimo de 5 chaves para sair da caçada caiu (era para não sair a cada chave que cai com a
   chave ligada para sempre).
-- **Bancada:** `tests/fixtures/market/materials.html` (todos os fluxos ok no Chrome em 30/11; no
-  `forms.html`, sem RESUMO, cada ação cancela antes do clique final).
+- **Bancada:** até 28/12, uma página imitada (`materials.html`); desde 29/12, o cliente de verdade do
+  jogo contra um servidor de mentira ("Telas de 28/12", na F1).
 - **Ajustes do dono (30/11, "isso não pode ficar de fora"):**
   - **Vitrine ordenada:** lida ao vivo em 30/11 (filtro "LEVEL mín 4" do dono escondia chave e
     Pedra; ORDENAR é um `select` com "Menor preço"; a moeda é o `button.mkSegMoeda` com a imagem
@@ -1385,8 +1412,8 @@ Fica para depois, com dados: o robô tomar ordem justa quando o estudo mostrar o
   - Com a rotina de masmorras ligada o mercado pausa; ao voltar, repõe as chaves (estoque < 200) e
     anuncia as pedras que caíram.
 - **Sonda dos formulários (29/11):** "+ NOVO PEDIDO" e "ANUNCIAR" nunca tinham sido abertos. Uma
-  sonda única no keeper abre os dois, descreve campos e botões e fecha sem enviar. Bancada:
-  `tests/fixtures/market/forms.html`.
+  sonda única no keeper abria os dois, descrevia campos e botões e fechava sem enviar. Saiu em
+  29/12: os formulários mudaram e os scripts conferem cada campo.
   - **Sonda 1 (15:49, `probe-forms.json`):** "Novo pedido de compra" = `.slModal.mkModalCard`;
     o 1º passo é só a busca do item (`input.mkBuscaInput`, "Nome do item…"); "PUBLICAR PEDIDO"
     (`.mkComprar`) fica desabilitado até preencher. "Anunciar no mercado" =

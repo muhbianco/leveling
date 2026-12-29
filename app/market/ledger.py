@@ -238,16 +238,22 @@ ORDERS = (
     "(SELECT SUM(f.total) FROM fills f WHERE f.listing_id = o.listing_id AND f.remaining > 0) "
     "AS got FROM orders o"
 )
-# O que o jogo trocou das ordens do robô desde uma hora: a que encheu, de uma vez, quando acabou; da
-# que segue aberta ou fechou sem encher, cada parte na hora dela.
+# O que o jogo trocou das ordens do robô desde uma hora: cada parte na hora dela e, da que encheu, o
+# resto quando ela acabou (contar a ordem inteira no fim punha a mesma parte em dois dias).
 TRADED = (
-    "WITH traded AS ("
-    "SELECT side, diamonds, gold, closed_at AS at FROM orders "
-    "WHERE status = 'vendida' AND side IN ('compra', 'venda') "
-    "UNION ALL SELECT o.side, CASE o.side WHEN 'venda' THEN f.quantity ELSE f.total END, "
-    "CASE o.side WHEN 'venda' THEN f.total ELSE f.quantity END, f.at "
+    "WITH part AS ("
+    "SELECT o.listing_id AS id, o.side AS side, "
+    "CASE o.side WHEN 'venda' THEN f.quantity ELSE f.total END AS diamonds, "
+    "CASE o.side WHEN 'venda' THEN f.total ELSE f.quantity END AS gold, f.at AS at "
     "FROM fills f JOIN orders o ON o.listing_id = f.listing_id "
-    "WHERE f.remaining > 0 AND o.status != 'vendida') "
+    "WHERE f.remaining > 0 AND o.side IN ('compra', 'venda')), "
+    "done AS (SELECT id, SUM(diamonds) AS diamonds, SUM(gold) AS gold FROM part GROUP BY id), "
+    "traded AS ("
+    "SELECT o.side AS side, o.diamonds - COALESCE(d.diamonds, 0) AS diamonds, "
+    "o.gold - COALESCE(d.gold, 0) AS gold, o.closed_at AS at "
+    "FROM orders o LEFT JOIN done d ON d.id = o.listing_id "
+    "WHERE o.status = 'vendida' AND o.side IN ('compra', 'venda') "
+    "UNION ALL SELECT side, diamonds, gold, at FROM part) "
     "SELECT MIN(at) AS first, "
     "COALESCE(SUM(CASE side WHEN 'compra' THEN diamonds ELSE -diamonds END), 0) AS diamonds, "
     "COALESCE(SUM(CASE side WHEN 'compra' THEN -gold ELSE gold END), 0) AS gold "
@@ -292,6 +298,14 @@ class Order:
     pivot: bool
     traded_diamonds: int = 0
     traded_gold: int = 0
+
+    @property
+    def offered(self) -> int:
+        """O que ela oferecia quando foi criada, na moeda dela (💎 na venda, ouro na compra): é o
+        "de N" da linha "Vendido: x de N" em "Minhas vendas"."""
+        if self.side == "venda":
+            return self.diamonds + self.traded_diamonds
+        return self.gold + self.traded_gold
 
 
 class LotState(StrEnum):
@@ -862,6 +876,19 @@ class Ledger:
         )
         return {int(r["listing_id"]) for r in rows}
 
+    def settled_listings(self, ids: Sequence[int]) -> set[int]:
+        """Quais destes anúncios são ordens de câmbio do robô que o livro já fechou."""
+        wanted = [int(i) for i in ids][:KNOWN_MAX]
+        if not wanted:
+            return set()
+        marks = ",".join("?" * len(wanted))
+        rows = self._query(
+            f"SELECT listing_id FROM orders WHERE listing_id IN ({marks}) "  # noqa: S608
+            "AND side IN ('compra', 'venda') AND status != ?",
+            (*wanted, OrderStatus.OPEN.value),
+        )
+        return {int(r["listing_id"]) for r in rows}
+
     # --- ordens do robô e o ciclo dos lotes -----------------------------------------------------
 
     def open_orders(self) -> list[Order]:
@@ -1023,8 +1050,12 @@ class Ledger:
         if fresh:  # o lote da ordem vai sumir (nunca teve cristal): ela fica com o que comprou
             c.execute("UPDATE orders SET lot_id = ? WHERE listing_id = ?",
                       (part["id"], order["listing_id"]))  # fmt: skip
-        c.execute("UPDATE lots SET diamonds = diamonds - ?, updated_at = ? WHERE id = ?",
-                  (diamonds, at, lot["id"]))  # fmt: skip
+        # A parte recomprada acima do que a venda rendeu gasta crédito do lote, como a inteira.
+        over = 0
+        if crystal_profit and side == "compra" and lot["sale_unit"] is not None:
+            over = max(0, gold - int(lot["sale_unit"]) * diamonds)
+        c.execute("UPDATE lots SET diamonds = diamonds - ?, credit_gold = MAX(0, credit_gold - ?), "
+                  "updated_at = ? WHERE id = ?", (diamonds, over, at, lot["id"]))  # fmt: skip
         return self._lot_row(c, lot["id"])
 
     @staticmethod

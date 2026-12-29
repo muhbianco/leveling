@@ -1,28 +1,46 @@
-"""O painel das cartas pelo DOM: funções JS de uma execução (nada fica injetado), cliques sintéticos
-(`isTrusted=false`), como as masmorras. Aprendido na tela em 20/12, fundindo à mão as cartas da
-vaga 1 (54 verdes, 15 azuis, 3 roxas e a tentativa da Formiga-Soldado de Épico para Lendário).
+"""O livro das cartas pelo DOM: funções JS de uma execução (nada fica injetado), cliques sintéticos
+(`isTrusted=false`), como as masmorras. As regras da fusão foram aprendidas na tela em 20/12, com o
+painel antigo (54 verdes, 15 azuis, 3 roxas e a tentativa da Formiga-Soldado de Épico para
+Lendário); a tela é a do cliente de 28/12, que trocou o painel por um livro.
 
-Painel `.slWin.slPanel-cartas` (dock CAÇADOR → "Cartas"; o id do painel é `cartas`), abas
-`button.ctAbaBtn` (ÁLBUM, MINHAS CARTAS, FUSÃO, SOMBRAS; a aberta com `.on`).
-- SOMBRAS: um `.ctSombra` por sombra (o 1º texto é a espécie); com carta, `.ctSombraCom` e `ctB<n>`
-  (n = a raridade, 0 Comum … 6 Absoluto), o texto "Épico: +9% ATK nesta sombra." e os botões
-  Trocar/Remover; sem carta, "Equipar carta", que abre a folha `.slModal.ctFolha` com as cartas
-  livres da espécie (`.ctEscolhaGrade button.ctCard`). Remover não pergunta nada e devolve a carta
-  como livre; equipar não consome a carta.
-- FUSÃO: à esquerda o seletor (`.ctFusaoEsq`, com a fusão em massa `.ctMassa` em cima) com as
-  cartas livres, `button.ctCard.ctEst-livre`, `ctR<n>` (a raridade), título "Épico · +9% ATK" e a
-  pilha (a quantidade). Sem principal, clicar numa carta a põe de principal e o jogo preenche os materiais;
-  com principal, clicar acrescenta material. Clicar num material do altar (`.ctAltarM0`,
-  `.ctAltarM1`) o tira; clicar na principal limpa tudo. O painel (`.ctFusaoPainel`) diz a chance, a
-  passagem ("ÉPICO → LENDÁRIO"), as falhas seguidas e "Tentativa N de 10"; `button.ctBtnFundir`
-  funde. A animação (`.ctCine`) pula com um pointerdown nela quando ganha `ctCineDicaOn` (o
-  resultado já veio do servidor); `ctCineOk`/`ctCineFalha` e o CONTINUAR (`button.ctCineBtn`).
-- ÁLBUM: a busca ("Buscar espécie…") e os itens `.ctBolsa` ("Nv 270 | Formiga-Soldado"): o nível
-  da área de cada espécie, que decide os materiais (área até 50 níveis abaixo da principal).
+O livro, lido no pacote público de 28/12 (`painel-m7jtugNH.js`, com `alvo-CMX_EA4Z.js`,
+`usoContas-hk33kJZr.js`, `folha-BxHHSd-G.js`, `carta-gWyUwOHX.js` e `ajuda-DpPA4oBD.js`) e conferido
+na tela do jogo em 29/12.
+
+Janela `.slWin.slPanel-cartas.slWinOwn` (sem barra: o cabeçalho com o ✕ de sempre fica escondido no
+DOM, e o clique nele fecha), com `.lvLivro.duplo` dentro (duas páginas, a partir de 980 px de
+largura; menor que isso o livro vira `coluna` ou `lado`, com rolagem, e o keeper não lê). Duas
+páginas, filhas diretas do livro: `.lvPag.e` (o palco, com o botão grande `.lvBase .lvBt.grande`) e
+`.lvPag.d` (a lista). Ao virar a página, o jogo põe CÓPIAS das duas em `.lvAr` por ~0,5 s: por isso
+nada aqui procura no livro inteiro. Abas `button.lvAba[data-aba]`: album, cartas ("Minhas cartas"),
+fusao e equipadas (era "Sombras"); clicar volta sempre à raiz da aba. Listas em folhas de 6, com
+`.lvPager` ("1 de 13").
+- A carta é uma `.lvCarta.r<n>` (a raridade) com um `button.lvToque` por cima; o rótulo dele diz
+  tudo: "Cavaleiro Morto, Épico, +9% VIDA", a quantidade depois do sinal de vezes, "Numa sombra"
+  quando está em uso e ". Falta 1" quando não há trio. `.lvMarca[data-m]` diz onde ela está
+  (sombra, cacador, mercado, troca, correio) ou "trava". O nome desenhado quebra a linha com <br>
+  e perde o espaço ("CavaleiroDemoníaco"): só o rótulo e o palco têm o nome certo.
+- Equipadas: todas as sombras do exército (300 na conta do dono), as do time primeiro; os filtros
+  "Todas/Time/Sem carta" são `.lvTituloLado .lvEscolha`. Cada uma é um `button.lvUQuadro` (`tem` =
+  com carta); clicar põe a sombra no palco: `.lvUPlaca` com o nome, "Nv 300" e `.lvUNums`
+  ("ATK 266.797"). No palco, o ✕ da carta (`button.lvTira`, "Tirar a carta de <sombra>") a devolve,
+  e "Equipar carta" abre a folha "Carta para <sombra>" (lista, a escolhida em `figure.nova`), onde o
+  botão grande "Equipar" põe. O quadro do Caçador não tem "Nv".
+- Fusão (o altar): `.lvAltar .lvLugar.pri` e dois `.lvLugar.mat`. O jogo não preenche mais os
+  materiais sozinho: a 1ª carta clicada é a principal, as seguintes são os materiais; clicar numa
+  carta do altar a tira (na principal, limpa tudo). Clicar num lugar vazio de material ou em
+  "Preencher materiais" deixa o jogo escolher: o keeper nunca clica. Clique menos de 250 ms depois
+  de o altar mudar é ignorado. Com as três, a página da direita mostra a chance, a passagem e
+  "Tentativa 5 de 10. A 10ª é garantida.", e o botão grande vira "Fundir" (meio segundo depois).
+  Sem nenhum trio possível a lista de cartas some ("Faltam cartas para fundir"). A animação é a
+  mesma de antes (`.ctCine`, `ctCineOk`/`ctCineFalha`, `button.ctCineBtn`).
+- Álbum: a lupa "Buscar no álbum" abre a busca; cada resultado é uma carta com o rótulo
+  "Formiga-Soldado. Nv 270. Falta no álbum".
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -30,49 +48,333 @@ from typing import Any
 from app.market.modals import builtin_arg
 from app.market.ui import _CLOSE_WIN, _OPEN_PANEL, BENIGN_MODALS, CLOSE_MODALS_JS, Page
 
-# Trecho comum: o painel, as abas e a leitura de uma carta.
+# O prazo de cada passo do livro (o JS para antes de clicar no que não tem volta) e a folga do
+# Python depois dele. A leitura vira 15 a 20 folhas do livro e a fusão espera a animação: com a CPU
+# do container no teto passam dos 30 s do `evaluate`.
+CARDS_BUDGET_S = 60.0
+
+CARDS_GRACE_S = 35.0
+
+# A garantia das passagens muda só com as fusões, e cada fusão já a devolve: a leitura monta o altar
+# para vê-la uma vez a cada 10 min, não depois de cada fusão.
+PASSES_EVERY_S = 600.0
+
+# Trecho comum: o livro, as abas, as folhas e a leitura de uma carta (precisa de `until` no escopo).
 _COMMON = r"""
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
-  const win = () => document.querySelector('.slWin.slPanel-cartas');
-  const lines = (e) => (e.innerText || '').split('\n').map((x) => x.trim()).filter(Boolean);
-  const flat = (e) => (e.innerText || '').replace(/\s+/g, ' ').trim();
-  const num = (re, cls) => { const m = (cls || '').match(re); return m ? Number(m[1]) : -1; };
-  const cardRank = (c) => num(/\bctR(\d)\b/, c.className);
-  // O nome e o atributo vêm da própria carta (`.ctCardNome`; `.ctCardStat` termina no rótulo ATK,
-  // DEF ou VIDA): o jogo desenha a mesma carta no seletor, no altar e na folha de equipar, mas o
-  // `title` muda (no altar é o "tirar"; na folha não há). 20/12: lido pelo title, a principal no
-  // altar nunca batia ("o altar não ficou com a carta principal pedida").
-  const cardTxt = (e) => ((e && (e.textContent || e.innerText)) || '').trim();
-  const cardPart = (c, sel) => (c.querySelector ? c.querySelector(sel) : null);
-  const card = (c) => {
-    const nome = cardPart(c, '.ctCardNome');
-    const stat = cardPart(c, '.ctCardStat');
-    return {
-      species: nome ? cardTxt(nome) : (lines(c)[1] || ''),
-      rank: cardRank(c),
-      attr: stat ? cardTxt(stat.lastElementChild)
-        : ((c.title || '').trim().split(/\s+/).pop() || ''),
-      qty: Math.max(1, num(/\u00d7\s*(\d+)/, c.innerText || '')),
-    };
+  const late = () => !!until && Date.now() > until;
+  // O que faltou porque o prazo acabou no meio da procura é "prazo", não falta.
+  const miss = (why) => (late() ? 'prazo' : why);
+  const squash = (t) => (t || '').replace(/\s+/g, ' ').trim();
+  const flat = (e) => squash(e && (e.innerText || e.textContent));
+  const num = (re, t) => {
+    const m = (t || '').match(re);
+    return m ? Number(m[1].replace(/\./g, '')) : -1;
   };
-  const same = (c, want) => {
-    if (!c || !want) return false;
-    const k = card(c);
-    return k.species === want.species && k.rank === want.rank && k.attr === want.attr;
-  };
-  const tab = async (w, re) => {
-    const first = (x) => re.test(lines(x)[0] || '');
-    const b = [...w.querySelectorAll('button.ctAbaBtn')].find(first)
-      || [...w.querySelectorAll('button')].find(first);
-    if (!b) return false;
-    if (!b.classList.contains('on')) { b.click(); await sl(700); }
+  const waitFor = async (ok, ms) => {
+    const end = Date.now() + ms;
+    while (!ok()) {
+      if (Date.now() > end) return false;
+      await sl(100);
+    }
     return true;
   };
-  const shadowOf = (w, species) => [...w.querySelectorAll('.ctSombra')]
-    .find((s) => (lines(s)[0] || '') === species) || null;
-  const picker = () => [...w.querySelectorAll('.ctFusaoEsq button.ctCard.ctEst-livre')]
-    .filter((c) => !c.closest('.ctMassa'));
+  const RANKS = ['Comum', 'Incomum', 'Raro', 'Épico', 'Lendário', 'Monarca', 'Absoluto'];
+  const win = () => document.querySelector('.slWin.slPanel-cartas');
+  // Só os filhos diretos do livro: a virada de página deixa cópias das duas páginas em `.lvAr`.
+  const kid = (el, ...cls) => (el ? [...el.children]
+    .find((c) => cls.every((k) => c.classList.contains(k))) || null : null);
+  const book = () => { const w = win(); return w ? w.querySelector('.lvLivro') : null; };
+  const pageL = () => kid(book(), 'lvPag', 'e');
+  const pageR = () => kid(book(), 'lvPag', 'd');
+  const inL = (sel) => { const p = pageL(); return p ? p.querySelector(sel) : null; };
+  const inR = (sel) => { const p = pageR(); return p ? p.querySelector(sel) : null; };
+  const allR = (sel) => { const p = pageR(); return p ? [...p.querySelectorAll(sel)] : []; };
+  const title = () => flat(inR('.lvTitulo h2'));
+  // O nome nos quadros quebra a linha sem o espaço ("Cavaleiro<br>Demoníaco"): compara sem espaço.
+  const key = (s) => (s || '').replace(/\s+/g, '').toLowerCase();
+  const toasts = () => [...document.querySelectorAll('.slLayer-toast .slToast')].map(flat)
+    .filter(Boolean);
+  // Os avisos do jogo que apareceram desde `old`, para dizer por que ele recusou.
+  const listen = (old) => {
+    const got = [];
+    return () => {
+      for (const t of toasts()) if (!old.includes(t) && !got.includes(t)) got.push(t);
+      return got;
+    };
+  };
+  // O livro aberto, com as cartas na tela. Devolve o motivo de não dar para ler, ou ''.
+  const bookState = async () => {
+    const old = () => !!win() && !!win().querySelector('.ctAbaBtn');
+    // A faixa do livro: "Reconectando", "As cartas não chegaram" ou cartas desligadas no servidor.
+    const strip = () => { const f = kid(book(), 'lvFaixa'); return !!f && !f.hidden && vis(f); };
+    const ready = () => !!pageR() && !!book().querySelector('.lvAba[data-aba]')
+      && !inR('.lvEspBolsas');
+    await waitFor(() => !win() || old() || !!win().querySelector('.lvCapaFora.falhou')
+      || (ready() && !strip()), 12000);
+    if (old()) return 'cartas_antigas';
+    if (strip()) return 'cartas_fora';
+    if (!ready()) return 'sem_janela';
+    return book().classList.contains('duplo') ? '' : 'livro_estreito';
+  };
+  // Folha do próprio livro (filtros, ajuda, confirmação) que ficou aberta: fecha pelo ✕ dela.
+  const closeSheets = async () => {
+    for (let i = 0; i < 4; i += 1) {
+      const x = [...document.querySelectorAll('.lvFundo .lvFolhaTopo button')].filter(vis).pop();
+      if (!x) return;
+      x.click();
+      await sl(500);
+    }
+  };
+  // A animação da fusão (`.ctCine`), até ela sair da tela: pula com um pointerdown nela quando o
+  // jogo deixa (`ctCineDicaOn`), guarda o resultado e clica em Continuar. O jogo ignora o Continuar
+  // nos primeiros 400 ms do resultado e dois cliques em menos de 350 ms: um a cada meio segundo.
+  const cine = () => [...document.querySelectorAll('.ctCine')].find(vis) || null;
+  const film = async (ms) => {
+    const end = Date.now() + ms;
+    const out = {result: '', text: ''};
+    let seen = false;
+    let tap = 0;
+    while (Date.now() < end) {
+      const c = cine();
+      if (!c && seen) break;  // saiu: com resultado ou sem (o jogo recusou, ou a conexão caiu)
+      if (c) {
+        seen = true;
+        if (c.classList.contains('ctCineOk')) out.result = 'ok';
+        else if (c.classList.contains('ctCineFalha')) out.result = 'falha';
+        else if (c.classList.contains('ctCineDicaOn')) {
+          c.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+        }
+        const cont = [...c.querySelectorAll('button.ctCineBtn')].find(vis);
+        if (out.result && cont && Date.now() - tap >= 500) {
+          out.text = flat(c).slice(0, 300) || out.text;
+          tap = Date.now();
+          cont.click();
+        }
+      }
+      await sl(100);
+    }
+    return out;
+  };
+  // Nada por cima do livro: a animação que ficou de uma fusão interrompida e as folhas abertas.
+  const settle = async () => {
+    if (cine()) await film(20000);
+    await closeSheets();
+  };
+  // Clica sempre, mesmo com a aba acesa: as telas de dentro (carta, comparar, fusão em massa)
+  // acendem a mesma aba, e o clique volta à raiz dela.
+  const tab = async (id) => {
+    const find = () => {
+      const b = book();
+      return b ? b.querySelector('.lvTopo .lvAba[data-aba="' + id + '"]') : null;
+    };
+    const b = find();
+    if (!b) return false;
+    b.click();
+    return waitFor(() => {
+      const x = find();
+      return !!x && x.classList.contains('on') && !!pageR() && !inR('.lvEspBolsas');
+    }, 8000);
+  };
+  // As folhas da lista ("1 de 13").
+  const pager = () => { const n = inR('.lvPager'); return n && !n.hidden && vis(n) ? n : null; };
+  const pageNow = () => {
+    const m = flat(pager()).match(/(\d+)\s*de\s*(\d+)/);
+    return m ? {n: Number(m[1]), of: Number(m[2])} : {n: 1, of: 1};
+  };
+  const turn = async (step) => {
+    const nav = pager();
+    const b = nav ? [...nav.querySelectorAll('button.lvIb')]
+      .find((x) => x.classList.contains('esq') === (step < 0)) : null;
+    if (!b || b.disabled) return false;
+    const was = pageNow().n;
+    b.click();
+    return waitFor(() => pageNow().n !== was, 3000);
+  };
+  // Passa por todas as folhas, da primeira à última; `fn` que devolve algo para a volta. No fim,
+  // `full` diz se chegou mesmo à última (ou ao que procurava).
+  let full = true;
+  const everyPage = async (fn) => {
+    full = false;
+    for (let i = 0; i < 300 && pageNow().n > 1; i += 1) {
+      if (late() || !(await turn(-1))) return null;
+    }
+    for (let i = 0; i < 300 && !late(); i += 1) {
+      const got = await fn();
+      if (got) { full = true; return got; }
+      const p = pageNow();
+      if (p.n >= p.of) { full = true; return null; }
+      if (!(await turn(1))) return null;
+    }
+    return null;
+  };
+  // Na ordem da tela, pela posição escrita em cada item: o jogo redesenha o item que muda no fim do
+  // DOM, e a ordem dele não vale.
+  const spot = (e) => {
+    const m = (e.style.transform || '').match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+    return m ? Number(m[2]) * 10000 + Number(m[1]) : 0;
+  };
+  const inOrder = (els) => els.map((e) => [spot(e), e]).sort((a, b) => a[0] - b[0])
+    .map((x) => x[1]);
+  // Uma carta pelo rótulo do botão que a cobre ("Cavaleiro Morto, Épico, +9% VIDA", e a quantidade
+  // depois do sinal de vezes, \u00d7). A raridade tem de ser a mesma no rótulo e no desenho.
+  const LABEL = new RegExp('^(.+), (' + RANKS.join('|')
+    + '), \\+[\\d.,]+% (ATK|DEF|VIDA)(?=$|[,.])(.*)$');
+  const card = (c) => {
+    if (!c) return null;
+    const over = kid(c, 'lvToque') || c;
+    const m = squash(over.getAttribute('aria-label')).match(LABEL);
+    if (!m) return null;
+    const rank = RANKS.indexOf(m[2]);
+    if (num(/(?:^|\s)r(\d)(?:\s|$)/, c.className) !== rank) return null;
+    const mark = kid(c, 'lvMarca');
+    return {
+      species: m[1], rank, attr: m[3],
+      qty: Math.max(1, num(/, \u00d7(\d+)/, m[4])),
+      mark: (mark && mark.dataset.m) || '',
+      short: /\. \D*\d/.test(m[4]),  // ". Falta 1": não há trio com ela
+    };
+  };
+  const label = (k) => (k ? k.species + ', ' + RANKS[k.rank] + ', ' + k.attr : '?');
+  const BUSY = ['sombra', 'cacador', 'mercado', 'troca', 'correio', 'trava'];
+  const isFree = (k) => !!k && !BUSY.includes(k.mark);
+  const same = (k, want) => !!k && !!want && k.species === want.species && k.rank === want.rank
+    && k.attr === want.attr;
+  const cards = () => inOrder(allR('.lvLista .lvCarta'));
+  const touch = (c) => { const b = kid(c, 'lvToque'); if (b) b.click(); return !!b; };
+  const pick = (test) => everyPage(async () => cards()
+    .find((c) => { const k = card(c); return isFree(k) && test(k); }) || null);
+  // O botão grande do palco: o texto, e se ele age (sem motivo escrito nem apagado).
+  const big = () => inL('.lvBase .lvBt.grande');
+  const bigText = () => { const b = big(); return b ? flat(b.querySelector('b')) : ''; };
+  const bigOn = () => {
+    const b = big();
+    return !!b && b.getAttribute('aria-disabled') !== 'true' && !b.classList.contains('off');
+  };
+  // Filtro do jogador na lista (o funil aceso ou a busca escrita): esconderia cartas. Limpa.
+  const noFilter = async () => {
+    const box = inR('.lvUBusca input');
+    if (box && box.value) {
+      const x = inR('.lvUBusca .lvULimpa');
+      if (x) x.click();
+      await sl(400);
+    }
+    const lit = () => inR('.lvUFunil.on button');
+    if (!lit()) return true;
+    lit().click();
+    await sl(600);  // a folha recém-aberta ignora cliques por 450 ms
+    const sheet = [...document.querySelectorAll('.lvFundo .lvFolha')].filter(vis).pop();
+    const wipe = sheet && [...sheet.querySelectorAll('.lvFolhaPe button')]
+      .find((b) => /^Limpar$/i.test(flat(b)));
+    if (wipe) { wipe.click(); await sl(300); }
+    await closeSheets();
+    return !lit();
+  };
+"""
+
+# Trecho das Equipadas: só as sombras do time (as que o painel antigo listava), pela ordem do jogo.
+_SHADOWS = r"""
+  const choices = () => allR('.lvTituloLado .lvEscolha');
+  let before = null;
+  // Liga o filtro "Time"; `restore` devolve o que estava ligado.
+  const team = async () => {
+    if (!(await tab('equipadas'))) return 'sem_aba_sombras';
+    await waitFor(() => choices().length > 0 || !!inR('.lvUVazia'), 5000);
+    const time = () => choices().find((b) => flat(b) === 'Time');
+    const lit = () => !!time() && time().classList.contains('on');
+    if (!time()) return inR('.lvUVazia') ? '' : 'sem_filtro_time';
+    const on = choices().find((b) => b.classList.contains('on'));
+    before = on ? flat(on) : null;
+    if (!lit()) {
+      time().click();
+      if (!(await waitFor(lit, 3000))) return 'sem_filtro_time';
+    }
+    return '';
+  };
+  const restore = async () => {
+    const b = before && before !== 'Time' ? choices().find((x) => flat(x) === before) : null;
+    if (b) { b.click(); await sl(150); }
+  };
+  // Os quadros das sombras: o do Caçador não tem nível, e o de "escolher a sombra" é `.alvo`.
+  const tiles = () => inOrder(allR('button.lvUQuadro:not(.alvo)')
+    .filter((t) => /Nv\s*\d/.test(flat(t))));
+  const tileKey = (t) => key((t.querySelector('b') || {}).textContent);
+  const stageName = () => squash((inL('.lvUPlaca .lvUCab b') || {}).textContent);
+  const stageCard = () => card(inL('.lvHeroi .lvCarta:not(.vazia)'));
+  // Põe no palco a sombra do quadro e espera a placa dela.
+  const focus = async (t) => {
+    const k = tileKey(t);
+    if (!t.classList.contains('on')) t.click();
+    return waitFor(() => key(stageName()) === k, 3000);
+  };
+  const tileNow = (species) => tiles().find((x) => tileKey(x) === key(species)) || null;
+  const findShadow = (species) => everyPage(async () => {
+    const t = tileNow(species);
+    return t && (await focus(t)) && stageName() === species ? true : null;
+  });
+"""
+
+# Trecho do altar: os três lugares, limpar e a garantia da passagem.
+_ALTAR = r"""
+  const slots = () => {
+    const a = inL('.lvAltar');
+    // Depois de uma falha, os lugares dos materiais mostram as duas cartas perdidas partidas
+    // (`.lvFPerdida`): são desenho, não cartas no altar.
+    const one = (sel) => (a ? [...a.querySelectorAll(sel + ' .lvCarta:not(.vazia)')] : [])
+      .filter((c) => !c.closest('.lvFPerdida'));
+    return {head: one('.lvLugar.pri')[0] || null, mats: one('.lvLugar.mat')};
+  };
+  // Clicar na principal limpa o altar inteiro. O jogo ignora a escolha seguinte por 250 ms.
+  const clear = async () => {
+    const h = slots().head;
+    if (h) { touch(h); await waitFor(() => !slots().head, 2000); }
+    await sl(300);
+    return !slots().head && !slots().mats.length;
+  };
+  // A Fusão na raiz, sem animação nem folha por cima, com o altar limpo e a lista sem filtro.
+  const altar = async () => {
+    await settle();
+    if (!(await tab('fusao'))) return 'sem_aba_fusao';
+    // A conexão caiu no meio de uma fusão: o jogo segura as três cartas até conferir. O botão só
+    // relê as cartas.
+    if (bigText() === 'Conferir as cartas') {
+      if (bigOn()) big().click();
+      if (!(await waitFor(() => bigText() !== 'Conferir as cartas', 10000))) {
+        return 'fusao_pendente';
+      }
+      await sl(500);
+    }
+    if (!(await clear())) return 'altar_preso';
+    if (!(await noFilter())) return 'filtro_preso';
+    return '';
+  };
+  // Põe a principal (altar vazio) ou o próximo material: clica na carta da lista e espera o lugar.
+  const place = async (c) => {
+    const count = () => { const s = slots(); return (s.head ? 1 : 0) + s.mats.length; };
+    const n = count();
+    if (!touch(c)) return false;
+    const ok = await waitFor(() => count() === n + 1, 2000);
+    await sl(300);
+    return ok && count() === n + 1;
+  };
+  // Com o altar cheio, a página da direita: a chance, a passagem e a tentativa ("Tentativa 5 de 10.
+  // A 10ª é garantida.", ou "9 falhas seguidas: a 10ª é garantida.").
+  const reading = () => {
+    const pass = inR('.lvFCasos .lvFPassa');
+    const to = pass ? flat(pass.querySelector('em')) : '';
+    const both = flat(pass);
+    const from = to && both.endsWith(to) ? both.slice(0, both.length - to.length).trim() : '';
+    const t = flat(inR('.lvFCasos .lvFTentativa'));
+    const streak = num(/(\d+) falhas? seguidas?/, t);
+    const attempt = streak >= 0 ? streak + 1 : num(/Tentativa (\d+) de \d+/, t);
+    const of = streak >= 0 ? num(/a (\d+)ª/, t) : num(/Tentativa \d+ de (\d+)/, t);
+    return {
+      chance: num(/(\d+)/, flat(inR('.lvFCasos b.num'))),
+      passage: from && to ? (from + ' → ' + to).toUpperCase() : '',
+      fails: Math.max(0, attempt - 1), attempt, of,
+    };
+  };
 """
 
 # O que impede a sessão: o anti-AFK (nunca respondido), modal do jogo e janela aberta (a do
@@ -98,251 +400,303 @@ STATE_JS = r"""({benign}) => {
   };
 }"""
 
-# Abre o painel (se preciso) e lê as sombras e as cartas livres. Deixa o painel aberto na FUSÃO,
-# com o altar limpo.
+# Abre o painel (se preciso) e lê as sombras do time e as cartas livres. Deixa o painel aberto na
+# Fusão, com o altar limpo. Nunca clica no botão grande que funde.
 READ_JS = (
-    r"""async () => {
-  const until = Date.now() + 10000;"""
+    r"""async ({passes: wantPasses, until}) => {"""
     + _COMMON
     + _OPEN_PANEL
+    + _SHADOWS
+    + _ALTAR
     + r"""
   const opened = await openPanel('cartas', 'hunter', /^Cartas/i);
   if (!opened.ok) return {ok: false, why: opened.why === 'sem_item' ? 'sem_cartas' : opened.why};
-  let w = win();
-  for (let i = 0; i < 20 && !w.querySelector('.ctAbaBtn, .ctSombra, .ctCard'); i += 1) await sl(250);
-  if (!(await tab(w, /^SOMBRAS/))) return {ok: false, why: 'sem_aba_sombras'};
-  for (let i = 0; i < 12 && !w.querySelector('.ctSombra'); i += 1) await sl(250);
-  const shadows = [...w.querySelectorAll('.ctSombra')].map((s) => {
-    const t = flat(s);
-    const has = s.classList.contains('ctSombraCom');
-    const attr = (t.match(/:\s*\+[\d,]+%\s*(ATK|DEF|VIDA)\s+nesta sombra/) || [])[1] || '';
-    const atk = (t.match(/ATRIBUTOS PRÓPRIOS\s+ATK\s+([\d.]+)/) || [])[1] || '0';
-    return {
-      species: lines(s)[0] || '',
-      rank: has ? num(/\bctB(\d)\b/, s.className) : -1,
-      attr: has ? attr : '',
-      atk: Number(atk.replace(/\./g, '')),
-      level: num(/Nv\s*(\d+)/, t),
-    };
+  const bad = await bookState();
+  const strip = bad === 'cartas_fora' ? [flat(kid(book(), 'lvFaixa'))] : [];
+  if (bad) return {ok: false, why: bad, detail: strip};
+  await settle();
+  let why = await team();
+  if (why) return {ok: false, why};
+  const shadows = [];
+  const missed = await everyPage(async () => {
+    const n = tiles().length;
+    for (let i = 0; i < n; i += 1) {
+      const t = tiles()[i];
+      if (!t || !(await focus(t))) return 'sem_sombra';
+      const has = tiles()[i].classList.contains('tem');
+      const k = has ? stageCard() : null;
+      if (has && !k) return 'sem_sombra';
+      const own = inL('.lvUPlaca .lvUNums span[aria-label^="ATK "]');
+      shadows.push({
+        species: stageName(),
+        rank: k ? k.rank : -1,
+        attr: k ? k.attr : '',
+        atk: Math.max(0, num(/([\d.]+)/, own ? own.getAttribute('aria-label') : '')),
+        level: num(/Nv\s*([\d.]+)/, flat(inL('.lvUPlaca .lvURank'))),
+      });
+    }
+    return null;
   });
-  if (!(await tab(w, /^FUSÃO/))) return {ok: false, why: 'sem_aba_fusao'};
-  for (let i = 0; i < 12 && !w.querySelector('.ctFusaoEsq'); i += 1) await sl(250);
-  const clear = [...w.querySelectorAll('button')].find((b) => /^Limpar$/.test((b.innerText || '').trim()));
-  if (clear && !clear.disabled) { clear.click(); await sl(400); }
-  const free = picker().map(card);
-  // A garantia de cada passagem com carta livre (20/12: as falhas seguidas são da passagem, não da
-  // carta; a Guardião de Mármore, nunca fundida, mostrou as 4 falhas da Formiga): a carta vira
-  // principal só para o painel mostrar, e o Limpar desfaz.
-  const passes = {};
-  const ranks = [...new Set(free.map((c) => c.rank))].filter((r) => r >= 0);
-  for (const r of ranks) {
-    const c = picker().find((x) => cardRank(x) === r);
-    if (!c) continue;
-    c.click();
-    await sl(500);
-    const painel = w.querySelector('.ctFusaoPainel');
-    const t = painel ? flat(painel) : '';
-    const attempt = num(/Tentativa\s*(\d+)\s*de\s*\d+/, t);
-    const of = num(/Tentativa\s*\d+\s*de\s*(\d+)/, t);
-    if (attempt > 0 && of > 0) passes[r] = {fails: attempt - 1, of};
-    const b = [...w.querySelectorAll('button')].find((x) => /^Limpar$/.test((x.innerText || '').trim()));
-    if (b && !b.disabled) { b.click(); await sl(300); }
+  if (missed) return {ok: false, why: missed};
+  if (!full) return {ok: false, why: miss('lista_incompleta')};
+  await restore();
+  why = await altar();
+  if (why) return {ok: false, why};
+  // Sem trio nenhum a Fusão troca a lista de cartas pela conta do que falta (`.lvFFaltas`): aí as
+  // livres vêm de "Minhas cartas" (que mostra também as em uso, marcadas).
+  await waitFor(() => cards().length > 0 || !!inR('.lvFFaltas'), 3000);
+  const trios = cards().length > 0;
+  if (!trios) {
+    if (!(await tab('cartas'))) return {ok: false, why: 'sem_lista_de_cartas'};
+    if (!(await noFilter())) return {ok: false, why: 'filtro_preso'};
+    if (!(await waitFor(() => cards().length > 0 || !!inR('.lvUVazia'), 3000))) {
+      return {ok: false, why: 'sem_lista_de_cartas'};
+    }
   }
+  const free = [];
+  await everyPage(async () => {
+    for (const c of cards()) { const k = card(c); if (isFree(k)) free.push(k); }
+    return null;
+  });
+  if (!full) return {ok: false, why: miss('lista_incompleta')};
+  // A garantia de cada passagem com trio: o jogo só a mostra com o altar cheio. Põe uma principal e
+  // dois materiais quaisquer (nada é enviado), lê e limpa.
+  const passes = {};
+  const ranks = wantPasses && trios
+    ? [...new Set(free.filter((c) => !c.short).map((c) => c.rank))] : [];
+  for (const r of ranks) {
+    if (until && Date.now() > until - 15000) break;  // é só para o painel: não gasta o prazo nisso
+    const head = await pick((k) => k.rank === r && !k.short);
+    if (head && (await place(head))) {
+      for (let i = 0; i < 2; i += 1) {
+        const m = cards().find((c) => isFree(card(c)));
+        if (!m || !(await place(m))) break;
+      }
+      if (slots().mats.length === 2
+          && (await waitFor(() => !!inR('.lvFCasos .lvFTentativa'), 2000))) {
+        const t = reading();
+        if (t.attempt > 0 && t.of > 0) passes[r] = {fails: t.attempt - 1, of: t.of};
+      }
+    }
+    if (!(await clear())) return {ok: false, why: 'altar_preso'};
+  }
+  if (!trios) await tab('fusao');
   return {ok: true, shadows, free, passes};
 }"""
 )
 
-# O nível da área de cada espécie pela busca do Álbum; o filtro, a ordem e o capítulo do jogador
-# voltam como estavam.
+# O nível da área de cada espécie pela busca do Álbum; a escolha do jogador (Todas, No álbum,
+# Faltam...) volta como estava. O filtro do funil, não: ele esconderia espécies e é limpo.
 AREAS_JS = (
-    r"""async ({names}) => {"""
+    r"""async ({names, until}) => {"""
     + _COMMON
     + r"""
-  const w = win();
-  if (!w) return {ok: false, why: 'sem_janela'};
-  if (!(await tab(w, /^ÁLBUM/))) return {ok: false, why: 'sem_aba_album'};
-  const input = [...w.querySelectorAll('input')].find((i) => /Buscar/i.test(i.placeholder || ''));
-  if (!input) return {ok: false, why: 'sem_busca'};
-  const setV = (el, v, ev) => {
-    const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
-    el.dispatchEvent(new Event(ev, {bubbles: true}));
+  if (!win()) return {ok: false, why: 'sem_janela'};
+  const bad = await bookState();
+  if (bad) return {ok: false, why: bad};
+  await settle();
+  if (!(await tab('album'))) return {ok: false, why: 'sem_aba_album'};
+  const lens = allR('button.lvIb')
+    .find((b) => b.getAttribute('aria-label') === 'Buscar no álbum');
+  if (lens) lens.click();
+  const input = () => inR('.lvABuscaTopo input');
+  if (!(await waitFor(() => !!input(), 5000))) return {ok: false, why: 'sem_busca'};
+  await sl(300);
+  if (!(await noFilter())) return {ok: false, why: 'filtro_preso'};
+  const write = (v) => {
+    const el = input();
+    if (!el) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
   };
-  const sels = [...w.querySelectorAll('select')];
-  const before = sels.map((s) => s.value);
-  for (const s of sels) if (s.value !== '0') setV(s, '0', 'change');
-  const caps = [...w.querySelectorAll('button.ctCap')];
-  const capOn = caps.find((c) => c.classList.contains('on'));
-  const all = caps.find((c) => /^TODOS/.test(lines(c)[0] || ''));
-  if (all && all !== capOn) { all.click(); await sl(400); }
+  const kinds = () => allR('.lvABuscaTopo .lvEscolha');
+  const onAt = kinds().findIndex((b) => b.classList.contains('on'));
+  if (onAt > 0) { kinds()[0].click(); await sl(400); }
+  // "Formiga-Soldado. Nv 270. Falta no álbum": o nome inteiro, nunca um pedaço dele.
+  const level = (name) => {
+    for (const b of allR('.lvLista .lvCarta .lvToque')) {
+      const l = squash(b.getAttribute('aria-label'));
+      if (l.startsWith(name + '. Nv ')) return num(/^(\d[\d.]*)/, l.slice(name.length + 5));
+    }
+    return -1;
+  };
   const areas = {};
   for (const name of names) {
-    setV(input, name, 'input');
+    if (until && Date.now() > until - 5000) break;  // o que faltar fica para a próxima olhada
+    write(name);
     let nv = -1;
-    for (let i = 0; i < 8 && nv < 0; i += 1) {
-      await sl(250);
-      const hit = [...w.querySelectorAll('.ctBolsa')].find((b) => {
-        const l = lines(b);
-        return l.length && l[l.length - 1] === name;
-      });
-      if (hit) nv = num(/Nv\s*(\d+)/, flat(hit));
+    for (let i = 0; i < 10 && nv <= 0 && !late(); i += 1) {
+      await sl(200);
+      nv = level(name);
+      // A lista rola (não tem folhas) e só desenha o que está à vista.
+      const roll = inR('.lvABuscaRola');
+      if (nv <= 0 && i >= 2 && roll
+          && roll.scrollTop + roll.clientHeight < roll.scrollHeight - 2) {
+        roll.scrollTop += Math.max(60, roll.clientHeight - 60);
+        i -= 1;
+      }
     }
     if (nv > 0) areas[name] = nv;
   }
-  setV(input, '', 'input');
-  sels.forEach((s, i) => { if (s.value !== before[i]) setV(s, before[i], 'change'); });
-  if (capOn && all && capOn !== all) { capOn.click(); await sl(300); }
+  write('');
+  await sl(400);
+  if (onAt > 0 && kinds()[onAt]) { kinds()[onAt].click(); await sl(300); }
+  await tab('album');
   return {ok: true, areas};
 }"""
 )
 
-# Uma fusão no altar: a principal e os dois materiais pedidos (nunca os que o jogo preencheria),
-# conferidos no altar antes do FUNDIR; a animação pula assim que o jogo deixa.
+# Uma fusão no altar: a principal e os dois materiais pedidos, conferidos no altar antes do FUNDIR;
+# a animação pula assim que o jogo deixa. Carta em uso (a mesma espécie pode estar noutra sombra)
+# nunca é principal nem material.
 FUSE_JS = (
-    r"""async ({principal, materials}) => {"""
+    r"""async ({principal, materials, until}) => {"""
     + _COMMON
+    + _ALTAR
     + r"""
-  const w = win();
-  if (!w) return {ok: false, why: 'sem_janela'};
-  if (!(await tab(w, /^FUSÃO/))) return {ok: false, why: 'sem_aba_fusao'};
-  const btn = (re) => [...w.querySelectorAll('button')].filter(vis)
-    .find((b) => re.test((b.innerText || '').trim()));
-  const clear = async () => {
-    const b = btn(/^Limpar$/);
-    if (b && !b.disabled) { b.click(); await sl(400); }
-  };
-  const slotCard = (sel) => {
-    const s = w.querySelector(sel);
-    return s ? s.querySelector('.ctCard') : null;
-  };
-  const mats = () => ['.ctAltarM0', '.ctAltarM1'].map(slotCard).filter(Boolean);
-  await clear();
-  const head = picker().find((c) => same(c, principal));
-  if (!head) return {ok: false, why: 'sem_principal'};
-  head.click();
-  await sl(700);
-  const p = slotCard('.ctAltar-principal');
-  if (!p || !same(p, principal)) { await clear(); return {ok: false, why: 'principal'}; }
-  for (const sel of ['.ctAltarM0', '.ctAltarM1']) {
-    const c = slotCard(sel);
-    if (c) { (c.closest('button') || c).click(); await sl(400); }
-  }
-  if (mats().length) { await clear(); return {ok: false, why: 'material_preso'}; }
+  if (!win()) return {ok: false, why: 'sem_janela'};
+  const bad = await bookState();
+  if (bad) return {ok: false, why: bad};
+  const why = await altar();
+  if (why) return {ok: false, why};
+  const quit = async (r) => { await clear(); return {ok: false, ...r}; };
+  const head = await pick((k) => same(k, principal));
+  if (!head) return {ok: false, why: miss('sem_principal')};
+  const headIn = () => { const k = card(slots().head); return isFree(k) && same(k, principal); };
+  if (!(await place(head)) || !headIn()) return quit({why: 'principal'});
+  if (slots().mats.length) return quit({why: 'material_preso'});
   for (const want of materials) {
-    const had = mats().length;
-    const c = picker().find((x) => same(x, want));
-    if (!c) { await clear(); return {ok: false, why: 'sem_material', detail: [want.species]}; }
-    c.click();
-    for (let i = 0; i < 8 && mats().length === had; i += 1) await sl(150);
-    if (mats().length !== had + 1) {
-      await clear();
-      return {ok: false, why: 'material_recusado', detail: [want.species]};
-    }
+    const c = await pick((k) => same(k, want));
+    if (!c) return quit({why: miss('sem_material'), detail: [want.species]});
+    if (!(await place(c))) return quit({why: 'material_recusado', detail: [want.species]});
   }
-  const put = mats();
-  const okAltar = same(slotCard('.ctAltar-principal'), principal) && put.length === 2
-    && materials.every((m) => put.filter((c) => same(c, m)).length
-      >= materials.filter((x) => x.species === m.species && x.rank === m.rank && x.attr === m.attr).length);
-  if (!okAltar) { await clear(); return {ok: false, why: 'altar_diferente'}; }
-  const painel = w.querySelector('.ctFusaoPainel');
-  const t = painel ? flat(painel) : '';
-  const info = {
-    chance: num(/CHANCE AGORA\s*(\d+)%/, t),
-    passage: ((t.match(/([A-ZÁÉÍÓÚÂÊÔÃÕÇ]+)\s*→\s*([A-ZÁÉÍÓÚÂÊÔÃÕÇ]+)/) || [''])[0]),
-    fails: Math.max(0, num(/(\d+)\s*falha/, t)),
-    attempt: num(/Tentativa\s*(\d+)\s*de\s*\d+/, t),
-    of: num(/Tentativa\s*\d+\s*de\s*(\d+)/, t),
+  const asked = () => {
+    const put = slots().mats.map(card);
+    return headIn() && put.length === 2 && put.every(isFree) && materials.length === 2
+      && materials.every((m) => put.filter((k) => same(k, m)).length
+        === materials.filter((x) => same(x, m)).length);
   };
-  const go = w.querySelector('button.ctBtnFundir');
-  if (!go || go.disabled) { await clear(); return {ok: false, why: 'sem_fundir', info}; }
-  go.click();
-  let result = '';
-  let text = '';
-  for (let i = 0; i < 150; i += 1) {
-    await sl(100);
-    const cine = [...document.querySelectorAll('.ctCine')].find(vis);
-    if (!cine) continue;
-    if (cine.classList.contains('ctCineDicaOn')) {
-      cine.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
-    }
-    if (cine.classList.contains('ctCineOk')) result = 'ok';
-    else if (cine.classList.contains('ctCineFalha')) result = 'falha';
-    const cont = [...document.querySelectorAll('button.ctCineBtn')].find(vis);
-    if (cont && result) {
-      text = flat(cine).slice(0, 300);
-      cont.click();
-      await sl(600);
-      break;
-    }
+  if (!asked()) {
+    const seen = [slots().head, ...slots().mats].map((c) => label(card(c)));
+    return quit({why: 'altar_diferente', detail: seen});
   }
-  if (!result) return {ok: false, why: 'sem_resultado', info};
+  await waitFor(() => !!inR('.lvFCasos .lvFPassa'), 3000);
+  const info = reading();
+  // A página da direita tem de falar da mesma passagem ("Épico → Lendário").
+  const passage = (RANKS[principal.rank] + ' → ' + RANKS[principal.rank + 1]).toUpperCase();
+  if (info.passage !== passage) {
+    return quit({why: 'altar_diferente', info, detail: [info.passage]});
+  }
+  // O botão grande só acende meio segundo depois da última carta; com motivo escrito ("Bolsa cheia:
+  // libere 1 espaço") fica apagado.
+  if (!(await waitFor(() => bigText() === 'Fundir' && bigOn(), 4000))) {
+    return quit({why: 'sem_fundir', info, detail: [flat(big())]});
+  }
+  if (late()) return quit({why: 'prazo', info});
+  if (!asked() || bigText() !== 'Fundir') return quit({why: 'altar_diferente', info});
+  const said = listen(toasts());
+  big().click();
+  const {result, text} = await film(25000);
+  if (!result) {
+    await sl(400);
+    return {ok: false, why: 'sem_resultado', info, detail: said()};
+  }
   return {ok: true, why: result, info, detail: [text]};
 }"""
 )
 
-# Tira a carta da sombra (ela volta livre).
+# Tira a carta da sombra do time (ela volta livre): o ✕ da carta no palco, com o nome da sombra no
+# rótulo ("Tirar a carta de Formiga-Soldado").
 UNEQUIP_JS = (
-    r"""async ({species}) => {"""
+    r"""async ({species, until}) => {"""
     + _COMMON
+    + _SHADOWS
     + r"""
-  const w = win();
-  if (!w) return {ok: false, why: 'sem_janela'};
-  if (!(await tab(w, /^SOMBRAS/))) return {ok: false, why: 'sem_aba_sombras'};
-  let s = shadowOf(w, species);
-  if (!s) return {ok: false, why: 'sem_sombra'};
-  if (!s.classList.contains('ctSombraCom')) return {ok: true, why: 'vazia'};
-  const b = [...s.querySelectorAll('button')].find((x) => (x.innerText || '').trim() === 'Remover');
-  if (!b || b.disabled) return {ok: false, why: 'sem_remover'};
-  b.click();
-  for (let i = 0; i < 16; i += 1) {
-    await sl(250);
-    s = shadowOf(w, species);
-    if (s && !s.classList.contains('ctSombraCom')) return {ok: true};
+  if (!win()) return {ok: false, why: 'sem_janela'};
+  const bad = await bookState();
+  if (bad) return {ok: false, why: bad};
+  await settle();
+  const why = await team();
+  if (why) return {ok: false, why};
+  const done = async (r) => { await restore(); return r; };
+  if (!(await findShadow(species))) return done({ok: false, why: miss('sem_sombra')});
+  const worn = () => { const t = tileNow(species); return !t || t.classList.contains('tem'); };
+  if (!worn()) return done({ok: true, why: 'vazia'});
+  const b = inL('.lvHeroi button.lvTira');
+  if (!b || b.getAttribute('aria-label') !== 'Tirar a carta de ' + species) {
+    return done({ok: false, why: 'sem_remover'});
   }
-  return {ok: false, why: 'nao_saiu'};
+  if (late()) return done({ok: false, why: 'prazo'});
+  const said = listen(toasts());
+  b.click();
+  // O jogo engole qualquer clique por 350 ms depois deste.
+  await sl(500);
+  const out = await waitFor(() => { said(); return !worn() && !stageCard(); }, 8000);
+  return done(out ? {ok: true} : {ok: false, why: 'nao_saiu', detail: said()});
 }"""
 )
 
-# Põe na sombra vazia a carta livre da espécie com a raridade e o atributo pedidos.
+# Põe na sombra vazia do time a carta livre da espécie com a raridade e o atributo pedidos: "Equipar
+# carta" abre a folha "Carta para <sombra>", a carta clicada vai para o palco e "Equipar" a põe.
 EQUIP_JS = (
-    r"""async ({species, rank, attr}) => {"""
+    r"""async ({species, rank, attr, until}) => {"""
     + _COMMON
+    + _SHADOWS
     + r"""
-  const w = win();
-  if (!w) return {ok: false, why: 'sem_janela'};
-  if (!(await tab(w, /^SOMBRAS/))) return {ok: false, why: 'sem_aba_sombras'};
-  let s = shadowOf(w, species);
-  if (!s) return {ok: false, why: 'sem_sombra'};
-  if (s.classList.contains('ctSombraCom')) return {ok: false, why: 'ocupada'};
-  const b = [...s.querySelectorAll('button')]
-    .find((x) => /^Equipar carta$/i.test((x.innerText || '').trim()));
-  if (!b || b.disabled) return {ok: false, why: 'sem_carta'};
-  b.click();
-  let sheet = null;
-  for (let i = 0; i < 16 && !sheet; i += 1) {
-    await sl(250);
-    sheet = [...document.querySelectorAll('.slModal')]
-      .find((m) => vis(m) && m.querySelector('.ctEscolhaGrade')) || null;
+  if (!win()) return {ok: false, why: 'sem_janela'};
+  const bad = await bookState();
+  if (bad) return {ok: false, why: bad};
+  await settle();
+  const why = await team();
+  if (why) return {ok: false, why};
+  const above = () => flat(inR('.lvTitulo .acima'));
+  const done = async (r) => {
+    // Da folha "Carta para" a aba volta à lista das sombras.
+    if (above()) await tab('equipadas');
+    await restore();
+    return r;
+  };
+  if (!(await findShadow(species))) return done({ok: false, why: miss('sem_sombra')});
+  if (tileNow(species).classList.contains('tem') || stageCard()) {
+    return done({ok: false, why: 'ocupada'});
   }
-  if (!sheet) return {ok: false, why: 'sem_folha'};
+  if (bigText() !== 'Equipar carta' || !bigOn()) {
+    return done({ok: false, why: 'sem_carta', detail: [bigText()]});
+  }
+  big().click();
+  const opened = await waitFor(() => above() === 'Carta para' && title() === species, 4000);
+  if (!opened) return done({ok: false, why: 'sem_folha'});
+  await sl(500);  // o botão grande ignora por 450 ms o clique num texto novo
   const want = {species, rank, attr};
-  const pick = [...sheet.querySelectorAll('button.ctCard')].find((c) => same(c, want));
-  if (!pick) {
-    const seen = [...sheet.querySelectorAll('button.ctCard')].map(flat);
-    const x = [...sheet.querySelectorAll('button')]
-      .find((y) => y.classList.contains('slFechar') || /^(✕|Fechar|Cancelar)$/.test((y.innerText || '').trim()));
-    if (x) x.click();
-    return {ok: false, why: 'sem_essa_carta', detail: seen};
-  }
-  pick.click();
-  for (let i = 0; i < 16; i += 1) {
-    await sl(250);
-    s = shadowOf(w, species);
-    if (s && s.classList.contains('ctSombraCom')) {
-      return {ok: true, rank: num(/\bctB(\d)\b/, s.className)};
+  const seen = [];
+  const c = await everyPage(async () => {
+    for (const x of cards()) {
+      const k = card(x);
+      if (isFree(k) && same(k, want)) return x;
+      seen.push(label(k));
     }
+    return null;
+  });
+  if (!c) return done({ok: false, why: miss('sem_essa_carta'), detail: seen});
+  touch(c);
+  const chosen = () => same(card(inL('figure.nova .lvCarta')), want)
+    && !inL('figure:not(.nova) .lvCarta') && title() === species;
+  if (!(await waitFor(chosen, 3000))) {
+    return done({ok: false, why: 'sem_essa_carta', detail: seen});
   }
-  return {ok: false, why: 'nao_entrou'};
+  if (!(await waitFor(() => bigText() === 'Equipar' && bigOn(), 3000))) {
+    return done({ok: false, why: 'sem_carta', detail: [flat(big())]});
+  }
+  if (late()) return done({ok: false, why: 'prazo'});
+  if (!chosen()) return done({ok: false, why: 'sem_essa_carta', detail: seen});
+  const said = listen(toasts());
+  big().click();
+  await sl(500);  // o jogo engole qualquer clique por 350 ms depois deste
+  // Posta a carta, o livro volta sozinho às Equipadas com a sombra no palco.
+  await waitFor(() => { said(); return stageName() === species && !!stageCard(); }, 8000);
+  const got = stageName() === species ? stageCard() : null;
+  if (same(got, want)) return done({ok: true, rank: got.rank});
+  return done({ok: false, why: 'nao_entrou', detail: got ? [label(got)] : said()});
 }"""
 )
 
@@ -478,6 +832,15 @@ class CardsUI:
     def __init__(self, page: Page, rules: Callable[[], list[list[str]]] = builtin_arg) -> None:
         self._page = page
         self._rules = rules
+        self._passes_at = -PASSES_EVERY_S  # quando a garantia das passagens foi lida
+
+    async def _run(self, script: str, arg: dict[str, Any] | None = None) -> Any:
+        """Um passo do livro com o prazo (`until`, epoch em ms), como no mercado: o JS não faz o
+        clique sem volta depois dele, e o Python só desiste depois do prazo mais a folga."""
+        until = int((time.time() + CARDS_BUDGET_S) * 1000)
+        return await self._page.evaluate(
+            script, {**(arg or {}), "until": until}, CARDS_BUDGET_S + CARDS_GRACE_S
+        )
 
     async def screen(self) -> Screen:
         raw = await self._page.evaluate(STATE_JS, {"benign": BENIGN_MODALS})
@@ -496,7 +859,9 @@ class CardsUI:
                       modals.detail + windows.detail)  # fmt: skip
 
     async def read(self) -> Read:
-        raw = await self._page.evaluate(READ_JS)
+        # `monotonic`: o relógio da máquina pode andar para trás.
+        fresh = time.monotonic() - self._passes_at < PASSES_EVERY_S
+        raw = await self._run(READ_JS, {"passes": not fresh})
         result = _result(raw)
         if not result.ok or not isinstance(raw, dict):
             return Read(result)
@@ -509,10 +874,12 @@ class CardsUI:
                 fails, of = _int(p.get("fails")), _int(p.get("of"))
                 if fails >= 0 and of > 0:
                     passes[int(rank)] = (fails, of)
+        if passes:
+            self._passes_at = time.monotonic()
         return Read(result, shadows, free, passes)
 
     async def areas(self, names: list[str]) -> tuple[Result, dict[str, int]]:
-        raw = await self._page.evaluate(AREAS_JS, {"names": names})
+        raw = await self._run(AREAS_JS, {"names": names})
         result = _result(raw)
         found: dict[str, int] = {}
         if result.ok and isinstance(raw, dict) and isinstance(raw.get("areas"), dict):
@@ -523,7 +890,7 @@ class CardsUI:
 
     async def fuse(self, principal: Card, materials: tuple[Card, Card]) -> Fused:
         arg = {"principal": principal.arg(), "materials": [m.arg() for m in materials]}
-        raw = await self._page.evaluate(FUSE_JS, arg)
+        raw = await self._run(FUSE_JS, arg)
         result = _result(raw)
         info = raw.get("info") if isinstance(raw, dict) else None
         info = info if isinstance(info, dict) else {}
@@ -532,11 +899,10 @@ class CardsUI:
                      _int(info.get("attempt")), _int(info.get("of")), result.detail)  # fmt: skip
 
     async def unequip(self, species: str) -> Result:
-        return _result(await self._page.evaluate(UNEQUIP_JS, {"species": species}))
+        return _result(await self._run(UNEQUIP_JS, {"species": species}))
 
     async def equip(self, species: str, rank: int, attr: str) -> Result:
-        arg = {"species": species, "rank": rank, "attr": attr}
-        return _result(await self._page.evaluate(EQUIP_JS, arg))
+        return _result(await self._run(EQUIP_JS, {"species": species, "rank": rank, "attr": attr}))
 
     async def close(self) -> Result:
         return _result(await self._page.evaluate(CLOSE_JS))

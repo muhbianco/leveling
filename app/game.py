@@ -99,7 +99,9 @@ LOGIN_USER = "#slAuth-username"
 LOGIN_PASSWORD = "#slAuth-password"  # noqa: S105 (seletor)
 LOGIN_SUBMIT = "#slAuthForm button[type=submit]"
 
-LOCALE_PATHS = ("/locales/pt-BR/auth.json", "/locales/pt-BR/errors.json")
+# Os textos do jogo: um arquivo por assunto (auth.json, errors.json) até o cliente de 28/12/2026,
+# que junta tudo em core.<hash>.json e panels.<hash>.json (o hash muda a cada build).
+LOCALE_RE = re.compile(r"^/locales/pt-BR/(?:(?:core|panels)\.[0-9a-f]+|auth|errors)\.json$")
 # Bundle com os descritores do protocolo (nome com hash, muda a cada build do cliente).
 PROTO_BUNDLE_RE = re.compile(r"^/assets/proto-gen-[\w-]+\.js$")
 # O link de pré-carga do mesmo bundle, para buscar de novo quando a resposta não foi vista.
@@ -228,7 +230,7 @@ class GameDriver:
         self._screen: Screen = Screen.CLOSED
         self._screen_since = clock()
         self._matcher = BlockMatcher.from_texts({})
-        self._locale_files: dict[str, dict[str, Any]] = {}
+        self._locale_files: dict[str, dict[str, str]] = {}
 
     # --- ciclo de vida ------------------------------------------------------------------
 
@@ -343,7 +345,7 @@ class GameDriver:
 
     def _on_response(self, response: Response) -> None:
         path = urlsplit(response.url).path
-        if path in LOCALE_PATHS and response.ok:
+        if response.ok and LOCALE_RE.match(path):
             task = asyncio.get_running_loop().create_task(self._read_locale(path, response))
             task.add_done_callback(_log_task_error)
         elif self._market is not None and response.ok and PROTO_BUNDLE_RE.match(path):
@@ -367,7 +369,8 @@ class GameDriver:
             logger.info("locale %s unreadable: %s", path, type(exc).__name__)
             return
         if isinstance(data, dict):
-            self._locale_files[path] = data
+            # Só as frases dos bloqueios: o core tem o jogo inteiro (milhares de textos).
+            self._locale_files[path] = locale_texts([data])
             self._matcher = BlockMatcher.from_texts(locale_texts(self._locale_files.values()))
 
     # --- observação ------------------------------------------------------------------------

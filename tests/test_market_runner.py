@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-import json
 import math
 import sqlite3
 from collections.abc import Iterator
@@ -15,7 +14,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.brain.advice import BrainKnobs
 from app.config import Settings
-from app.market import engine, pauses, ui
+from app.market import engine, materials, pauses, ui
 from app.market import ledger as ledger_mod
 from app.market import runner as runner_mod
 from app.market.engine import Action, Kind
@@ -78,8 +77,17 @@ class FakeBrowser:
     # filtrada (01/12 17:08, logo depois do reinício).
     stray_last: bool = False
     order_rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    # As buscas que mexeram na moeda (22/12): vitrine em "Todas" e pedidos em ouro e 💎.
-    both_coins: list[str] = field(default_factory=list)
+    # Pedidos (29/12): a página vazia da busca anterior chega antes da certa; e o que a tela diz
+    # quando a resposta certa não veio.
+    stale_orders: bool = False
+    orders_why: str | None = None
+    # O que "Cancelar pedido" recusa.
+    cancel_why: str = "nao_achei"
+    # O jogo recusa o próximo anúncio de câmbio ou a próxima compra de chave por escrito (28/12).
+    post_replies: list[dict[str, Any]] = field(default_factory=list)
+    buy_replies: list[dict[str, Any]] = field(default_factory=list)
+    # A página vazia de outra busca da vitrine chega depois da certa.
+    stale_vitrine: bool = False
     # Cancelar pedido: None = a tela não acha; senão, o que ainda faltava (o jogo devolve isso).
     request_left: int | None = None
     cancel_takes_s: float = 0.0
@@ -139,15 +147,19 @@ class FakeBrowser:
             self.calls.append("close")
             return {"ok": True}
         if script == ui.POST_EXCHANGE_JS:
-            self.calls.append(f"post:{arg['side']}:{arg['a']}:{arg['b']}:{arg['quote']}")
+            selling, diamonds, gold = arg["selling"], arg["diamonds"], arg["gold"]
+            side, a, b = ("Diamante", diamonds, gold) if selling else ("Ouro", gold, diamonds)
+            self.calls.append(f"post:{side}:{a}:{b}:{ui.br_number(gold // diamonds)}")
             assert arg["until"] > 0  # o JS recebe o prazo
+            assert gold % diamonds == 0  # o jogo pede o preço de cada 💎 (28/12)
+            if self.post_replies:
+                return self.post_replies.pop(0)
             self.posted.append(arg)
-            selling = arg["side"] == "Diamante"
             listing = {
                 "id": str(next(_ids)), "kind": "MARKET_KIND_EXCHANGE", "mine": True,
                 "status": "MARKET_STATUS_ACTIVE",
                 "currency": "MARKET_CURRENCY_GOLD" if selling else "MARKET_CURRENCY_DIAMOND",
-                "quantity": str(arg["a"]), "total": str(arg["b"]),
+                "quantity": str(a), "total": str(b),
                 "created_at_ms": "1800000000000", "expires_at_ms": "1800086400000",
             }  # fmt: skip
             if self.post_timeout:
@@ -160,7 +172,9 @@ class FakeBrowser:
                 self.extra_mine.append(listing)
             return {"ok": True}
         if script == ui.CANCEL_EXCHANGE_JS:
-            self.calls.append(f"cancel:{arg['prefix']}:{arg['maxRows']}")
+            prefix = (f"{arg['diamonds']} Diamante" if arg["selling"]
+                      else f"{ui.br_number(arg['gold'])} Ouro")  # fmt: skip
+            self.calls.append(f"cancel:{prefix}:{arg['maxRows']}")
             reply = self.cancel_replies.pop(0) if self.cancel_replies else {"ok": True}
             if reply.get("ok") and self.cancel_emits:
                 closed = self.cancel_emits.pop(0)
@@ -171,7 +185,10 @@ class FakeBrowser:
                 self.send_mine()
             return reply
         if script == ui.TAKE_EXCHANGE_JS:
-            self.calls.append(f"trocar:{arg['side']}:{arg['seller']}:{arg['get']}:{arg['pay']}")
+            dia, coin = ui.br_number(arg["diamonds"]), ui.br_number(arg["gold"])
+            side, get, pay = (("Comprar diamantes", dia, coin) if arg["buying"]
+                              else ("Vender diamantes", coin, dia))  # fmt: skip
+            self.calls.append(f"trocar:{side}:{arg['seller']}:{get}:{pay}")
             hit = next(x for x in self.book_extra if x["seller_name"] == arg["seller"])
             if self.take_answers:
                 self.book_extra.remove(hit)
@@ -181,8 +198,6 @@ class FakeBrowser:
             return {"ok": True}
         if script == ui.SEARCH_VITRINE_JS:
             self.calls.append(f"vitrine:{arg['name']}")
-            if arg["coin"] != "Ouro":
-                self.both_coins.append(f"vitrine:{arg['name']}")
             if not self.vitrine_ok:
                 return {"ok": False, "why": "sem_busca"}
             if self.vitrine is None:
@@ -193,10 +208,16 @@ class FakeBrowser:
                 self.feed.on_frame(encode({"market_response": {"page": page}}))
                 if self.stray_last:
                     self.feed.on_frame(frame("market_page"))
+                if self.stale_vitrine:
+                    self.feed.on_frame(encode({"market_response": {"page": {"listings": []}}}))
+            if self.vitrine is not None and not rows:
+                return {"ok": True, "why": "vazio"}
             return {"ok": True, "why": "ordenado" if self.sorted_vitrine else "sem_ordem"}
         if script == ui.BUY_LISTING_JS:
             self.calls.append(f"comprar:{arg['name']}:{arg['seller']}:{arg['quote']}:"
                               f"{arg['quantity']}")  # fmt: skip
+            if self.buy_replies:
+                return self.buy_replies.pop(0)
             rows = (self.vitrine or {}).get(arg["name"], [])
             hit = next(r for r in rows if r["seller_name"] == arg["seller"])
             left = int(hit["quantity"]) - arg["quantity"]
@@ -207,11 +228,18 @@ class FakeBrowser:
             return {"ok": True}
         if script == ui.SEARCH_ORDERS_JS:
             self.calls.append(f"pedidos:{arg['name']}")
-            if arg["both"]:
-                self.both_coins.append(f"pedidos:{arg['name']}")
             rows = self.order_rows.get(arg["name"], [])
-            self.feed.on_frame(encode({"market_response": {"order_page": {"orders": rows}}}))
-            return {"ok": True}
+            answer = encode({"market_response": {"order_page": {"orders": rows}}})
+            if self.stale_orders:
+                # A resposta da busca anterior (vazia), que a aba refaz ao abrir, chega antes.
+                self.feed.on_frame(encode({"market_response": {"order_page": {"orders": []}}}))
+                if self.orders_why is None:
+                    asyncio.get_running_loop().call_later(0.2, self.feed.on_frame, answer)
+            else:
+                self.feed.on_frame(answer)
+            if self.orders_why is not None:
+                return {"ok": False, "why": self.orders_why}
+            return {"ok": True, "why": "lista" if rows else "vazio", "detail": [str(len(rows))]}
         if script == ui.MY_ORDERS_JS:
             self.calls.append("meus_pedidos")
             mine = {"orders": self.my_orders, "open": len(self.my_orders), "limit": 20}
@@ -276,12 +304,7 @@ class FakeBrowser:
             return {"ok": True}
         if script in (ui.CANCEL_LISTING_JS, ui.CANCEL_REQUEST_JS):
             self.calls.append(f"cancelar:{arg['name']}:{arg['quote']}")
-            return {"ok": False, "why": "nao_achei"}
-        if script == ui.PROBE_FORMS_JS:
-            self.calls.append("probe")
-            return {"ok": True, "pedido": {"inputs": [{"tag": "input"}] * 4, "where": "modal"},
-                    "anuncio": {"inputs": [{"tag": "input"}], "where": "janela nova"},
-                    "leftOpen": []}  # fmt: skip
+            return {"ok": False, "why": self.cancel_why}
         if script == ui.CLAIM_MAIL_JS:
             self.calls.append("mail")
             if self.mail_answer is not None:
@@ -491,16 +514,16 @@ async def test_the_study_keeps_every_book_read_and_the_history_every_10_min(
     w.browser.history = [tape_sale(1, 1_799_999_000_000)]
     w.browser.extra_mine.append(sold_exchange(599428, "paradox69"))
     await w.runner.tick()
-    assert w.browser.calls[1:] == ["open", "tab:Câmbio", "tab:Minhas vendas",
-                                   "tab:Histórico", "close"]  # fmt: skip
+    assert w.browser.calls[1:] == ["open", "tab:exchange", "tab:mine",
+                                   "tab:history", "close"]  # fmt: skip
     w.browser.calls.clear()
     w.clock.now += 300  # 5 min: o book sim, o histórico não
     await w.runner.tick()
-    assert "tab:Histórico" not in w.browser.calls and "tab:Câmbio" in w.browser.calls
+    assert "tab:history" not in w.browser.calls and "tab:exchange" in w.browser.calls
     w.browser.history.append(tape_sale(2, 1_800_000_200_000))
     w.clock.now += 360  # 11 min do primeiro: o histórico de novo
     await w.runner.tick()
-    assert "tab:Histórico" in w.browser.calls
+    assert "tab:history" in w.browser.calls
     db = tmp_path / "study.db"
     assert len(study_rows(db, "SELECT at FROM book_reads")) == 3
     assert study_rows(db, "SELECT id, listing_id, seller, buyer FROM tape ORDER BY id") == [
@@ -535,7 +558,6 @@ async def test_a_key_is_only_bought_with_gold(keys: World) -> None:
     assert info["key_bids"] == {KEY_IDS[ogro]: 90_000}
     assert [c for c in w.browser.calls if c.startswith("pedir:")]
     assert not [c for c in w.browser.calls if c.startswith("comprar:")]
-    assert w.browser.both_coins == []
 
 
 async def test_without_the_history_tab_the_look_goes_on_with_the_book(
@@ -548,9 +570,9 @@ async def test_without_the_history_tab_the_look_goes_on_with_the_book(
     w.browser.calls.clear()
     w.clock.now += 700
     await w.runner.tick()
-    assert "tab:Histórico" not in w.browser.calls  # desligado até o keeper reiniciar
+    assert "tab:history" not in w.browser.calls  # desligado até o keeper reiniciar
     told = [m for m in events(w) if m.startswith("Estudo do mercado")]
-    assert told == ["Estudo do mercado: o jogo não mostrou a aba Histórico; a coleta segue "
+    assert told == ["Estudo do mercado: o jogo não mostrou as Últimas vendas; a coleta segue "
                     "só com o book"]  # fmt: skip
     assert len(study_rows(tmp_path / "study.db", "SELECT at FROM book_reads")) == 2
 
@@ -570,7 +592,7 @@ async def test_a_broken_study_never_stops_the_look(broken_study: World) -> None:
 
 async def test_shadow_reads_imports_and_records_without_acting(shadow: World) -> None:
     await shadow.runner.tick()
-    assert shadow.browser.calls == ["prepare", "open", "tab:Câmbio", "tab:Minhas vendas", "close"]
+    assert shadow.browser.calls == ["prepare", "open", "tab:exchange", "tab:mine", "close"]
     status = shadow.runner.status()
     assert status["state"] == "sombra"
     assert (status["best_ask"], status["best_bid"]) == (718_000, 650_000)
@@ -1005,28 +1027,6 @@ async def test_schema_is_fetched_once_when_the_bundle_was_missed(world: World) -
 # --- sonda dos formulários (F3/F4) ------------------------------------------------------------
 
 
-async def test_form_probe_runs_once_and_is_written_to_the_slot(
-    world: World, tmp_path: Path
-) -> None:
-    probe = tmp_path / "probe-forms.json"
-    world.runner._probe_path = probe
-    await world.runner.tick()
-    assert world.browser.calls.count("probe") == 1
-    data = json.loads(probe.read_text(encoding="utf-8"))
-    assert data["pedido"]["where"] == "modal" and "at" in data
-    assert any("sonda dos formulários gravada" in m for m in events(world))
-    # O arquivo existe: não roda de novo (nem depois de reiniciar o keeper).
-    world.clock.now = world.runner.state.next_read_at + 1
-    await world.runner.tick()
-    assert world.browser.calls.count("probe") == 1
-
-
-async def test_form_probe_never_runs_in_shadow(shadow: World, tmp_path: Path) -> None:
-    shadow.runner._probe_path = tmp_path / "probe-forms.json"
-    await shadow.runner.tick()
-    assert "probe" not in shadow.browser.calls
-
-
 async def test_each_closed_popup_is_an_event_and_stuck_ones_only_once(world: World) -> None:
     stuck = 'não fechou Evento de guilda: <div class=evb style="a; b">'
     world.browser.prepare = {"ok": True, "detail": ["fechou Enquanto você estava fora…", stuck]}
@@ -1115,6 +1115,31 @@ def key_order(name: str, unit: int, remaining: int, buyer: str) -> dict[str, Any
             "def_id": KEY_IDS[name], "name": name, "currency": "MARKET_CURRENCY_GOLD",
             "unit_price": str(unit), "quantity": str(remaining), "remaining": str(remaining),
             "buyer_name": buyer}  # fmt: skip
+
+
+async def test_an_empty_page_of_the_previous_search_is_not_no_requests(keys: World) -> None:
+    # 27/12: 5 pedidos abertos lidos como nenhum. Abrir a aba refaz a busca anterior, e a página
+    # vazia dela chegava antes da certa.
+    w, ogro = keys, "Chave do Ogro Tirano"
+    w.browser.order_rows = {ogro: [key_order(ogro, 195_000, 20, "lula")]}
+    w.browser.stale_orders = True
+    await w.runner.tick()
+    assert w.runner.status()["materials_info"]["key_rivals"] == {KEY_IDS[ogro]: 195_000}
+
+
+async def test_requests_that_did_not_arrive_keep_the_last_reading(keys: World) -> None:
+    w, ogro = keys, "Chave do Ogro Tirano"
+    w.browser.order_rows = {ogro: [key_order(ogro, 195_000, 20, "lula")]}
+    await w.runner.tick()
+    w.browser.stale_orders, w.browser.orders_why = True, "pedidos_sem_resposta"
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    assert w.runner.status()["materials_info"]["key_rivals"] == {KEY_IDS[ogro]: 195_000}
+    # Vazia de verdade: aí sim, não há mais pedido de outro jogador.
+    w.browser.stale_orders, w.browser.orders_why, w.browser.order_rows = False, None, {}
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    assert w.runner.status()["materials_info"]["key_rivals"] == {}
 
 
 async def test_materials_sell_70_percent_of_the_stones_and_ask_keys_at_the_bid(
@@ -1347,13 +1372,44 @@ def test_a_search_page_is_one_with_only_the_item_searched() -> None:
         page: list[Row]
         page_at: float = 10.0
 
-    assert runner_mod._page_for(View([Row("Pedra de Encantamento"),
-                                      Row("Pedra de Encantamento Bruta")]), 5.0,
-                                "Pedra de Encantamento")  # fmt: skip
-    assert runner_mod._page_for(View([]), 5.0, "Pedra de Encantamento")  # nada à venda
-    assert not runner_mod._page_for(View([Row("Pedra de Encantamento"), Row("Botas de Assassino")]),
-                                    5.0, "Pedra de Encantamento")  # fmt: skip
-    assert not runner_mod._page_for(View([], page_at=1.0), 5.0, "Pedra de Encantamento")
+    name = "Pedra de Encantamento"
+    both = View([Row(name), Row("Pedra de Encantamento Bruta")])
+    assert runner_mod._page_for(both, 5.0, name, False)
+    assert runner_mod._page_for(View([]), 5.0, name, True)  # nada à venda, e a tela diz o mesmo
+    # 29/12: a tela mostrou anúncios e a página que chegou é a vazia da busca anterior (ou o
+    # contrário).
+    assert not runner_mod._page_for(View([]), 5.0, name, False)
+    assert not runner_mod._page_for(both, 5.0, name, True)
+    mixed = View([Row(name), Row("Botas de Assassino")])
+    assert not runner_mod._page_for(mixed, 5.0, name, False)
+    assert not runner_mod._page_for(View([], page_at=1.0), 5.0, name, True)
+
+
+async def test_an_empty_page_of_another_search_is_not_an_empty_vitrine(keys: World) -> None:
+    # 29/12, na bancada: a página atrasada da busca anterior passava por "nenhuma Pedra à venda".
+    keys.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    assert await keys.runner._vitrine("Pedra de Encantamento")
+    keys.browser.stale_vitrine = True
+    assert await keys.runner._vitrine("Pedra de Encantamento") is None
+
+
+async def test_a_refused_key_purchase_waits_unless_the_game_asked_for_calm(keys: World) -> None:
+    # O anúncio que o jogo recusou fica de lado por 2 h; o limite de compras seguidas passa logo.
+    w = keys
+    ogro = "Chave do Ogro Tirano"
+    w.browser.vitrine = {ogro: [key_listing(ogro, 99_900, 20, "lanres")]}
+    ref = int(w.browser.vitrine[ogro][0]["id"])
+    buy = materials.Action(materials.Kind.BUY, KEY_IDS[ogro], ogro, 20, 99_900, "t", ref=ref,
+                         seller="lanres")  # fmt: skip
+    w.browser.buy_replies = [{"ok": False, "why": "recusado",
+                              "detail": ["Calma — muitas compras seguidas."]}]  # fmt: skip
+    assert await w.runner._buy_keys(buy, "comprar 20") is False
+    assert w.runner._refused == {}
+    whole = "Este anúncio só pode ser comprado inteiro."
+    w.browser.buy_replies = [{"ok": False, "why": "recusado", "detail": [whole]}]
+    assert await w.runner._buy_keys(buy, "comprar 20") is False
+    assert list(w.runner._refused) == [ref]
+    assert any(f"o jogo recusou ({whole})" in m for m in events(w))
 
 
 def key_listing(name: str, unit: int, quantity: int, seller: str) -> dict[str, Any]:

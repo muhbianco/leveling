@@ -27,6 +27,9 @@ known-first-party = ["app", "tests"]
 "app/market/ui.py" = ["E501"]
 "app/routines/dungeon_ui.py" = ["E501"]
 "app/routines/cards_ui.py" = ["E501"]
+"tests/test_page_scripts.py" = ["E501"]
+"tests/test_cards_scripts.py" = ["E501"]
+"tests/mini_dom.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

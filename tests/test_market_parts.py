@@ -281,6 +281,59 @@ def test_the_real_profit_counts_the_parts_and_where_they_are(book: Ledger) -> No
     assert after["selling"] == 0
 
 
+def test_the_profit_of_a_day_counts_each_part_once(book: Ledger) -> None:
+    # 45💎 no dia 1 e 5💎 no dia 2: o resultado de 1 dia contava a ordem inteira de novo no fim.
+    day = 86_400.0
+    sale(book)
+    sell_part(book, 1, 45, left=5, at=1 * day)
+    assert book.exchange_result(1 * day + 3600).periods[0][1] == -45
+    sell_part(book, 1, 5, left=0, at=2 * day)
+    book.record_sold(1, 2 * day)
+    one, _, ever = book.exchange_result(2 * day + 3600).periods
+    assert (one[1], ever[1]) == (-5, -50)
+    assert (one[2], ever[2]) == (5 * UNIT, 50 * UNIT)
+
+
+def test_a_rebuy_part_above_the_sale_spends_the_credit_of_its_lot(tmp_path: Path) -> None:
+    # Recomprar 25 + 25 acima da venda deixa o mesmo crédito que recomprar os 50 de uma vez.
+    dear, left = UNIT + 20_000, []
+    for at_once in (True, False):
+        led = Ledger.open(tmp_path / f"{at_once}.db")
+        led.import_initial(at=1.0, working_diamonds=85, mid_unit=684_000)
+        lot = sale(led)
+        led.record_sold(1, 2.0)
+        led._conn.execute("UPDATE lots SET credit_gold = 2000000 WHERE id = ?", (lot,))
+        led.record_post(2, "compra", 50, 50 * dear, lot, 0, 0, False, 3.0)
+        if at_once:
+            led.record_sold(2, 4.0, True)
+        else:
+            buy_part(led, 2, 25, left=25, unit=dear)
+            led.record_closed(2, 4.0, True)
+            led.record_post(3, "compra", 25, 25 * dear, lot, 0, 0, False, 5.0)
+            led.record_sold(3, 6.0, True)
+        left.append(sum(x.credit_gold for x in led.lots()))
+        led.close()
+    assert left == [1_000_000, 1_000_000]
+
+
+def test_a_small_rest_never_takes_the_place_of_a_big_buy(book: Ledger) -> None:
+    # As 10 vagas de compra cheias (nove recompras de 10💎 e uma compra nova de 50) e 1💎 vendido
+    # esperando a recompra: ele espera uma vaga, em vez de derrubar a compra de 50.
+    sale(book, ref=1, diamonds=10)
+    sell_part(book, 1, 1, left=9)
+    book.record_closed(1, 6.0)
+    book.record_post(40, "compra", 50, 50 * 650_001, None, 0, 0, False, 1.0)
+    snap = snap_of(book, gold=5_000_000)
+    big = next(o for o in snap.robot_orders if o.side is Side.BID)
+    others = [replace(big, listing_id=100 + n, lot_id=200 + n, diamonds=10, gold=10 * (640_002 + n))
+              for n in range(engine.MAX_PER_SIDE - 1)]  # fmt: skip
+    lots = [Lot(200 + n, 10, LotState.BUYING, 660_000, 790_000, "x", 100 + n, None, 0, 0)
+            for n in range(engine.MAX_PER_SIDE - 1)]  # fmt: skip
+    full = replace(snap, robot_orders=(*snap.robot_orders, *others), lots=(*snap.lots, *lots))
+    assert [x.diamonds for x in snap.lots if x.sale_unit is not None] == [1]
+    assert not [a for a in engine.plan(full).actions if a.listing_id == 40 or a.diamonds == 1]
+
+
 def test_the_real_profit_of_a_rebuy_in_parts(book: Ledger) -> None:
     rebuy(book)
     buy_part(book, 2, 3, left=7, at=50.0)
@@ -699,13 +752,97 @@ async def test_a_cancel_without_the_new_list_stays_open_in_the_book(world: World
     world.browser.cancel_emits = [REF]
     world.browser.send_mine = lambda: None  # type: ignore[method-assign]
     await world.runner._execute(cancel_and_repost(world, lot, 50), open_by_id(world))
-    assert "tab:Minhas vendas" in world.browser.calls  # pediu de novo antes de desistir
+    assert "tab:mine" in world.browser.calls  # pediu de novo antes de desistir
     assert not [c for c in world.browser.calls if c.startswith("post:")]
     assert REF in open_by_id(world) and lot_of(world.ledger, lot).state is LotState.SELLING
     del world.browser.send_mine
     world.browser.extra_mine = [listing(world, 45, 45 * UNIT, sold=5, status="CANCELED")]
     await reconcile(world)
     assert lot_of(world.ledger, lot).diamonds == 45 and REF not in open_by_id(world)
+
+
+def two_moves(w: World) -> tuple[list[Action], dict[int, Order]]:
+    """Duas vendas do robô para mover na mesma olhada: a de 50💎 (REF) e a de 10💎 (REF + 1)."""
+    big = posted(w)
+    ten = next(x for x in w.ledger.lots() if x.diamonds == 10 and x.state is LotState.STOCK)
+    small = w.ledger.record_post(REF + 1, "venda", 10, 10 * UNIT, ten.id, 0, 0, False, 1.0)
+    w.browser.extra_mine = [listing(w, 50, 50 * UNIT), listing(w, 10, 10 * UNIT, ref=REF + 1)]
+    return [
+        Action(Kind.CANCEL, Side.ASK, 50, UNIT, "t", lot_id=big, listing_id=REF),
+        Action(Kind.CANCEL, Side.ASK, 10, UNIT, "t", lot_id=small, listing_id=REF + 1),
+        Action(Kind.POST, Side.ASK, 50, 790_000, "t", lot_id=big, after=REF),
+        Action(Kind.POST, Side.ASK, 10, 790_000, "t", lot_id=small, after=REF + 1),
+    ], open_by_id(w)
+
+
+async def test_one_cancel_without_the_list_does_not_hold_the_other_repost(world: World) -> None:
+    # 29/12: a lista que não veio depois do 2º cancelamento deixava as duas ordens, já canceladas,
+    # fora do mercado por até 15 min.
+    actions, planned = two_moves(world)
+    await reconcile(world)
+    world.browser.cancel_emits = [REF, REF + 1]
+    send, sent = world.browser.send_mine, []
+
+    def once() -> None:
+        sent.append(1)
+        if len(sent) == 1:
+            send()
+
+    world.browser.send_mine = once  # type: ignore[method-assign]
+    world.runner._activity = False
+    await world.runner._execute(actions, planned)
+    done = [c for c in world.browser.calls if c.startswith("post:")]
+    assert done == ["post:Diamante:50:39500000:790.000"]  # a confirmada volta; a outra espera
+    assert REF + 1 in open_by_id(world) and world.runner._activity  # olha de novo em 2 min
+
+
+async def test_a_refused_post_is_not_waited_for_nor_adopted(world: World) -> None:
+    # 29/12: a recusa por escrito virava "postei e o jogo não confirmou", e por 10 min o robô
+    # adotava como dele uma ordem igual que o dono postasse.
+    fifty = next(x for x in world.ledger.lots() if x.diamonds == 50)
+    post = Action(Kind.POST, Side.ASK, 50, UNIT, "t", lot_id=fifty.id)
+    other = Action(Kind.POST, Side.BID, 5, 700_000, "t")
+    refusal = {"ok": False, "why": "recusado", "detail": ["Este anúncio só pode ser inteiro."]}
+    world.browser.post_replies = [refusal]
+    await world.runner._execute([post, other], {})
+    assert world.runner._uncertain == []
+    assert any(c.startswith("post:Ouro:3500000:5") for c in world.browser.calls)  # segue o resto
+    world.browser.extra_mine = [listing(world, 50, 50 * UNIT, ref=REF + 7)]
+    await reconcile(world)
+    await world.runner._adopt()
+    assert world.ledger.order(REF + 7) is None
+    # "Calma": insistir não passa; para e volta em 2 min.
+    world.browser.calls.clear()
+    world.runner._activity = False
+    world.browser.post_replies = [{**refusal, "detail": ["Calma — muitos anúncios seguidos."]}]
+    await world.runner._execute([post, other], {})
+    assert len([c for c in world.browser.calls if c.startswith("post:")]) == 1
+    assert world.runner._activity and world.runner._uncertain == []
+
+
+async def test_the_owners_equal_order_is_never_canceled_in_the_robots_place(world: World) -> None:
+    # A do robô (50💎) acabou de vender e o dono tem uma criada com 50💎 ao mesmo preço, com 20
+    # ainda à venda: na tela sobra uma linha só, e ela não é do robô.
+    lot = posted(world)
+    planned = open_by_id(world)
+    world.browser.extra_mine = [listing(world, 20, 20 * UNIT, sold=30, ref=REF + 7)]
+    await reconcile(world)
+    await world.runner._execute(cancel_and_repost(world, lot, 50), planned)
+    assert not [c for c in world.browser.calls if c.startswith(("cancel:", "post:"))]
+    assert any("havia mais de um anúncio igual" in m for m in told(world))
+
+
+async def test_an_order_closed_in_the_book_and_alive_in_the_game_is_told_once(world: World) -> None:
+    # Uma parte lida como a ordem inteira pelo keeper anterior: o livro a deu por vendida e ela
+    # segue no jogo. Ninguém mostrava isso.
+    posted(world)
+    world.ledger.record_sold(REF, 5.0)
+    world.browser.extra_mine = [listing(world, 47, 47 * UNIT, sold=3)]
+    await reconcile(world)
+    await reconcile(world)
+    said = [m for m in told(world) if "fechada no livro e segue ativa" in m]
+    assert len(said) == 1
+    assert [x["id"] for x in world.runner.state.untracked].count(REF) == 1
 
 
 def history_part(sid: int, diamonds: int, at: float) -> Sale:

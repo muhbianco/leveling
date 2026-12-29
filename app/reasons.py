@@ -89,7 +89,15 @@ TEXTS: dict[str, str] = {
     "sem_renascer": "o botão Renascer não apareceu",
     # As cartas.
     "sem_cartas": "o botão Cartas não apareceu",
-    "sem_aba_sombras": "a aba Sombras do painel das cartas não abriu",
+    "sem_aba_sombras": "a aba Equipadas (era Sombras) do livro das cartas não abriu",
+    "cartas_antigas": "o jogo abriu o painel antigo das cartas, que o keeper não lê mais",
+    "cartas_fora": "o jogo avisou que as cartas estão sem conexão ou desligadas",
+    "livro_estreito": "o livro das cartas abriu numa tela estreita demais para o keeper ler",
+    "sem_filtro_time": "o filtro Time das sombras não apareceu no livro das cartas",
+    "sem_lista_de_cartas": "a lista das cartas livres não apareceu no livro das cartas",
+    "lista_incompleta": "as folhas do livro das cartas não viraram até o fim",
+    "fusao_pendente": "o jogo ainda não conferiu uma fusão em que a conexão caiu",
+    "altar_preso": "o altar da Fusão não ficou limpo",
     "sem_aba_fusao": "a aba Fusão do painel das cartas não abriu",
     "sem_aba_album": "a aba Álbum do painel das cartas não abriu",
     "sem_principal": "a carta principal não estava entre as livres",
@@ -108,7 +116,8 @@ TEXTS: dict[str, str] = {
     "sem_folha": "a lista de cartas da sombra não abriu",
     "sem_essa_carta": "a carta pedida não estava na lista da sombra",
     "nao_entrou": "a carta não entrou na sombra",
-    # O mercado.
+    # O mercado (e o filtro, que é também o do livro das cartas).
+    "filtro_preso": "um filtro da tela ficou ligado, e o keeper não conseguiu tirar",
     "sem_mercado": "o mercado não abriu",
     "sem_correio": "o correio não abriu",
     "correio_lento": "o correio demorou a responder",
@@ -118,10 +127,14 @@ TEXTS: dict[str, str] = {
     "sem_formulario": "o formulário não abriu",
     "sem_campos": "os campos do formulário não apareceram",
     "cotacao": "o câmbio na tela era outro",
+    "preco_quebrado": "o total não dá um preço inteiro por diamante, e o jogo só aceita assim",
+    "confirmacao_diferente": "o jogo pediu para confirmar outra coisa, e o keeper não confirmou",
+    "recusado": "o jogo recusou",
     "sem_anunciar": "o botão Anunciar não estava disponível",
     "nao_achei": "o anúncio não estava na lista",
     "ambigua": "havia mais de um anúncio igual, e o keeper não escolheu",
     "ambiguo": "havia mais de um item igual, e o keeper não escolheu",
+    "item_ambiguo": "havia mais de um item igual na mochila, e o keeper não escolheu",
     "sem_cancelar": "o botão Cancelar não apareceu",
     "sem_trocar": "o botão Trocar não estava disponível",
     "sem_busca": "a busca não apareceu",
@@ -133,6 +146,9 @@ TEXTS: dict[str, str] = {
     "sem_comprar": "o botão Comprar não estava disponível",
     "sem_resposta": "o jogo não respondeu à compra",
     "sem_meus_pedidos": "a lista Meus pedidos não apareceu",
+    "pedidos_sem_resposta": "o jogo não mandou a lista de pedidos",
+    "nivel": "o jogo pediu o nível ou a raridade do item, e o keeper não escolheu",
+    "duracao": "a duração de 2 dias não apareceu",
     "sem_modal": "a janela de confirmação não abriu",
     "sem_moeda": "a moeda não apareceu na lista",
     "resumo": "o resumo na tela não bateu com o pedido",
@@ -151,7 +167,9 @@ TEXTS: dict[str, str] = {
 # Códigos cujo `detail` é texto do jogo que ajuda quem lê (o resto fica só no log).
 SHOW_DETAIL = frozenset(
     {"entrar_desligado", "sala_de_invasor", "menos_disponivel", "modal", "janela", "total",
-     "resumo", "quantidade", "nao_achei", "preso"}
+     "resumo", "quantidade", "nao_achei", "preso", "sem_anunciar", "sem_trocar", "recusado",
+     "pedidos_sem_resposta", "sem_novo_pedido", "confirmacao_diferente", "confirmacao_inesperada",
+     "correio_lento", "filtro_preso"}
 )  # fmt: skip
 
 

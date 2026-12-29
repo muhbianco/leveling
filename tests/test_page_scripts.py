@@ -5,7 +5,6 @@ de linha dentro de uma regex) só aparecia em produção. Aqui cada um passa pel
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import warnings
 from pathlib import Path
@@ -15,8 +14,8 @@ import pytest
 
 from app.market import modals, ui
 from app.routines import cards_ui, dungeon_ui, mine_ui
+from tests.mini_dom import NODE, START_MS, on_screen
 
-NODE = shutil.which("node")
 SCRIPTS = {
     f"{mod.__name__}.{name}": value
     for mod in (ui, dungeon_ui, mine_ui, cards_ui)
@@ -76,30 +75,6 @@ def test_fx_quality_script_only_touches_the_game_origin(tmp_path: Path) -> None:
         )
         assert result.returncode == 0, result.stderr[-800:]
         assert result.stdout.strip() == expected
-
-
-@pytest.mark.skipif(NODE is None, reason="node não instalado")
-def test_sell_item_finds_the_tile_with_the_quantity_in_front(tmp_path: Path) -> None:
-    # 30/11 10:00: o ladrilho do jogo traz a quantidade na frente (sinal de vezes + número + nome,
-    # sonda de 29/11) e a busca pelo texto que começa com o nome deu "sem_item". O nome sem a
-    # quantidade tem de casar, e só ele.
-    script = ui.SELL_ITEM_JS
-    line = next(x for x in script.splitlines() if x.strip().startswith("const bare"))
-    source = tmp_path / "bare.js"
-    source.write_text(
-        "const txt = (s) => s.replace(/\\s+/g, ' ').trim();\n"
-        + line.strip()
-        + "\nconsole.log(JSON.stringify([bare('\u00d726\\nPedra de Encantamento'),"
-        " bare('\u00d73 Pedra de Encantamento Bruta'), bare('Cinto de Mago')]));\n",
-        encoding="utf-8",
-    )
-    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
-        [str(NODE), str(source)], capture_output=True, text=True, timeout=30, encoding="utf-8"
-    )
-    assert result.returncode == 0, result.stderr[-800:]
-    assert result.stdout.strip() == (
-        '["Pedra de Encantamento","Pedra de Encantamento Bruta","Cinto de Mago"]'
-    )
 
 
 # DOM mínimo para os modais (o jogo monta `.slModal.<classe>` > `h3.slModalTitle`, `.slModalBody`,
@@ -429,7 +404,9 @@ _HUD_DOM = """
 const log = [];
 const state = {arena: false, menuButton: true, marketItem: true, gm: false, market: false};
 const box = (w) => ({width: w});
-const marketWin = {innerText: 'MERCADO Câmbio'};
+// Aberta de verdade é com as abas na tela (28/12: a janela aparece antes do miolo).
+const marketWin = {innerText: 'MERCADO Câmbio',
+                   querySelector: (sel) => (sel === '.slTab' ? {} : null)};
 const dock = {dataset: {cat: 'economy'}, getBoundingClientRect: () => box(state.arena ? 0 : 60),
               click: () => log.push('dock')};
 const drawerItem = {innerText: 'Mercado',
@@ -587,83 +564,92 @@ def test_market_window_closes_by_x_then_by_escape_in_a_fight(tmp_path: Path) -> 
     assert out["r"] == {"ok": False, "why": "janela_aberta"}
 
 
-# Compra de chave pela vitrine (01/12 10:40 ao vivo): o COMPRAR redesenha o MESMO modal com
-# "Voltar" e "Confirmar compra" (bundle público de 01/12: market.actions.buy, common.back,
-# market.detail.confirm_purchase; o confirmar também é `.mkComprar`, elemento novo). O total sai
-# por extenso (Intl pt-BR). O script antigo procurava a confirmação noutro modal e deixava a janela
-# aberta, parando o mercado.
+# Compra de chave pela vitrine, tela de 28/12 (panel-DmN2fkT_.js, lido em 29/12): o "Comprar 32"
+# redesenha o MESMO modal com a pergunta "Deseja comprar <item> por <total>?", "Voltar" e "Confirmar
+# compra" (também `.mkComprar`, elemento novo). A palavra TOTAL e o fechar do modal saíram; o que não
+# tem "Fechar" fecha pelo fundo (`.slModalFundo`). O DOM falso guarda uma lista de elementos por
+# modal, e cada seletor é um predicado sobre as classes.
 _BUY_DOM = """
 const log = [];
-const state = {confirmTotal: '3.200.000'};
-const box = (on) => ({width: on ? 100 : 0});
+const state = {confirmTotal: '3.200.000', confirmQty: '32', footTotal: null, close: 'Fechar', error: ''};
+const X = '\\u00a0\\u00d7';
 globalThis.Event = class { constructor(type) { this.type = type; } };
-globalThis.KeyboardEvent = class {
-  constructor(type, init) { this.type = type; this.key = init.key; }
-};
+globalThis.KeyboardEvent = class { constructor(type, init) { this.type = type; this.key = init.key; } };
 globalThis.window = {dispatchEvent: (e) => { log.push('tecla:' + e.key); }};
-const times = ' 100.000 \\u00d7 ';
-class FakeInput {
-  constructor(max) { this.max = String(max); this._v = String(max); }
-  dispatchEvent() { return true; }
+globalThis.HTMLInputElement = class {};
+class El {
+  constructor(tag, cls, kids = [], extra = {}) {
+    this.tag = tag; this.names = cls.split(' ').filter(Boolean); this.kids = []; this.parent = null;
+    this.root = false; this.disabled = false; this.onclick = null;
+    this.put(kids); Object.assign(this, extra);
+    this.classList = {contains: (c) => this.names.includes(c)};
+  }
+  put(kids) {
+    for (const k of this.kids) if (k instanceof El) k.parent = null;
+    this.kids = kids; for (const k of kids) if (k instanceof El) k.parent = this;
+  }
+  get textContent() { return this.kids.map((k) => (k instanceof El ? k.textContent : k)).join(''); }
+  get innerText() { return this.kids.map((k) => (k instanceof El ? k.innerText : k)).join(' '); }
+  get isConnected() { return this.root || (!!this.parent && this.parent.isConnected); }
+  getBoundingClientRect() { return {width: this.isConnected ? 100 : 0}; }
+  closest(sel) { return this.is(sel) ? this : this.parent ? this.parent.closest(sel) : null; }
+  is(one) { const [tag, ...cls] = one.split('.'); return (!tag || tag === this.tag) && cls.every((c) => this.names.includes(c)); }
+  fits(sel) {
+    const parts = sel.split(' ');
+    if (!this.is(parts.pop())) return false;
+    let p = this.parent;
+    while (parts.length) { while (p && !p.is(parts[parts.length - 1])) p = p.parent; if (!p) return false; parts.pop(); p = p.parent; }
+    return true;
+  }
+  *walk() { for (const k of this.kids) if (k instanceof El) { yield k; yield* k.walk(); } }
+  querySelectorAll(sel) { return [...this.walk()].filter((e) => e.fits(sel)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  dispatchEvent() { if (this.oninput) this.oninput(); return true; }
+  click() { if (this.tag === 'button' || this.is('.slModalFundo')) log.push(this.label || this.textContent); if (this.onclick) this.onclick(); }
 }
-Object.defineProperty(FakeInput.prototype, 'value', {
+Object.defineProperty(HTMLInputElement.prototype, 'value', {
   get() { return this._v; }, set(v) { this._v = String(v); }, configurable: true,
 });
-globalThis.HTMLInputElement = FakeInput;
-const modals = [];
-function button(label, cls, onClick) {
-  const b = {innerText: label, disabled: false, isConnected: true, cls,
-             getBoundingClientRect: () => box(b.isConnected),
-             click: () => { log.push(label); onClick(); }};
-  return b;
-}
+const el = (tag, cls, ...kids) => new El(tag, cls, kids);
+const gold = (v) => el('span', 'slMoney slMoneyGold', v);
+const br = (n) => n.toLocaleString('pt-BR');
+const button = (label, cls, onclick) => new El('button', cls, [label], {onclick});
+const layer = new El('div', 'slLayer-modal', [], {root: true});
+const NAME = 'Chave do Ogro Tirano';
 function detail() {
-  const qty = new FakeInput(73);
-  const m = {open: true, step: 'form', buttons: [], classes: ['slModal', 'mkModalCard']};
-  const header = 'CHAVE DO OGRO TIRANO Épico · Tesouro · 73 unidades vendido por jshenrique 17h';
-  const total = () => (100000 * Number(qty.value)).toLocaleString('pt-BR');
-  Object.defineProperty(m, 'innerText', {get: () => m.step === 'form'
-    ? header + ' TOTAL ' + total() + times + qty.value
-    : header + ' Total ' + state.confirmTotal + times + qty.value});
-  Object.defineProperty(m, 'isConnected', {get: () => m.open});
-  m.getBoundingClientRect = () => box(m.open);
-  const render = () => {
-    m.buttons.forEach((b) => { b.isConnected = false; });
-    if (m.step === 'form') {
-      m.buttons = [button('Fechar', '', () => { m.open = false; }),
-                   button('COMPRAR', 'mkComprar', () => { m.step = 'confirm'; render(); })];
-    } else {
-      m.buttons = [button('Voltar', '', () => { m.step = 'form'; render(); }),
-                   button('Confirmar compra', 'mkComprar', () => { m.open = false; })];
-    }
+  const qty = new El('input', 'slInput mkQtdCompra', [], {max: '73', _v: '73'});
+  Object.defineProperty(qty, 'value', {get() { return this._v; }});
+  const actions = el('div', 'slModalActions');
+  const fundo = el('div', 'slModalFundo');
+  const shut = () => { layer.put(layer.kids.filter((k) => k !== fundo)); };
+  const form = () => { const n = Number(qty._v); actions.put([
+    el('div', 'mkPeTotal', el('span', 'mkTotal', gold(state.footTotal || br(100000 * n))),
+      el('small', '', n + ' \\u00d7 ', gold('100.000'), ' cada'), el('small', '', 'Seu saldo ', gold('13.200.000'))),
+    button(state.close, '', shut), button('Comprar ' + n, 'mkComprar', confirm)]); };
+  const answer = () => {
+    if (!state.error) return shut();
+    actions.put([...actions.kids, el('p', 'mkErro', el('span', 'mkErroTxt', state.error))]);
   };
-  render();
-  m.querySelector = (sel) => {
-    if (sel === 'input.mkQtdCompra') return qty;
-    if (sel === 'button.mkComprar') return m.buttons.find((b) => b.cls === 'mkComprar') || null;
-    if (sel === '.slModalClose') return null;
-    throw new Error('seletor inesperado no modal: ' + sel);
-  };
-  m.querySelectorAll = (sel) => {
-    if (sel === 'button') return m.buttons;
-    throw new Error('seletor inesperado no modal: ' + sel);
-  };
-  modals.push(m);
+  const confirm = () => actions.put([
+    el('div', 'mkConfirma', el('p', '', 'Deseja comprar ', el('b', '', NAME + X + state.confirmQty), ' por ',
+      gold(state.confirmTotal), '?')),
+    button('Voltar', '', form), button('Confirmar compra', 'mkComprar', answer)]);
+  qty.oninput = form;
+  form();
+  fundo.onclick = shut; fundo.label = 'fundo';
+  fundo.put([el('div', 'slModal mkModalCard', el('h3', 'slModalTitle', el('span', 'mkDetNome', NAME)),
+    el('div', 'slModalBody', el('p', 'mkDetMeta', 'vendido por ', el('b', '', 'jshenrique')), qty), actions)]);
+  layer.put([...layer.kids, fundo]);
 }
-const part = (text) => ({innerText: text});
-const card = {getBoundingClientRect: () => box(true), click: () => { log.push('card'); detail(); },
-  querySelector: (sel) => ({'.mkCardNome': part('Chave do Ogro Tirano \\u00d773'),
-    '.mkCardPreco': part('100.000 cada'), '.mkCardPe': part('jshenrique 17h')})[sel]};
-const win = {querySelectorAll: (sel) => {
-  if (sel === 'button.mkCard') return [card];
-  throw new Error('seletor inesperado na janela: ' + sel);
-}};
+const card = button('card', 'mkCard', detail);
+card.label = 'card';
+card.put([el('span', 'mkCardNome', NAME, el('em', 'mkQtd', X + '73')), el('span', 'mkCardPreco', gold('100.000'), ' cada'),
+  el('span', 'mkCardPe', el('i', '', el('span', '', 'jshenrique')), el('em', '', '17h'))]);
+const win = new El('div', 'slWin slPanel-market', [el('div', 'mkGrade', card)], {root: true});
+const modals = {filter: () => layer.kids};
 globalThis.document = {
-  querySelector: (sel) => (sel === '.slWin.slPanel-market' ? win : null),
-  querySelectorAll: (sel) => {
-    if (sel === '.slModal' || sel === '.slModal.mkModalCard') return modals.filter((m) => m.open);
-    throw new Error('seletor inesperado: ' + sel);
-  },
+  querySelector: (sel) => (win.is(sel) ? win : null),
+  querySelectorAll: (sel) => layer.querySelectorAll(sel),
 };
 """
 
@@ -689,16 +675,28 @@ def _buy(tmp_path: Path, setup: str) -> dict[str, Any]:
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
 def test_key_purchase_confirms_in_the_same_modal_only_with_the_right_total(tmp_path: Path) -> None:
     out = _buy(tmp_path, "")
-    assert out["log"] == ["card", "COMPRAR", "Confirmar compra"]
+    assert out["log"] == ["card", "Comprar 32", "Confirmar compra"]
     assert out["r"] == {"ok": True, "detail": ["confirmou"]} and out["open"] == 0
-    # O jogo abreviando o total ("3,2M") também cita a conta.
-    out = _buy(tmp_path, "state.confirmTotal = '3,2M';")
-    assert out["log"][-1] == "Confirmar compra" and out["open"] == 0
-    # Conta diferente da pedida: volta, fecha e nunca confirma; a janela não fica aberta.
-    out = _buy(tmp_path, "state.confirmTotal = '3.300.000';")
-    assert out["log"] == ["card", "COMPRAR", "Voltar", "Fechar"]
-    assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
-    assert out["r"]["detail"][-1] == "fechou" and out["open"] == 0
+    # Conta ou quantidade diferente da pedida: volta, fecha e nunca confirma; nada fica aberto.
+    for setup in ("state.confirmTotal = '13.200.000';", "state.confirmQty = '320';"):
+        out = _buy(tmp_path, setup)
+        assert out["log"] == ["card", "Comprar 32", "Voltar", "Fechar"]
+        assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
+        assert out["r"]["detail"][-1] == "fechou" and out["open"] == 0
+    # O rodapé traz também o saldo ("13.200.000", que contém o total): vale só o número do total.
+    out = _buy(tmp_path, "state.footTotal = '3.300.000';")
+    assert out["r"]["why"] == "total" and out["log"] == ["card", "Fechar"] and out["open"] == 0
+    # Sem o "Fechar" conhecido, fecha pelo fundo do próprio modal.
+    out = _buy(tmp_path, "state.footTotal = '3.300.000'; state.close = 'Sair';")
+    assert out["r"]["why"] == "total" and out["log"] == ["card", "fundo"] and out["open"] == 0
+    # O jogo recusou por escrito: não comprou, e o modal não fica aberto. Sem resposta não é recusa.
+    no = "state.error = 'Só restam 12 unidades neste anúncio.';"
+    out = _buy(tmp_path, no)
+    assert out["r"] == {"ok": False, "why": "recusado",
+                        "detail": ["Só restam 12 unidades neste anúncio."]}  # fmt: skip
+    assert out["open"] == 0
+    out = _buy(tmp_path, "state.error = 'O servidor não respondeu a tempo.';")
+    assert out["r"]["ok"] is True and "não respondeu" in out["r"]["detail"][1]
 
 
 # Painel das caçadas com as abas das masmorras (03/12, lido na tela do dono): `button.slTab` com
@@ -977,353 +975,430 @@ def test_group_button_is_awaited_while_the_party_meter_redraws(tmp_path: Path) -
     assert out["r"] == {"ok": False, "why": "sem_botao_do_grupo"} and out["looks"] == 11
 
 
-# Formulário "Anunciar no mercado" (04/12, lido no jogo com 7 Pedras na mochila): moeda em
-# `button.mkSegBt` (o clique redesenha os botões, e o botão clicado continua sem `on`), preço em
-# `input.mkPrecoInput`, quantidade no outro `input.slInput`, RESUMO com a taxa de 10% arredondada
-# para cima e, com quantidade acima da mochila, "Escolha uma quantidade entre 1 e N.".
-_SELL_DOM = """
-const log = [];
-const st = {coin: 'Ouro', price: '', qty: '1', max: 7, opened: false, closed: false};
-globalThis.setTimeout = (f) => setImmediate(f);
-globalThis.Event = class { constructor(t) { this.type = t; } };
-class HTMLInputElement {
-  constructor(cls, onset) {
-    this._v = '';
-    this.onset = onset || (() => {});
-    this.classList = {contains: (c) => cls.split(' ').includes(c)};
-  }
-  getBoundingClientRect() { return {width: 100}; }
-  dispatchEvent() { this.onset(this._v); }
-}
-Object.defineProperty(HTMLInputElement.prototype, 'value', {
-  get() { return this._v; }, set(v) { this._v = String(v); }, configurable: true,
-});
-globalThis.HTMLInputElement = HTMLInputElement;
-const btn = (text, cls, onclick) => ({
-  innerText: text, disabled: false, getBoundingClientRect: () => ({width: 50}),
-  classList: {contains: (c) => cls.split(' ').includes(c)},
-  click: onclick || (() => log.push('clique:' + text)),
-});
-let segs = [];
-const makeSegs = () => {
-  segs = [btn('Mochila', 'mkSegBt mkSegFonte on'), btn('Sombras', 'mkSegBt mkSegFonte'),
-    ...['Ouro', 'Diamante'].map((c) => btn(c, 'mkSegBt' + (st.coin === c ? ' on' : ''), () => {
-      log.push('moeda:' + c); if (!st.stuck) st.coin = c; makeSegs();
-    }))];
-};
-makeSegs();
-const search = new HTMLInputElement('mkBuscaInput');
-const price = new HTMLInputElement('slInput mkPrecoInput', (v) => { st.price = v; });
-const qty = new HTMLInputElement('slInput', (v) => { st.qty = v; });
-const tile = btn('Pedra de Encantamento\\nComum\\n\\u00d77', 'mkTile', () => log.push('item'));
-const fixed = [
-  btn('M\\u00e1x', '', () => { log.push('max'); st.qty = String(st.max); }),
-  btn('2 DIAS', '', () => log.push('2dias')),
-  btn('Cancelar', '', () => { log.push('cancelar'); st.closed = true; }),
-  btn('CONFIRMAR AN\\u00daNCIO', '', () => { log.push('confirmar'); st.closed = true; }),
-];
-const br = (n) => String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, '.');
-const resumo = () => {
-  const q = Number(st.qty);
-  if (!(q >= 1 && q <= st.max)) {
-    return 'RESUMO\\n\\nEscolha uma quantidade entre 1 e ' + st.max + '.';
-  }
-  const unit = Number(st.price);
-  const total = q * unit;
-  const fee = Math.ceil(total * 0.1);
-  return 'RESUMO\\nVoc\\u00ea est\\u00e1 anunciando:\\nPedra de Encantamento\\n'
-    + (q > 1 ? '\\u00d7' + q + '\\nPre\\u00e7o unit\\u00e1rio\\n' + br(unit) + '\\n' : '')
-    + 'Total\\n' + br(total) + '\\nTaxa do mercado (10%)\\ni\\n\\u2212\\n' + br(fee)
-    + (st.coin === 'Diamante' && !st.bare ? '\\nGarantia do an\\u00fancio\\ni\\n1\\ndevolvida' : '')
-    + '\\nVoc\\u00ea receber\\u00e1\\n' + br(total - fee) + '\\nCancelar\\nCONFIRMAR AN\\u00daNCIO';
-};
-const md = {
-  get innerText() { return 'ANUNCIAR NO MERCADO\\n' + resumo(); },
-  getBoundingClientRect: () => ({width: st.closed ? 0 : 600}),
-  querySelector: (sel) => {
-    if (sel === 'input.mkBuscaInput') return search;
-    if (sel === 'input.mkPrecoInput') return price;
-    throw new Error('seletor inesperado no formulário: ' + sel);
-  },
-  querySelectorAll: (sel) => {
-    if (sel === 'button') return [...segs.slice(0, 2), tile, ...segs.slice(2), ...fixed];
-    if (sel === '.mkTile, button') return [tile, ...segs, ...fixed];
-    if (sel === 'button.mkSegBt') return segs;
-    if (sel === 'input.slInput') return [price, qty];
-    if (sel === '.mkTile') return [tile];
-    throw new Error('seletor inesperado no formulário: ' + sel);
-  },
-};
-const win = {querySelector: (sel) => {
-  if (sel === 'button.mkCriarBt') return btn('ANUNCIAR', 'mkCriarBt', () => { st.opened = true; });
-  throw new Error('seletor inesperado na janela: ' + sel);
-}};
-globalThis.document = {
-  querySelector: (sel) => {
-    if (sel === '.slWin.slPanel-market') return win;
-    throw new Error('seletor inesperado: ' + sel);
-  },
-  querySelectorAll: (sel) => {
-    if (sel === '.slModal.mkModalCard') return st.opened && !st.closed ? [md] : [];
-    throw new Error('seletor inesperado: ' + sel);
-  },
-};
-"""
-
-
-def _sell(tmp_path: Path, setup: str, arg: dict[str, Any]) -> dict[str, Any]:
-    assert NODE is not None
-    source = tmp_path / "sell.js"
-    arg = {**arg, "until": 9_999_999_999_999}
-    source.write_text(
-        _SELL_DOM + setup + f"\n({ui.SELL_ITEM_JS})({json.dumps(arg)})"
-        ".then((r) => console.log(JSON.stringify({r, log})));\n",
-        encoding="utf-8",
-    )
-    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
-        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
-    )
-    assert result.returncode == 0, result.stderr[-800:]
-    out: dict[str, Any] = json.loads(result.stdout)
-    return out
-
-
-@pytest.mark.skipif(NODE is None, reason="node não instalado")
-def test_stones_are_listed_at_one_diamond_in_lots_with_the_net_checked(tmp_path: Path) -> None:
-    stone = {"name": "Pedra de Encantamento", "price": 1, "quote": "1", "currency": "Diamante"}
-    out = _sell(tmp_path, "st.max = 25;", {**stone, "quantity": 10, "receive": "9"})
-    # A moeda liga mesmo com o botão redesenhado depois do clique (04/12: o primeiro rascunho lia
-    # o `on` no botão clicado e cancelava tudo).
-    assert out["log"] == ["item", "moeda:Diamante", "2dias", "confirmar"]
-    assert out["r"]["ok"] is True and "Você receberá | 9" in out["r"]["detail"][0]
-    # Mais do que há na mochila: o jogo pede outra quantidade, o RESUMO não bate e cancela.
-    out = _sell(tmp_path, "", {**stone, "quantity": 10, "receive": "9"})
-    assert out["log"][-1] == "cancelar" and "confirmar" not in out["log"]
-    assert out["r"]["why"] == "resumo"
-    # Líquido diferente do esperado (taxa mudou): não anuncia.
-    out = _sell(tmp_path, "st.max = 25;", {**stone, "quantity": 10, "receive": "10"})
-    assert out["r"]["why"] == "resumo" and "confirmar" not in out["log"]
-
-
-@pytest.mark.skipif(NODE is None, reason="node não instalado")
-def test_stones_never_go_out_in_gold_by_mistake(tmp_path: Path) -> None:
-    # 10 pedras a 1 de ouro dão o mesmo "Você receberá | 9" do anúncio a 1💎, e a Pedra vale mais
-    # de 250k de ouro: a moeda se confere pelo botão ligado e pela linha da garantia, que só vem
-    # com preço em 💎 (revisão de 04/12).
-    stone = {"name": "Pedra de Encantamento", "price": 1, "quote": "1", "currency": "Diamante",
-             "quantity": 10, "receive": "9", "deposit": True}  # fmt: skip
-    # O clique na moeda não pegou: o formulário segue em Ouro.
-    out = _sell(tmp_path, "st.max = 25; st.stuck = true;", stone)
-    assert out["r"] == {"ok": False, "why": "resumo", "detail": ["moeda Diamante desligada"]}
-    assert out["log"][-1] == "cancelar" and "confirmar" not in out["log"]
-    # O botão diz Diamante e o RESUMO veio sem a garantia (é o de um anúncio em ouro).
-    out = _sell(tmp_path, "st.max = 25; st.bare = true;", stone)
-    assert out["r"]["why"] == "resumo" and "confirmar" not in out["log"]
-    assert "Garantia" not in out["r"]["detail"][0]
-    # Com a garantia no RESUMO, vai.
-    out = _sell(tmp_path, "st.max = 25;", stone)
-    assert out["r"]["ok"] is True and out["log"][-1] == "confirmar"
-
-
-@pytest.mark.skipif(NODE is None, reason="node não instalado")
-def test_summary_numbers_match_whole_not_as_a_prefix(tmp_path: Path) -> None:
-    # "| 9" não passa por "| 90", nem "x10" por "x100" (revisão de 04/12).
-    stone = {"name": "Pedra de Encantamento", "currency": "Diamante", "deposit": True}
-    # 10 pedras a 10💎 rendem 90💎: quem esperava 9 não confirma.
-    ten = {**stone, "price": 10, "quote": "10", "quantity": 10, "receive": "9"}
-    out = _sell(tmp_path, "st.max = 200;", ten)
-    assert out["r"]["why"] == "resumo" and "Você receberá | 90" in out["r"]["detail"][0]
-    assert "confirmar" not in out["log"]
-    # O campo de quantidade ficou com 100 e o roteiro esperava 10.
-    setup = "st.max = 200; qty.onset = () => { st.qty = '100'; };"
-    out = _sell(tmp_path, setup, {**stone, "price": 1, "quote": "1", "quantity": 10,
-                                  "receive": "90"})  # fmt: skip
-    assert out["r"]["why"] == "resumo" and "\u00d7100" in out["r"]["detail"][0]
-    assert "confirmar" not in out["log"]
-
-
-@pytest.mark.skipif(NODE is None, reason="node não instalado")
-def test_items_in_gold_still_go_with_max(tmp_path: Path) -> None:
-    arg = {"name": "Pedra de Encantamento", "price": 258_496, "quote": "258.496",
-           "currency": "Ouro", "quantity": None, "receive": None}  # fmt: skip
-    out = _sell(tmp_path, "", arg)
-    assert out["log"] == ["item", "max", "2dias", "confirmar"]
-    assert out["r"]["ok"] is True
-
-
-# "Minhas vendas" com anúncios de Pedra do robô a 1💎 (06/12) e um em ouro: o preço "1" aparece em
-# quase toda linha ("1d"), então em 💎 preço e quantidade valem como números inteiros.
-_MY_SALES_DOM = """
-const log = [];
-const modals = [];
-function row(i, text) {
-  const btn = {innerText: 'Cancelar', click: () => {
-    log.push('linha:' + i);
-    const confirm = {innerText: 'Cancelar anúncio', click: () => { log.push('confirmou'); }};
-    modals.push({innerText: 'CANCELAR ANÚNCIO?', querySelectorAll: () => [confirm]});
-  }};
-  return {innerText: text, querySelector: (sel) => (sel === 'button.mkCancelar' ? btn : null),
-          querySelectorAll: () => [btn]};
-}
-const rows = [];
-const tab = {innerText: 'Minhas vendas', click: () => { log.push('aba'); }};
-const win = {querySelectorAll: (sel) => {
-  if (sel === '.slTab') return [tab];
-  if (sel === '.mkLinha.st-ativo') return rows;
-  throw new Error('seletor inesperado na janela: ' + sel);
-}};
-globalThis.document = {
-  querySelector: (sel) => (sel === '.slWin.slPanel-market' ? win : null),
-  querySelectorAll: (sel) => {
-    if (sel === '.slModal') return modals;
-    throw new Error('seletor inesperado: ' + sel);
-  },
-};
-"""
-
-
-def _cancel_listing(tmp_path: Path, rows: list[str], arg: dict[str, Any]) -> dict[str, Any]:
-    assert NODE is not None
-    setup = "".join(f"rows.push(row({i}, {json.dumps(t)}));\n" for i, t in enumerate(rows))
-    full = {"name": "Pedra de Encantamento", "until": 4102444800000, **arg}
-    source = tmp_path / "cancel.js"
-    source.write_text(
-        _MY_SALES_DOM + setup + f"\n({ui.CANCEL_LISTING_JS})({json.dumps(full)})"
-        ".then((r) => console.log(JSON.stringify({r, log})));\n",
-        encoding="utf-8",
-    )
-    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
-        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
-    )
-    assert result.returncode == 0, result.stderr[-800:]
-    out: dict[str, Any] = json.loads(result.stdout)
-    return out
-
-
-@pytest.mark.skipif(NODE is None, reason="node não instalado")
-def test_cancel_listing_in_diamonds_matches_price_and_quantity_as_whole_numbers(
-    tmp_path: Path,
-) -> None:
-    rows = ["Pedra de Encantamento \u00d710 1 cada 1d 23h Cancelar",
-            "Pedra de Encantamento \u00d760 1 cada 1d 20h Cancelar",
-            "Pedra de Encantamento \u00d725 194.998 cada 1d 23h Cancelar",
-            "Cinto de Mago \u00d71 1 cada 1d 2h Cancelar"]  # fmt: skip
-    out = _cancel_listing(tmp_path, rows, {"quote": "1", "quantity": 60, "maxRows": 1})
-    assert out["r"] == {"ok": True} and out["log"] == ["aba", "linha:1", "confirmou"]
-    out = _cancel_listing(tmp_path, rows, {"quote": "1", "quantity": 10, "maxRows": 1})
-    assert out["log"] == ["aba", "linha:0", "confirmou"]  # o 10 não é o começo do 100
-    # Sem a linha: não cancela nada e conta o que viu, para achar a diferença.
-    out = _cancel_listing(tmp_path, rows, {"quote": "1", "quantity": 30, "maxRows": 1})
-    assert out["r"]["why"] == "nao_achei" and out["log"] == ["aba"]
-    assert out["r"]["detail"][0].startswith("Pedra de Encantamento \u00d710")
-    # Duas linhas iguais: só cancela se as duas forem do robô (maxRows).
-    twins = [rows[0], rows[0].replace("23h", "22h"), rows[2]]
-    out = _cancel_listing(tmp_path, twins, {"quote": "1", "quantity": 10, "maxRows": 1})
-    assert out["r"] == {"ok": False, "why": "ambigua"} and out["log"] == ["aba"]
-    out = _cancel_listing(tmp_path, twins, {"quote": "1", "quantity": 10, "maxRows": 2})
-    assert out["log"] == ["aba", "linha:0", "confirmou"]
-    # Em ouro, como sempre: nome e preço.
-    out = _cancel_listing(tmp_path, rows, {"quote": "194.998", "quantity": None, "maxRows": 1})
-    assert out["log"] == ["aba", "linha:2", "confirmou"]
-
-
-# --- "Trocar" do câmbio (ordem cruzada, 13/12) ---------------------------------------------------
-# A lista "Ofertas de jogadores" e o confirm do jogo como o bundle público de 13/12 desenha.
-
+# --- tomar uma ordem do câmbio (13/12; tela de 28/12) -------------------------------------------
+# As telas novas do mercado, com as classes que o `panel-DmN2fkT_.js` desenha, no DOM de mentira de
+# `mini_dom.py`. Aqui: as abas, os dois lados, as linhas (preço por 💎 arredondado, "até N", vendedor,
+# botão) e os dois modais (`.cbParte` com o campo de quantos 💎; a pergunta simples quando é 1).
 _TAKE_DOM = """
-const log = [];
-const state = {said: 'Você recebe 10 e paga 6.400.000. Confirmar a troca?', pressed: 'sell'};
-const box = (on) => ({width: on ? 100 : 0});
-const modals = [];
-const el = (text, extra = {}) => ({innerText: text, getBoundingClientRect: () => box(true),
-  ...extra});
-function confirmModal() {
-  const m = {open: true, classes: ['slModal']};
-  const btn = (label, then) => ({innerText: label, disabled: false,
-    getBoundingClientRect: () => box(m.open), click: () => { log.push(label); then(); }});
-  m.buttons = [btn('Cancelar', () => { m.open = false; }),
-               btn('Trocar', () => { m.open = false; })];
-  Object.defineProperty(m, 'innerText', {get: () => 'Câmbio ' + state.said + ' 1 = 640.000'});
-  Object.defineProperty(m, 'isConnected', {get: () => m.open});
-  m.getBoundingClientRect = () => box(m.open);
-  m.querySelectorAll = (sel) => {
-    if (sel === 'button') return m.buttons;
-    throw new Error('seletor inesperado no modal: ' + sel);
+// `twist` muda o que o modal mostra (o jogo cobrando outra conta).
+const state = {side: 'sell', twist: (n) => n};
+const rows = {buy: [['mear', 10, 6400000, true], ['outro', 10, 6500000], ['pressa', 10, 6400000],
+                    ['um', 1, 700000]], sell: [['pressa', 10, 6400000]]};
+function modal(seller, n, total) {
+  const buy = state.side === 'buy', verb = buy ? 'Comprar' : 'Vender';
+  const back = el('div.slModalFundo');
+  const shut = (how) => () => { log.push(how); back.remove(); };
+  const m = el('div.slModal', el('h3.slModalTitle', verb + ' diamantes'));
+  const actions = el('div.slModalActions');
+  const yes = (k) => btn('.mkComprar', verb + ' ' + br(k) + ' diamante' + (k === 1 ? '' : 's'),
+    shut('levou:' + k));
+  const sums = (k) => {
+    const part = state.twist(total * k / n);
+    return buy ? [dia(k), gold(part)] : [gold(part), dia(k)];
   };
-  m.closest = () => ({click: () => { log.push('fundo'); m.open = false; }});
-  modals.push(m);
+  if (n > 1) {
+    m.set.add('cbParte');
+    const field = el('input.slInput.mkPrecoInput'), sum = el('div.mkResumo');
+    const draw = () => {
+      const k = Number(field.value), [get, pay] = sums(k);
+      sum.replace(el('span', 'Você recebe', get), el('span', 'Você paga', pay));
+      actions.replace(btn('', 'Cancelar', shut('cancelar')), yes(k));
+    };
+    field.value = '3';  // o jogo pode abrir com outra quantidade
+    field.oninput = draw;
+    m.append(el('div.cbParteCab', el('span.mkChip', seller),
+      el('span.mkChip', n + ' diamantes à venda')), field, sum);
+    draw();
+  } else {
+    const [get, pay] = sums(1);
+    m.append(el('p.cbConfirma', 'Você recebe ', get, ' e paga ', pay, '. Confirmar a troca?'));
+    actions.append(btn('', 'Cancelar', shut('cancelar')), yes(1));
+  }
+  m.append(actions);
+  back.onclick = shut('fundo');
+  back.append(m);
+  body.append(back);
 }
-function row(seller, get, pay, mine = false) {
-  const lados = [el('Você recebe ' + get, {querySelector: () => el(get)}),
-                 el('Você paga ' + pay, {querySelector: () => el(pay)})];
-  const button = {innerText: mine ? 'Cancelar' : 'Trocar', disabled: false, title: '',
-                  click: () => { log.push('linha:' + seller); confirmModal(); }};
-  return el(seller, {classList: {contains: (c) => c === 'cbMinha' && mine},
-    querySelector: (sel) => ({'.cbVendedor': el(seller), 'button.cbComprar': button})[sel],
-    querySelectorAll: (sel) => { if (sel === '.cbLado') return lados; throw new Error(sel); }});
+const list = el('div.cbLista');
+const side = (id, label) => Object.assign(btn('.cbLadoBt', label + 'a partir de', () => {
+  log.push('lado:' + id);
+  state.side = id;
+  draw();
+}), {id});
+const sides = [side('buy', 'Comprar diamantes'), side('sell', 'Vender diamantes')];
+function draw() {
+  for (const s of sides) s.attrs['aria-pressed'] = String(s.id === state.side);
+  list.replace(...rows[state.side].map(([seller, n, total, mine]) => el(
+    'div.cbLinha' + (mine ? '.cbMinha' : ''),
+    el('span.cbCelPreco', gold(Math.round(total / n))), el('span.cbCelQtd', 'até ', dia(n)),
+    el('span.cbVendedor', mine ? 'Seu' : seller),
+    btn('.cbComprar', mine ? 'Retirar' : 'Comprar', () => {
+      log.push('linha:' + seller);
+      modal(seller, n, total);
+    }))));
 }
-const rows = {buy: [row('mear', '10', '6.400.000', true), row('outro', '10', '6.500.000'),
-                    row('pressa', '10', '6.400.000')],
-              sell: [row('pressa', '6.400.000', '10')]};
-const side = (id, label) => el(label, {getAttribute: () => String(state.pressed === id),
-  click: () => { log.push('lado:' + id); state.pressed = id; }});
-const sides = [side('buy', 'Comprar diamantes você paga em ouro'),
-               side('sell', 'Vender diamantes você recebe ouro')];
-const win = {querySelectorAll: (sel) => {
-  if (sel === '.slTab') return [el('Câmbio', {click: () => log.push('aba')})];
-  if (sel === 'button.cbLadoBt') return sides;
-  if (sel === '.cbLinha') return rows[state.pressed];
-  throw new Error('seletor inesperado na janela: ' + sel);
-}};
-globalThis.document = {
-  querySelector: (sel) => (sel === '.slWin.slPanel-market' ? win : null),
-  querySelectorAll: (sel) => {
-    if (sel === '.slModal') return modals.filter((m) => m.open);
-    throw new Error('seletor inesperado: ' + sel);
-  },
+const tab = (id) => {
+  const t = btn('.slTab', id, () => {
+    if (t.set.has('slTabOn')) return;
+    log.push('aba:' + id);
+    for (const x of tabs) x.set.delete('slTabOn');
+    t.set.add('slTabOn');
+  });
+  t.dataset.tab = id;
+  return t;
 };
+const tabs = ['buy', 'exchange', 'orders', 'deals'].map(tab);
+tabs[0].set.add('slTabOn');
+draw();
+body.append(el('div.slWin.slPanel-market', ...tabs, el('div.mkTela', ...sides,
+  el('section.cbOfertas', el('div.cbOrdem', btn('', 'Melhor preço', () => {})), list))));
 """
 
 
 def _take(tmp_path: Path, setup: str, **arg: object) -> dict[str, Any]:
-    assert NODE is not None
-    source = tmp_path / "take.js"
-    full = {"side": "Comprar diamantes", "seller": "pressa", "get": "10", "pay": "6.400.000",
-            "until": 4102444800000, **arg}  # fmt: skip
-    source.write_text(
-        _TAKE_DOM + setup + f"\n({ui.TAKE_EXCHANGE_JS})({json.dumps(full)}).then((r) => "
-        "console.log(JSON.stringify({r, log, open: modals.filter((m) => m.open).length})));\n",
-        encoding="utf-8",
-    )
-    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
-        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
-    )
-    assert result.returncode == 0, result.stderr[-800:]
-    out: dict[str, Any] = json.loads(result.stdout)
-    return out
+    full = {"buying": True, "seller": "pressa", "diamonds": 10, "gold": 6_400_000, "offered": None,
+            **arg}  # fmt: skip
+    return on_screen(tmp_path, _TAKE_DOM + setup, ui.TAKE_EXCHANGE_JS, full)
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")
 def test_take_picks_the_sellers_row_and_confirms_only_the_exact_trade(tmp_path: Path) -> None:
     out = _take(tmp_path, "")
-    # Lado certo, a linha do vendedor com os dois valores (nem a nossa nem a de outro preço).
-    assert out["log"] == ["aba", "lado:buy", "linha:pressa", "Trocar"]
+    # Lado certo, a linha do vendedor com os 💎 e o preço (nem a nossa nem a de outro preço), e a
+    # quantidade inteira, mesmo com o modal abrindo em 3.
+    assert out["log"] == ["aba:exchange", "lado:buy", "linha:pressa", "levou:10"]
     assert out["r"] == {"ok": True} and out["open"] == 0
-    # O confirm cita outra conta: cancela e nunca troca.
-    out = _take(tmp_path, "state.said = 'Você recebe 10 e paga 6.500.000. Confirmar a troca?';")
-    assert out["log"][-1] == "Cancelar" and "Trocar" not in out["log"]
-    assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
-    assert out["open"] == 0
-    # O número tem que ser inteiro: 100 não é 10.
-    out = _take(tmp_path, "state.said = 'Você recebe 100 e paga 6.400.000. Confirmar a troca?';")
-    assert out["r"]["why"] == "confirmacao_diferente" and "Trocar" not in out["log"]
-    out = _take(tmp_path, "state.said = 'Você recebe 10 e paga 6.400.000.000. Confirmar a troca?';")
-    assert out["r"]["why"] == "confirmacao_diferente" and "Trocar" not in out["log"]
-    # Sem a linha (o vendedor tirou a oferta): nada é clicado além do lado.
-    out = _take(tmp_path, "", seller="sumiu", until=0)
-    assert out["r"] == {"ok": False, "why": "nao_achei"} and "Trocar" not in out["log"]
+    # O modal cobra outra conta: cancela e nunca troca. O número é inteiro: 64.000.000 não passa.
+    for twist in ("n + 1", "n * 10", "n / 10"):
+        out = _take(tmp_path, f"state.twist = (n) => {twist};")
+        assert out["log"][-1] == "cancelar" and out["open"] == 0
+        assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_diferente"
+    # 1💎: a pergunta simples, com a mesma conferência.
+    out = _take(tmp_path, "", seller="um", diamonds=1, gold=700_000)
+    assert out["log"][-1] == "levou:1" and out["r"]["ok"]
+    out = _take(tmp_path, "state.twist = (n) => n * 10;", seller="um", diamonds=1, gold=700_000)
+    assert out["log"][-1] == "cancelar" and out["r"]["why"] == "confirmacao_diferente"
+    # Só uma parte da oferta, quando é isso que se pede.
+    out = _take(tmp_path, "", diamonds=4, gold=2_560_000, offered=10)
+    assert out["log"][-1] == "levou:4" and out["r"]["ok"]
+    # Sem a linha, ou sem prazo: nada é clicado nela.
+    out = _take(tmp_path, "", seller="sumiu")
+    assert out["r"] == {"ok": False, "why": "nao_achei"}
+    out = _take(tmp_path, "", until=0)
+    assert out["r"] == {"ok": False, "why": "prazo"}
+    assert not [x for x in out["log"] if x.startswith(("linha:", "levou:"))]
     # Vender no lance: o outro lado da lista.
-    out = _take(tmp_path, "state.pressed = 'buy'; state.said = "
-                "'Você recebe 6.400.000 e paga 10. Confirmar a troca?';",
-                side="Vender diamantes", get="6.400.000", pay="10")  # fmt: skip
-    assert out["log"] == ["aba", "lado:sell", "linha:pressa", "Trocar"] and out["r"]["ok"]
+    out = _take(tmp_path, "state.side = 'buy'; draw();", buying=False)
+    assert out["log"] == ["aba:exchange", "lado:sell", "linha:pressa", "levou:10"]
+    assert out["r"] == {"ok": True}
+
+
+# --- as recusas do jogo por escrito (28/12) ------------------------------------------------------
+_SURE = (
+    "Calma — muitos anúncios seguidos.",
+    "Calma — muitas compras seguidas.",
+    "Calma — muitos cancelamentos seguidos.",
+    "Calma — muitas ações de pedido de compra seguidas.",
+    "Alguem comprou este anuncio primeiro.",
+    "Alguém comprou parte deste anúncio agora. Confira a quantidade e tente de novo.",
+    "Saldo insuficiente: precisa de 7.000 e voce tem 10.",
+    "Este anuncio ja foi encerrado.",
+    "Este anuncio expirou.",
+    "Anúncio não encontrado.",
+    "O preço agora é 7.100.000 (você confirmou 7.000.000). Nada foi comprado.",
+    "Este anúncio só pode ser comprado inteiro.",
+    "Só restam 3 unidades neste anúncio.",
+    "Você já tem 40 anúncios ativos (limite 40). Cancele um anúncio ou espere uma venda.",
+    "Você já tem 20 pedidos de compra abertos. Cancele algum ou espere completar.",
+    "Este pedido de compra já fechou (completo, cancelado ou expirado).",
+    "Anunciar, comprar e usar o câmbio no mercado é recurso VIP — ative o VIP na Loja.",
+)
+_UNSURE = (
+    "",
+    "O servidor não respondeu a tempo.",
+    "Conexão perdida.",
+    "Erro interno do servidor.",
+    "Erro desconhecido.",
+    "Os dados mudaram. Tente de novo.",
+    "Calma — muitas mensagens seguidas. Espere um pouco.",  # o chat, não a nossa ação
+)
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_only_a_written_market_refusal_counts_as_nothing_done(tmp_path: Path) -> None:
+    script = "async ({texts}) => {" + ui._REFUSED + "return texts.map(refused); }"
+    out = on_screen(tmp_path, "", script, {"texts": [*_SURE, *_UNSURE]})
+    wrong = [t for t, r in zip((*_SURE, *_UNSURE), out["r"], strict=True) if r != (t in _SURE)]
+    assert wrong == []
+
+
+# --- anunciar no câmbio (28/12): quantos 💎 e o preço de cada um -------------------------------------
+_POST_DOM = """
+const state = {error: '', factor: 1};
+const many = el('input.slInput'), each = el('input.slInput');
+const shown = el('div.cbPreviaTroca'), fail = el('div');
+const draw = () => {
+  const n = Number(many.value) || 0, u = Number(String(each.value).replace(/[.]/g, '')) || 0;
+  shown.replace('Você entrega ', dia(n), ' e recebe ', gold(n * u * state.factor), '.');
+};
+many.oninput = draw;
+each.oninput = draw;
+const publish = btn('.cbAnunciar', 'Anunciar', () => {
+  log.push('anunciou:' + many.value + 'x' + each.value);
+  fail.replace(...(state.error ? [el('span.mkErroTxt', state.error)] : []));
+});
+const side = btn('.cbLadoBt', 'Vender diamantes', () => {});
+side.attrs['aria-pressed'] = 'true';
+const tab = btn('.slTab.slTabOn', 'Câmbio', () => {});
+tab.dataset.tab = 'exchange';
+const deals = btn('.slTab', 'Meus negócios', () => {});
+deals.dataset.tab = 'deals';
+body.append(el('div.slWin.slPanel-market', tab, deals, el('div.mkTela', side,
+  el('aside.cbForm', el('h4.cbTit', 'Vender pelo meu preço'), el('span.cbEntradaDima', many),
+    el('span.cbEntradaOuro', each), shown, fail, publish))));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_an_exchange_post_checks_the_sum_and_tells_a_refusal_from_a_silence(tmp_path: Path) -> None:
+    arg: dict[str, object] = {"selling": True, "diamonds": 10, "gold": 7_170_000}
+
+    def post(setup: str = "", **more: object) -> dict[str, Any]:
+        return on_screen(tmp_path, _POST_DOM + setup, ui.POST_EXCHANGE_JS, {**arg, **more})
+
+    out = post()
+    assert out["r"] == {"ok": True, "detail": []} and out["log"] == ["anunciou:10x717000"]
+    # O total que não dá um preço inteiro por 💎 nem toca na tela, e a conta diferente não anuncia.
+    assert post(gold=7_170_005)["r"]["why"] == "preco_quebrado"
+    out = post("state.factor = 10;")
+    assert out["r"]["why"] == "cotacao" and out["log"] == []
+    # O jogo recusou por escrito: nada foi criado. Sem resposta, quem decide é o protocolo.
+    out = post("state.error = 'Calma — muitos anúncios seguidos.';")
+    assert out["r"] == {"ok": False, "why": "recusado",
+                        "detail": ["CALMA — MUITOS ANÚNCIOS SEGUIDOS."]}  # fmt: skip
+    out = post("state.error = 'Conexão perdida.';")
+    assert out["r"]["ok"] is True and "CONEXÃO PERDIDA" in out["r"]["detail"][0]
+
+
+# --- "Minhas vendas" (28/12): cancelar a ordem de câmbio e tirar o anúncio de item ------------------
+# Linha: nome (com a quantidade do que ainda está à venda), preço na moeda dele e "Vendido: x de N". O
+# "Cancelar" pergunta citando o nome; aceito, a linha sai; recusado, vem um aviso e ela fica.
+_MINE_DOM = """
+const state = {error: '', cites: null, title: 'Cancelar anúncio?'};
+const list = el('div.mkMinhas');
+function row(name, count, price, sold) {
+  const full = el('span.mkLinhaNome', name, ...(count > 1 ? [el('em.mkQtd', '\\u00a0\\u00d7' + count)] : []));
+  const line = el('div.mkLinha.st-ativo', full, el('span.mkLinhaPreco', price));
+  const id = list.kids.length + 1;
+  if (sold) line.append(el('small.mkVendidoParte', sold));
+  line.append(btn('.mkCancelar', 'Cancelar', () => {
+    log.push('linha:' + id);
+    const back = el('div.slModalFundo');
+    const shut = (how) => () => { log.push(how); back.remove(); };
+    const yes = () => {
+      log.push('confirmou'); back.remove();
+      if (state.error) body.append(el('div.slToast-error', state.error));
+      else line.remove();
+    };
+    back.onclick = shut('fundo');
+    back.append(el('div.slModal', el('h3.slModalTitle', state.title),
+      el('div.slModalBody', el('p', el('b', state.cites || full.textContent), ' sai do mercado.')),
+      el('div.slModalActions', btn('', 'Manter', shut('manter')), btn('', 'Cancelar anúncio', yes))));
+    body.append(back);
+  }));
+  list.append(line);
+}
+const tabs = [['buy', 'Comprar'], ['deals', 'Meus negócios']].map(([id, label]) => {
+  const t = btn('.slTab' + (id === 'deals' ? '.slTabOn' : ''), label, () => {});
+  t.dataset.tab = id;
+  return t;
+});
+const screens = [['mine', 'Minhas vendas'], ['offers', 'Minhas propostas']].map(([id, label], k) => {
+  const t = btn('.mkTelaBt' + (k ? '' : '.on'), label, () => {
+    for (const x of screens) x.set.delete('on');
+    t.set.add('on');
+  });
+  t.dataset.tab = id;
+  return t;
+});
+body.append(el('div.slWin.slPanel-market', ...tabs, ...screens, el('div.mkTela', list)));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_cancel_exchange_finds_the_robots_order_by_the_size_it_was_created_with(
+    tmp_path: Path,
+) -> None:
+    rows = """
+      row('10 Diamantes', 1, gold(7170000));
+      row('6 Diamantes', 1, gold(4302000), 'Vendido: 4 de 10 · recebido 2.868.000');
+      row('10 Diamantes', 1, gold(7180000));
+      row('10 Diamantes', 1, gold(7190000), 'Vendido: 40 de 50 · recebido 28.760.000');
+    """
+
+    def cancel(setup: str = "", **more: object) -> dict[str, Any]:
+        arg = {"selling": True, "diamonds": 10, "gold": 7_180_000, "offered": 10, "maxRows": 1,
+               **more}  # fmt: skip
+        return on_screen(tmp_path, _MINE_DOM + rows + setup, ui.CANCEL_EXCHANGE_JS, arg)
+
+    out = cancel()
+    assert out["log"] == ["linha:3", "confirmou"] and out["r"] == {"ok": True, "detail": []}
+    # A que já trocou uma parte: pelo tamanho com que nasceu e o preço, com o resto ou o número velho.
+    for diamonds, gold in ((6, 4_302_000), (10, 7_170_000)):
+        out = cancel("list.kids[0].remove();", diamonds=diamonds, gold=gold)
+        assert out["log"][0] == "linha:2" and out["r"]["detail"] == ["restavam 6 de 10"]
+    # Duas que servem e só uma do robô: não escolhe. Com as duas dele, a que resta como o pedido.
+    assert cancel(gold=7_170_000)["r"]["why"] == "ambigua"
+    assert cancel(gold=7_170_000, maxRows=2)["log"][0] == "linha:1"
+    # Nasceu de outro tamanho: é outra ordem, mesmo com os mesmos números hoje.
+    out = cancel(gold=7_190_000)
+    assert out["r"] == {"ok": False, "why": "nao_achei"} and out["log"] == []
+    # O jogo recusou por escrito e a linha segue lá; um aviso de outra coisa não é recusa.
+    out = cancel("state.error = 'Calma — muitos cancelamentos seguidos.';")
+    assert out["r"]["why"] == "recusado" and out["open"] == 0
+    # A pergunta cita outra ordem: mantém.
+    out = cancel("state.cites = '100 Diamantes';")
+    assert out["r"]["why"] == "confirmacao_diferente" and out["log"] == ["linha:3", "manter"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_cancel_listing_matches_price_quantity_and_currency_as_whole(tmp_path: Path) -> None:
+    # Todos os anúncios em 💎 dizem "1": a quantidade tem de ser a exata ("Vendido: 64 de 74" não é
+    # ela) e o preço, na moeda dele (o 1 em ouro não é o do robô).
+    rows = """
+      row('Pedra de Encantamento', 64, gold(1));
+      row('Pedra de Encantamento', 10, dia(1), 'Vendido: 64 de 74 · recebido 57');
+      row('Pedra de Encantamento', 64, dia(1));
+      row('Pedra de Encantamento Bruta', 64, dia(1));
+      row('Pedra de Encantamento', 1, gold(194998));
+    """
+    name = "Pedra de Encantamento"
+
+    def cancel(setup: str = "", **more: object) -> dict[str, Any]:
+        arg = {"name": name, "quote": "1", "coin": "slMoneyDia", "quantity": 64, "maxRows": 1,
+               **more}  # fmt: skip
+        return on_screen(tmp_path, _MINE_DOM + rows + setup, ui.CANCEL_LISTING_JS, arg)
+
+    out = cancel()
+    assert out["r"] == {"ok": True} and out["log"] == ["linha:3", "confirmou"]
+    assert cancel(quantity=30)["r"]["why"] == "nao_achei"
+    # Só sobrou o de ouro: em 💎 não há nada a tirar.
+    out = cancel("list.kids[2].remove();")
+    assert out["r"]["why"] == "nao_achei" and out["log"] == []
+    # Dois iguais e o robô só tem um: não escolhe.
+    assert cancel(f"row('{name}', 64, dia(1));")["r"]["why"] == "ambigua"
+    assert cancel(f"row('{name}', 64, dia(1));", maxRows=2)["log"][0] == "linha:3"
+    # Em ouro, sem quantidade.
+    out = cancel(quote="194.998", coin="slMoneyGold", quantity=None)
+    assert out["log"] == ["linha:5", "confirmou"]
+    # A pergunta cita outro item, ou é outra pergunta: mantém e não deixa nada aberto.
+    out = cancel("state.cites = 'Pedra de Encantamento \\u00d7100';")
+    assert out["r"]["why"] == "confirmacao_inesperada" and out["log"][-1] == "manter"
+    out = cancel("state.title = 'Baixar o preço?';")
+    assert out["r"]["why"] == "confirmacao_inesperada" and out["log"][-1] == "fundo"
+    assert out["open"] == 0
+
+
+# --- anunciar item (28/12) -----------------------------------------------------------------------
+# "Vender" abre o formulário: a busca, a mochila (nome e quantidade em elementos separados), e depois
+# moeda, duração, preço e quantidade. Trocar a moeda apaga o preço; a duração começa em "1 dia".
+_SELL_DOM = """
+const X = '\\u00a0\\u00d7';
+const state = {coin: 'Ouro', days: '1 dia', stuck: '', error: '', title: 'Anunciar no mercado',
+  bag: [['Pedra de Encantamento Bruta', 3], ['Pedra de Encantamento', 85]], net: null, unit: null};
+const open = btn('.mkCriarBt', 'Vender', () => {
+  const back = el('div.slModalFundo');
+  const shut = (how) => () => { log.push(how); back.remove(); };
+  back.onclick = shut('fundo');
+  const find = el('input.mkBuscaInput'), pick = el('div.mkEscolha'), chosen = el('div.mkEscolhido');
+  const form = el('div.mkForm'), sum = el('div.mkResumo'), fail = el('div.mkErro');
+  const price = el('input.mkPrecoInput'), qty = el('input.slInput');
+  let item = null;
+  const value = (n) => (state.coin === 'Ouro' ? gold : dia)(n);
+  const line = (label, n) => el('div.mkResumoLinha', el('span.mkResumoRot', label), el('span.mkResumoVal', value(n)));
+  const draw = () => {
+    const n = Number(qty.value), u = Number(price.value), total = n * u;
+    const fee = state.coin === 'Ouro' ? total / 10 : Math.max(1, Math.round(total / 10));
+    sum.replace(el('p.mkResumoItem', 'Você está anunciando: ', el('b', item[0]), ...(n > 1 ? [el('em', X + br(n))] : [])),
+      ...(n > 1 ? [line('Preço unitário', state.unit || u)] : []), line('Total', total),
+      ...(state.coin === 'Ouro' ? [] : [line('Garantia do anúncio', 1)]),
+      line('Você receberá', state.net || total - fee));
+  };
+  const opt = (kind, label) => btn('.mkSegBt' + (state[kind] === label ? '.on' : ''), label, () => {
+    log.push(label);
+    if (state.stuck === label) return;
+    state[kind] = label;
+    if (kind === 'coin') price.value = '';
+    fields();
+  });
+  const fields = () => form.replace(opt('coin', 'Ouro'), opt('coin', 'Diamante'), opt('days', '1 dia'),
+    opt('days', '2 dias'), price, el('div.mkQtdLinha', qty, btn('.mkMaxBt', 'Máx', () => { qty.value = qty.max; draw(); })));
+  find.oninput = () => pick.replace(...state.bag.filter(([n]) => n.includes(find.value)).map((one) =>
+    btn('.mkTile', '', () => {
+      item = one; qty.max = String(one[1]); qty.value = '1';
+      chosen.replace(el('b', one[0]));
+      fields();
+    })));
+  const label = pick.replace.bind(pick);
+  pick.replace = (...tiles) => {
+    const shown = state.bag.filter(([n]) => n.includes(find.value));
+    tiles.forEach((t, k) => t.append(el('span.mkTileNome', shown[k][0]), el('em.mkTileQtd', X + shown[k][1])));
+    label(...tiles);
+  };
+  price.oninput = draw;
+  qty.oninput = draw;
+  const go = btn('.mkComprar', 'Anunciar', () => {
+    log.push('anunciou:' + qty.value + 'x' + price.value + ':' + state.coin + ':' + state.days);
+    if (state.error) fail.replace(el('span.mkErroTxt', state.error)); else back.remove();
+  });
+  back.append(el('div.slModal.mkModalCard', el('h3.slModalTitle', state.title), find, pick, chosen,
+    form, sum, fail, el('div.slModalActions', btn('', 'Cancelar', shut('cancelar')), go)));
+  body.append(back);
+});
+body.append(el('div.slWin.slPanel-market', open));
+"""
+
+
+def _sell(tmp_path: Path, setup: str = "", **arg: object) -> dict[str, Any]:
+    stones = {"name": "Pedra de Encantamento", "price": 1, "quote": "1", "currency": "Diamante",
+              "quantity": 64, "receive": "58", "deposit": True}  # fmt: skip
+    return on_screen(tmp_path, _SELL_DOM + setup, ui.SELL_ITEM_JS, {**stones, **arg})
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_an_item_is_listed_only_with_the_summary_currency_and_two_days(tmp_path: Path) -> None:
+    out = _sell(tmp_path)
+    assert out["r"]["ok"] and out["open"] == 0
+    assert out["log"] == ["Diamante", "2 dias", "anunciou:64x1:Diamante:2 dias"]
+    # Em ouro, tudo o que há na mochila ("Máx").
+    out = _sell(tmp_path, price=200_000, quote="200.000", currency="Ouro", quantity=None,
+                receive=None, deposit=False)  # fmt: skip
+    assert out["log"][-1] == "anunciou:85x200000:Ouro:2 dias"
+    # Nunca com o que não bate: a moeda ou a duração que não pegou, o líquido e o preço de cada um
+    # (o número é inteiro: 200.000 não passa por 20.000).
+    for setup, arg, said in (
+        ("state.stuck = 'Diamante';", {}, "em Diamante"),
+        ("state.stuck = '2 dias';", {}, "prazo de 2 dias desligado"),
+        ("state.net = 57;", {}, "Você receberá 57"),
+        ("state.unit = 200000;", {"price": 20_000, "quote": "20.000", "currency": "Ouro",
+                                  "receive": None, "deposit": False}, "Preço unitário 200.000"),
+    ):  # fmt: skip
+        out = _sell(tmp_path, setup, **arg)
+        assert out["r"]["why"] == "resumo" and said in " ".join(out["r"]["detail"])
+        assert out["log"][-1] == "cancelar" and out["open"] == 0
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_a_listing_form_never_stays_open_and_a_refusal_is_told(tmp_path: Path) -> None:
+    out = _sell(tmp_path, "state.error = 'Você já tem 40 anúncios ativos (limite 40).';")
+    assert out["r"]["why"] == "recusado" and "40 anúncios" in out["r"]["detail"][0]
+    assert out["log"][-1] == "cancelar" and out["open"] == 0
+    # Sem resposta, o anúncio pode ter saído: quem decide é o protocolo.
+    out = _sell(tmp_path, "state.error = 'O servidor não respondeu a tempo.';")
+    assert out["r"]["ok"] is True and out["open"] == 0
+    # Duas pilhas iguais, e um formulário que não é o de anunciar.
+    out = _sell(tmp_path, "state.bag.push(['Pedra de Encantamento', 12]);")
+    assert out["r"]["why"] == "item_ambiguo" and out["open"] == 0
+    out = _sell(tmp_path, "state.title = 'Vender para a loja';", until=START_MS + 3000)
+    assert out["r"] == {"ok": False, "why": "sem_modal", "detail": ["Vender para a loja"]}
+    assert out["log"] == ["fundo"] and out["open"] == 0
