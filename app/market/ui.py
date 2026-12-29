@@ -1106,6 +1106,12 @@ SEARCH_VITRINE_JS = """async ({name, until}) => {
   if (Date.now() + 500 > until) return tooLate;
   setV(inp, name);
   while (!(started && !busy()) && Date.now() < until) await sl(100);
+  // Vazia pode ser a busca anterior repetida nesses 350 ms (o dono na tela remota): espera a nossa
+  // sair e responder antes de acreditar. Com anúncio na grade, o runner confere o nome da página.
+  if (started && !grid.querySelector('button.mkCard')) {
+    await sl(400);
+    while (busy() && Date.now() < until) await sl(100);
+  }
   watch.disconnect();
   if (!started || busy()) return {ok: false, why: 'prazo'};
   const failed = [...w.querySelectorAll('.mkCorpo .mkErro')].find(vis);

@@ -574,13 +574,13 @@ FUSE_JS = (
   if (why) return {ok: false, why};
   const quit = async (r) => { await clear(); return {ok: false, ...r}; };
   const head = await pick((k) => same(k, principal));
-  if (!head) return {ok: false, why: miss('sem_principal')};
+  if (!head) return {ok: false, why: miss('sem_principal'), refused: principal};
   const headIn = () => { const k = card(slots().head); return isFree(k) && same(k, principal); };
   if (!(await place(head)) || !headIn()) return quit({why: 'principal'});
   if (slots().mats.length) return quit({why: 'material_preso'});
   for (const want of materials) {
     const c = await pick((k) => same(k, want));
-    if (!c) return quit({why: miss('sem_material'), detail: [want.species]});
+    if (!c) return quit({why: miss('sem_material'), refused: want, detail: [want.species]});
     if (!(await place(c))) return quit({why: 'material_recusado', detail: [want.species]});
   }
   const asked = () => {
@@ -780,6 +780,7 @@ class Fused:
     attempt: int = -1
     of: int = -1
     detail: tuple[str, ...] = field(default_factory=tuple)
+    refused: Card | None = None  # a carta que o altar não ofereceu (nada foi fundido)
 
     @property
     def up(self) -> bool:
@@ -908,9 +909,13 @@ class CardsUI:
         result = _result(raw)
         info = raw.get("info") if isinstance(raw, dict) else None
         info = info if isinstance(info, dict) else {}
+        # Só com a lista inteira vista: cortada pelo prazo, o motivo é "prazo".
+        missing = not result.ok and result.why in ("sem_principal", "sem_material")
+        refused = _card(raw.get("refused")) if missing and isinstance(raw, dict) else None
         return Fused(result.ok, result.why, _int(info.get("chance")),
                      str(info.get("passage") or ""), max(0, _int(info.get("fails"), 0)),
-                     _int(info.get("attempt")), _int(info.get("of")), result.detail)  # fmt: skip
+                     _int(info.get("attempt")), _int(info.get("of")), result.detail,
+                     refused)  # fmt: skip
 
     async def unequip(self, species: str) -> Result:
         return _result(await self._run(UNEQUIP_JS, {"species": species}))

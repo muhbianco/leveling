@@ -19,13 +19,14 @@ from app.policy import Phase
 from app.routines.cards import (
     CHECK_S,
     MAX_FUSIONS,
+    MAX_REFUSED,
     CardRunner,
     Fusion,
     need_text,
     pick_target,
     plan,
 )
-from app.routines.cards_ui import Card, Fused, Read, Result, Screen, Shadow
+from app.routines.cards_ui import Card, CardsUI, Fused, Read, Result, Screen, Shadow
 from app.routines.flags import FlagStore
 from app.state import StateStore
 
@@ -148,6 +149,7 @@ class Panel:
     calls: list[str] = field(default_factory=list)
     area_reads: list[list[str]] = field(default_factory=list)
     areas_per_look: int = 100
+    locked: set[Card] = field(default_factory=set)  # livres na leitura, fora do altar
 
     async def screen(self) -> Screen:
         return self.screen_seq.pop(0) if self.screen_seq else Screen()
@@ -173,6 +175,10 @@ class Panel:
     async def fuse(self, principal: Card, materials: tuple[Card, Card]) -> Fused:
         need = Counter([principal, *materials])
         assert len({c.rank for c in need}) == 1, need
+        for m in materials:
+            if m in self.locked or self.free[m] < need[m]:
+                self.calls.append(f"recusa:{m.species}:{m.rank}")
+                return Fused(False, "sem_material", refused=m)
         for c, n in need.items():
             assert self.free[c] >= n, f"sem {c}"
         for m in materials:
@@ -373,6 +379,93 @@ async def test_a_card_the_count_did_not_know_is_still_used(tmp_path: Path) -> No
     fuses = [c for c in w.panel.calls if c.startswith("fuse")]
     assert fuses[:2] == ["fuse:Colosso Oco:2:ok", "fuse:Verme Ancestral:2:ok"]
     assert fuses[2].startswith("fuse:Cervo Astral:3")
+
+
+async def test_a_locked_card_stays_out_and_the_process_goes_on(tmp_path: Path) -> None:
+    # A lista das livres não mostra o cadeado e o altar não oferece a carta: o processo escolhia a
+    # mesma três vezes e se desligava com outras fusões por fazer.
+    lock = Card("Verme Ancestral", 2, "VIDA")
+    free = [Card(lock.species, 2, "VIDA", qty=2), Card("Colosso Oco", 2, "DEF", qty=3)]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}',
+              locked={lock})  # fmt: skip
+    await w.runner.tick()
+    assert "fuse:Colosso Oco:2:ok" in w.panel.calls
+    assert w.panel.calls.count("recusa:Verme Ancestral:2") == 1 and w.panel.free[lock] == 2
+    assert ("Cartas: o altar não oferece Verme Ancestral (Raro de VIDA; tem cadeado?); fica de "
+            "fora desta vez") in events(w)  # fmt: skip
+    assert w.runner.status()["state"] == "parado" and not w.flags.flags.cards
+    assert events(w)[-1].startswith("Cartas: acabou")
+
+
+async def test_a_locked_material_of_the_try_puts_the_card_back_first(tmp_path: Path) -> None:
+    lock = Card("Enguia da Aurora", 3, "DEF")
+    free = [lock, Card("Guardião de Mármore", 3, "ATK", qty=2)]
+    w = build(tmp_path, free, locked={lock})
+    await w.runner.tick()
+    calls = w.panel.calls
+    i = calls.index("recusa:Enguia da Aurora:3")
+    assert calls[i - 1 : i + 3] == [
+        "remover:Formiga-Soldado", "recusa:Enguia da Aurora:3",
+        "equipar:Formiga-Soldado:3:ATK", "read",
+    ]  # fmt: skip
+    assert "fuse:Formiga-Soldado:3:ok" in calls and w.panel.free[lock] == 1
+    assert w.panel.shadows["Formiga-Soldado"].rank == 4
+
+
+async def test_a_card_that_left_during_the_process_only_costs_a_new_read(tmp_path: Path) -> None:
+    gone = Card("Verme Ancestral", 2, "VIDA")
+    free = [Card("Colosso Oco", 2, "DEF", qty=3), Card(gone.species, 2, "VIDA", qty=3)]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}')
+    fuse = w.panel.fuse
+
+    async def leaves(principal: Card, materials: tuple[Card, Card]) -> Any:
+        out = await fuse(principal, materials)
+        for c in list(w.panel.free):
+            if c.rank == 2 and [x for x in w.panel.calls if x.startswith("fuse")] == [
+                w.panel.calls[-1]
+            ]:
+                w.panel.free[c] = min(w.panel.free[c], 1)
+        return out
+
+    w.panel.fuse = leaves  # type: ignore[method-assign]
+    await w.runner.tick()
+    st = w.runner.status()
+    assert any(c.startswith("recusa") for c in w.panel.calls)
+    assert st["state"] == "parado" and events(w)[-1].startswith("Cartas: acabou")
+    assert not [e for e in events(w) if "não oferece" in e]
+
+
+@pytest.mark.parametrize(
+    ("raw", "refused"),
+    [
+        ({"ok": False, "why": "sem_material"}, True),
+        ({"ok": False, "why": "sem_principal"}, True),
+        # Cortada pelo prazo, a procura não diz que a carta falta; nem uma fusão feita.
+        ({"ok": False, "why": "prazo"}, False),
+        ({"ok": True, "why": "falha"}, False),
+    ],
+)
+async def test_only_a_whole_search_refuses_a_card(raw: dict[str, Any], refused: bool) -> None:
+    card = Card("Verme Ancestral", 2, "VIDA")
+
+    class Page:
+        async def evaluate(self, *_: object) -> dict[str, Any]:
+            return {**raw, "refused": card.arg()}
+
+    fused = await CardsUI(Page(), lambda: {}).fuse(card, (card, card))  # type: ignore[arg-type]
+    assert fused.refused == (card if refused else None)
+
+
+async def test_an_altar_that_refuses_everything_is_an_error(tmp_path: Path) -> None:
+    names = [n for n, level in AREAS.items() if level >= 435 and n != "Cervo Astral"]
+    free = [Card(n, 2, a, qty=2) for n in names for a in ("ATK", "DEF", "VIDA")]
+    w = build(tmp_path, free, flags='{"cards": true, "cards_target": "Cervo Astral"}',
+              locked={Card(c.species, 2, c.attr) for c in free})  # fmt: skip
+    await w.runner.tick()
+    refused = [c for c in w.panel.calls if c.startswith("recusa")]
+    assert len(refused) == MAX_REFUSED + 1
+    assert not [c for c in w.panel.calls if c.startswith("fuse")]
+    assert w.runner.status()["state"] == "erro" and w.flags.flags.cards
 
 
 async def test_a_species_out_of_the_album_is_searched_once(tmp_path: Path) -> None:

@@ -250,7 +250,8 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     sobe as cartas livres de raridade menor, três a três, com a principal de área que ainda sirva
     de material e os materiais de área mais baixa primeiro. Sem escolha, o alvo é a carta de ATK de
     raridade mais baixa (no empate, a sombra de mais ATK). Cartas livres de espécie com sombra
-    nunca viram material. `cards.json` da vaga guarda o nível de área de cada espécie (lido na
+    nunca viram material. Carta que o altar não oferece (a do cadeado: a lista das livres não o
+    mostra) fica de fora da sessão, com um evento no painel. `cards.json` da vaga guarda o nível de área de cada espécie (lido na
     busca do Álbum), as tentativas do keeper por sombra e raridade, a garantia de cada passagem
     como o jogo mostrou (a 10ª tentativa seguida sai com 100%), as sombras da última olhada (a
     caixa do painel) e a carta fora da sombra, que volta antes do fim do processo (ou, com a chave

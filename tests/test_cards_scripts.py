@@ -157,6 +157,8 @@ def test_an_altar_that_is_not_the_one_asked_never_fuses(
 ) -> None:
     out = _fuse(tmp_path, setup, **more)
     assert (out["r"]["ok"], out["r"]["why"]) == (False, why)
+    if why in ("sem_principal", "sem_material"):
+        assert out["r"]["refused"]["species"]  # o processo a deixa de fora da sessão
     assert not [x for x in out["log"] if x.startswith("fundiu")] and out["more"] == 0
 
 

@@ -73,6 +73,7 @@ CHECK_S = 1800.0  # o que a sessão devolve quando acabou (a chave já desligou)
 GATE_CHECK_S = 60.0
 BUSY_RETRY_S = 300.0  # janela, modal ou erro: tenta de novo em 5 min
 MAX_FUSIONS = 30  # por sessão (~4 s cada): depois a tela respira um minuto
+MAX_REFUSED = 5  # cartas que o altar pode recusar numa sessão antes de ela virar erro
 MORE_S = 60.0  # ainda há o que fundir depois do teto da sessão
 FIGHT_WAIT_S = 60.0  # luta do Coliseu: espera e segue
 STOP_AFTER = 3  # esperas ou erros seguidos que param o processo
@@ -478,6 +479,7 @@ class CardRunner:
         # a fusão, 27 s). Entre livres, o que ela gasta e o que ela dá se sabe: a conta fica aqui, e
         # o altar confere cada carta de novo antes de fundir. Antes de dizer que acabou, relê.
         counted = False
+        refused: set[Card] = set()  # as que o altar não ofereceu; ficam de fora desta sessão
         while True:
             if not self._flags.flags.cards:
                 # Desligou no painel no meio: a carta da tentativa já voltou (cada fusão termina).
@@ -491,7 +493,8 @@ class CardRunner:
                 return await self._done(shadows, free, why)
             if not await self._know_areas(target, free):
                 return BUSY_RETRY_S
-            step = plan(target, free, self._areas, shadows)
+            usable = [c for c in _units(free) if c not in refused]
+            step = plan(target, usable, self._areas, shadows)
             if step is None and counted:
                 shadows, free = await self._read()
                 if shadows is None or free is None:
@@ -499,7 +502,7 @@ class CardRunner:
                 counted = False
                 continue
             if step is None:
-                self.state.need = need_text(target, free, self._areas, shadows)
+                self.state.need = need_text(target, usable, self._areas, shadows)
                 why = f"{target.species}: {self.state.need}"
                 await self._finish(done, ups, built, why)
                 return await self._done(shadows, free, why)
@@ -509,6 +512,20 @@ class CardRunner:
             fused = await (self._upgrade(target, step) if step.upgrade else self._build(step))
             if fused is None:
                 return BUSY_RETRY_S
+            if fused.refused is not None:
+                # Com a conta daqui, a carta pode só ter saído: relê e tenta de novo. Lida agora do
+                # jogo e recusada, é a do cadeado, que a lista das livres não mostra.
+                if not counted:
+                    if len(refused) >= MAX_REFUSED:
+                        await self._set("erro", f"fusão: {say(fused.why)}")
+                        return BUSY_RETRY_S
+                    await self._refuse(fused.refused)
+                    refused.add(fused.refused)
+                shadows, free = await self._read()
+                if shadows is None or free is None:
+                    return BUSY_RETRY_S
+                counted = False
+                continue
             done += 1
             ups += fused.up
             if not step.upgrade:
@@ -563,10 +580,17 @@ class CardRunner:
             await self._save()
         return True
 
+    async def _refuse(self, card: Card) -> None:
+        await self._event(f"Cartas: o altar não oferece {card.species} ({rank_name(card.rank)} de "
+                          f"{card.attr}; tem cadeado?); fica de fora desta vez")  # fmt: skip
+
     async def _build(self, step: Fusion) -> Fused | None:
+        """A fusão entre livres. Com `refused`, nada foi fundido: o altar não tinha a carta."""
         p = step.principal
         await self._set("rodando", f"fundindo {RANK_CARDS[p.rank]}: {p.species} {p.attr}")
         fused = await self._ui.fuse(p, step.materials)
+        if fused.refused is not None:
+            return fused
         if not fused.ok:
             await self._set("erro", f"fusão: {say(fused.why)}")
             return None
@@ -598,6 +622,8 @@ class CardRunner:
             if not put.ok:
                 await self._event(f"Cartas: a carta de {name} ficou fora da sombra; volta na "
                                   "próxima olhada")  # fmt: skip
+            elif fused.refused is not None and fused.why == "sem_material":
+                return fused  # nada foi fundido e a carta já voltou: dá para tentar com outra
             await self._set("erro", f"fusão de {name}: {say(fused.why)}")
             return None
         self._note_pass(rank, fused)
