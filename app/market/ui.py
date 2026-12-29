@@ -424,7 +424,8 @@ _SHOW_SCREEN = """
 # `refused` só vale para o texto do nosso formulário, modal ou lista. Notificação solta da tela pode
 # ser de outra área ("Saldo insuficiente no fundo da guilda."), então cada ação só lê nela o que o jogo
 # manda para ela: `keepsIt`, o que um cancelamento recebe (vermelha); `taken`, quem perdeu a corrida
-# pelo anúncio (amarela); `traded`, a troca que saiu (verde; a venda de uma ordem nossa também é).
+# pelo anúncio (amarela); `traded`, a compra que saiu (verde; a venda de uma ordem nossa também é). O
+# jogo mostra uma notificação por vez: a nossa pode esperar 1,2 s atrás de outra.
 # `watchNotices(cor)` devolve uma função com os avisos dessa cor que apareceram desde então; o repetido
 # não abre outro, soma um "x2" no mesmo, por isso compara o texto de cada um.
 _REFUSED = """
@@ -444,7 +445,7 @@ _REFUSED = """
     '(anuncio|pedido de compra) (ja (foi encerrado|fechou)|expirou|nao encontrado|invalido)',
   ].join('|')).test(bare(t));
   const taken = (t) => bare(t).includes('anuncio nao esta mais disponivel');
-  const traded = (t) => bare(t).startsWith('cambio concluido');
+  const traded = (t) => /cambio concluido|compra feita/.test(bare(t));
   const watchNotices = (kind) => {
     const all = () => [...document.querySelectorAll('.slToast-' + kind)];
     const words = (e) => (e.textContent || '').replace(/\\s+/g, ' ').trim();
@@ -816,7 +817,7 @@ TAKE_EXCHANGE_JS = (
     const told = () => news().find(taken) || (!part && refused(listed()) ? listed() : '');
     const done = () => won().some(traded);
     await sl(200);
-    for (const end = Date.now() + (part ? 600 : 4000); !told() && !done() && Date.now() < end;) await sl(200);
+    for (const end = Date.now() + (part ? 1500 : 4000); !told() && !done() && Date.now() < end;) await sl(200);
     return told() ? {ok: false, why: 'recusado', detail: [told().slice(0, 160)]} : {ok: true};
   }
   if (refused(no())) {
@@ -1235,6 +1236,7 @@ BUY_LISTING_JS = (
   }
   if (Date.now() > until) return refuse('prazo');
   const news = watchNotices('warning');
+  const won = watchNotices('success');
   confirm.click();
   // O modal fecha sozinho quando o jogo responde; se recusar, fica com o motivo em `.mkErro`. O
   // resultado vem pelo protocolo (MarketBought), e a janela não pode ficar aberta. Espera até 12 s
@@ -1243,7 +1245,8 @@ BUY_LISTING_JS = (
   while (open() && !md.querySelector('.mkErro') && Date.now() < end) await sl(300);
   // Outro jogador comprou antes: o jogo fecha o modal e só avisa num amarelo.
   const lost = () => (open() ? '' : news().find(taken) || '');
-  for (const lim = Date.now() + 600; !open() && !lost() && Date.now() < lim;) await sl(100);
+  const done = () => won().some(traded);
+  for (const lim = Date.now() + 1500; !open() && !lost() && !done() && Date.now() < lim;) await sl(100);
   if (lost()) return {ok: false, why: 'recusado', detail: [lost().slice(0, 160)]};
   const error = open() ? txt(md.querySelector('.mkErro .mkErroTxt')) : '';
   if (refused(error)) return refuse('recusado', [error.slice(0, 160)]);

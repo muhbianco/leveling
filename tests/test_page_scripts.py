@@ -629,7 +629,10 @@ function detail() {
     button(state.close, '', shut), button('Comprar ' + n, 'mkComprar', confirm)]); };
   const answer = () => {
     if (!state.error) {
-      if (state.lost) layer.put([...layer.kids, el('div', 'slToast-warning', state.lost)]);
+      // O jogo mostra uma notificação por vez: a nossa pode sair só depois da que já estava lá.
+      if (state.lost) {
+        setTimeout(() => layer.put([...layer.kids, el('div', 'slToast-warning', state.lost)]), 1000);
+      }
       return shut();
     }
     actions.put([...actions.kids, el('p', 'mkErro', el('span', 'mkErroTxt', state.error))]);
