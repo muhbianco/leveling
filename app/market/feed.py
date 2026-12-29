@@ -82,6 +82,12 @@ class MarketView:
     config: MarketConfig | None = None
     config_at: float = 0.0
     mail_unclaimed: int | None = None
+    # O correio pelo que o jogo manda (29/12): quando chegou a última lista, quantas cartas ainda
+    # por recolher trazem ouro, 💎, item ou sombra (None = a lista mudou e a nova não chegou) e
+    # quantas vezes o "Reivindicar" trouxe alguma dessas coisas.
+    mail_at: float = 0.0
+    mail_left: int | None = None
+    mail_gains: int = 0
     history: tuple[Mapping[str, Any], ...] = ()
     history_at: float = 0.0
     # Última busca da vitrine (MarketPage) e dos pedidos abertos (MarketOrderPage): a tela só
@@ -178,9 +184,7 @@ class MarketFeed:
         if "mail_push" in msg:
             self._mail_push(msg["mail_push"], now)
         if "mail_response" in msg:
-            page = msg["mail_response"].get("page")
-            if isinstance(page, Mapping) and "unclaimed" in page:
-                self.view.mail_unclaimed = model.as_int(page.get("unclaimed"))
+            self._mail_response(msg["mail_response"], now)
 
     def _identity(self, raw: Any) -> None:
         if isinstance(raw, Mapping) and raw.get("name"):
@@ -340,6 +344,22 @@ class MarketFeed:
                 ),
             )
 
+    def _mail_response(self, raw: Mapping[str, Any], now: float) -> None:
+        v = self.view
+        if isinstance(page := raw.get("page"), Mapping):
+            waiting = [
+                e for e in page.get("entries", []) if not model.as_int(e.get("claimed_at_ms"))
+            ]
+            total = max(model.as_int(page.get("unclaimed")), len(waiting))
+            v.mail_unclaimed = total
+            # A carta fora desta página conta como tendo algo: não dá para saber.
+            v.mail_left = sum(_has_goods(e) for e in waiting) + total - len(waiting)
+            v.mail_at = now
+        if isinstance(got := raw.get("claimed"), Mapping):
+            v.mail_unclaimed = model.as_int(got.get("unclaimed"))
+            v.mail_left = None if v.mail_unclaimed else 0
+            v.mail_gains += _has_goods(got)
+
     def _mail_push(self, raw: Mapping[str, Any], now: float) -> None:
         if "count" in raw:
             self.view.mail_unclaimed = model.as_int(raw["count"].get("unclaimed"))
@@ -374,3 +394,13 @@ def _orders(raw: Iterable[Mapping[str, Any]]) -> Iterable[ExchangeOrder]:
         order = model.exchange_order(item)
         if order is not None:
             yield order
+
+
+def _has_goods(raw: Mapping[str, Any]) -> bool:
+    """A carta (ou o resultado de recolher) traz ouro, 💎, item ou sombra? A que só traz Bless, VIP
+    ou booster não é do mercado, e o jogo segura a Bless igual à que já está ativa."""
+    for key in ("gold", "diamonds", "items", "shadows"):
+        value = raw.get(key)
+        if bool(value) if isinstance(value, list) else model.as_int(value) > 0:
+            return True
+    return False

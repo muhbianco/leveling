@@ -562,13 +562,26 @@ CLAIM_MAIL_JS = (
   const buttons = () => [...w.querySelectorAll('button, [role=button]')]
     .filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
   const label = (b) => (b.innerText || '').replace(/\\s+/g, ' ').trim();
+  // A lista recarrega com as cartas ainda na tela e o botão desabilitado (29/12): espera ele voltar,
+  // antes e depois do clique ("Reivindicando…").
+  const allBt = () => [...w.querySelectorAll('button')].find((b) => b.classList.contains('slMailClaimAll')
+    || /^(REIVINDICAR TUDO|REIVINDICANDO)/i.test(label(b)));
+  const settle = async () => {
+    for (let k = 0; k < 40 && Date.now() < until; k += 1) {
+      const b = allBt();
+      if (!b || !b.disabled || /Nada para reivindicar/i.test(w.innerText)) return;
+      await sl(250);
+    }
+  };
+  await settle();
   const before = pendingText();
   let mode = 'nada';
   if (!/Nada para reivindicar/i.test(before)) {
-    const all = buttons().find((b) => /^REIVINDICAR TUDO/i.test(label(b)));
-    if (all && Date.now() < until) {
+    const all = allBt();
+    if (all && !all.disabled && Date.now() < until) {
       all.click(); mode = 'tudo';
       await sl(1500);
+      await settle();
     } else {
       mode = 'preso';
       for (let pass = 0; pass < 30 && Date.now() < until; pass += 1) {

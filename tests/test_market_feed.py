@@ -277,3 +277,24 @@ def test_my_orders_follow_the_new_request_and_each_delivery() -> None:
     (order,) = feed.view.my_orders
     assert (order.id, order.remaining, order.open) == (77, 90, True)
     assert order.name == "Chave do Ogro Tirano"
+
+
+def test_the_mailbox_counts_only_letters_with_goods() -> None:
+    feed = feed_with_schema()
+    letters = [
+        {"id": "1", "kind": "reward"},  # só a Bless
+        {"id": "2", "kind": "market", "gold": "5"},
+        {"id": "3", "kind": "return", "items": [{"uid": "7", "def_id": "x", "qty": 1}]},
+        {"id": "4", "kind": "market", "gold": "9", "claimed_at_ms": "1"},  # já recolhida
+    ]
+    page = {"page": {"entries": letters, "total": 9, "unclaimed": 3}}
+    feed.on_frame(encode({"mail_response": page}))
+    assert (feed.view.mail_left, feed.view.mail_unclaimed, feed.view.mail_gains) == (2, 3, 0)
+    feed.on_frame(encode({"mail_response": {"claimed": {"unclaimed": 1}}}))  # não veio nada
+    assert (feed.view.mail_left, feed.view.mail_gains) == (None, 0)
+    feed.on_frame(encode({"mail_response": {"claimed": {"gold": "5", "items": 1}}}))
+    assert (feed.view.mail_left, feed.view.mail_gains) == (0, 1)
+    # Cartas fora desta página: não dá para saber o que trazem.
+    page = {"page": {"entries": letters[:1], "total": 30, "unclaimed": 4}}
+    feed.on_frame(encode({"mail_response": page}))
+    assert feed.view.mail_left == 3

@@ -107,6 +107,8 @@ EXPIRY_SLACK_S = 10 * 60.0
 # o aviso de um cancelamento que a tela segue recusando.
 GONE_HISTORY_S = 30 * 60.0
 CANCEL_WARN_S = 2 * 3600.0
+# Quanto esperar a lista do correio depois do "Reivindicar".
+MAIL_LIST_WAIT_S = 3.0
 # Pausas do mercado (25/12): onde o intervalo em andamento fica no livro, e o que o painel mostra.
 PAUSE_META = "pausa"
 PAUSE_DAYS = 7
@@ -265,6 +267,10 @@ class MarketRunner:
         # anterior (a baixa só sai com a falta vista em duas olhadas limpas).
         self._mail_at = 0.0
         self._mail_clean = False
+        # Os avisos do correio (29/12): a carta que não sai avisa a cada 2 h; a que o jogo ainda não
+        # deixa recolher, uma vez até o correio esvaziar.
+        self._mail_stuck_told = -math.inf
+        self._mail_held_told = False
         self._short_seen: int | None = None
         # Materiais: quando olhou por último, se o câmbio agiu nesta olhada, os pedidos criados e
         # cancelados que o jogo confirmou e o id de cada chave visto no protocolo (nome -> def_id).
@@ -495,10 +501,18 @@ class MarketRunner:
         )
 
     async def _check_mail(self) -> bool:
-        """Abre o correio e reivindica tudo. True = havia carta (o mercado mexeu): movimento."""
+        """Abre o correio e reivindica tudo. True = veio ouro, 💎, item ou sombra (o mercado mexeu):
+        movimento.
+
+        Quem diz o que veio é o jogo, não o texto da janela (dono, 29/12: "tem um evento
+        acontecendo, e o aviso do correio nunca some"). A Bless igual à que já está ativa fica no
+        correio até a atual acabar: o "Reivindicar tudo" não a leva, a janela muda de texto do mesmo
+        jeito, e cada olhada contava como carta nova. O ritmo nunca crescia, e a guarda das pedras e
+        a baixa do estoque, que só gravam com o correio limpo, paravam."""
         await self._consume_events()
         self._settle_keys()
-        wallet_at, mailed = self.feed.view.wallet_at, self._keys_mailed
+        view = self.feed.view
+        wallet_at, gains, mailed = view.wallet_at, view.mail_gains, self._keys_mailed
         self._mail_at, self._mail_clean = self._clock(), False
         step = await self._do("correio", self._ui.claim_mail)
         self.state.last_mail_at = utcnow_iso()
@@ -506,20 +520,33 @@ class MarketRunner:
             # O book é lido do mesmo jeito; o correio fica para a próxima olhada.
             await self._event(f"Mercado: não consegui abrir o correio: {say(step.why)}")
             return False
-        if step.why == "nada":
+        if step.why != "nada" and view.mail_at >= self._mail_at and view.mail_left is None:
+            await self._wait(lambda: view.mail_left is not None, MAIL_LIST_WAIT_S)
+        # Sem a lista desta visita, vale o que a janela mostrou, como antes.
+        left = view.mail_left if view.mail_at >= self._mail_at else None
+        came = view.mail_gains > gains
+        if step.why == "nada" or (left == 0 and not came):
+            if step.why != "nada" and not self._mail_held_told:
+                await self._event("Mercado: ficou no correio carta que o jogo ainda não deixa "
+                                  "recolher (como a Bless igual à que está ativa); não é do "
+                                  "mercado, e o robô segue")  # fmt: skip
+            self._mail_held_told = step.why != "nada"
             self._mail_clean = True
             self._keys_mailed = max(0, self._keys_mailed - mailed)
             return False
         changed, _, seen = step.detail.partition("; ")
-        if step.why == "preso" or changed == "igual":
+        if not came and (left or step.why == "preso" or changed == "igual"):
             # Carta que não sai (bolsa cheia, carta presa): não conta como movimento. O que a
             # janela mostrava vai para o log e para o evento (para achar o botão certo).
-            logger.warning("market mail not claimed (%s): %s", step.why, step.detail)
-            await self._event("Mercado: o correio tem carta que não saiu"
-                              + (f" ({seen})" if seen else ""))  # fmt: skip
+            logger.warning("market mail not claimed (%s, %s left): %s", step.why, left, step.detail)
+            if self._clock() - self._mail_stuck_told >= CANCEL_WARN_S:
+                self._mail_stuck_told = self._clock()
+                await self._event("Mercado: o correio tem carta que não saiu"
+                                  + (f" ({seen})" if seen else ""))  # fmt: skip
             return False
         # O saldo novo (ouro da venda, cristal da compra) chega pelo protocolo logo depois.
-        self._mail_clean = await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
+        paid = await self._wait(lambda: self.feed.view.wallet_at > wallet_at, 3.0)
+        self._mail_clean = paid and not left
         self._activity = True
         self.state.mail_claims += 1
         return True

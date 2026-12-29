@@ -803,6 +803,114 @@ async def test_stuck_mail_does_not_count_as_movement(world: World) -> None:
     assert any("carta que não saiu" in m for m in events(world))
 
 
+# --- a carta que o jogo não deixa recolher (29/12) -----------------------------------------------
+BLESS = {"id": "1", "kind": "reward", "subject_key": "mail.subject.daily_reward"}
+STONES_BACK = {"id": "2", "kind": "market", "items": [{"uid": "9", "def_id": STONE_ID, "qty": 6}]}
+
+
+def mailbox(w: World, letters: list[dict[str, Any]], held: tuple[str, ...] = ("1",),
+            said: str = "mudou") -> None:  # fmt: skip
+    """O correio do jogo: "Reivindicar tudo" leva o que dá, manda o resultado e a lista de novo; as
+    cartas em `held` ficam. A janela muda de texto mesmo quando nada veio (`said`)."""
+    original = w.browser.evaluate
+
+    async def claim(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script != ui.CLAIM_MAIL_JS:
+            return await original(script, arg, wait_s)
+        w.browser.calls.append("mail")
+        if not letters:
+            return {"ok": True, "why": "nada", "detail": ["igual"]}
+        taken = [x for x in letters if x["id"] not in held]
+        letters[:] = [x for x in letters if x["id"] in held]
+        gold = sum(int(x.get("gold", 0)) for x in taken)
+        result = {"claimed": [x["id"] for x in taken], "gold": str(gold), "unclaimed": len(letters),
+                  "items": sum(len(x.get("items", [])) for x in taken)}  # fmt: skip
+        w.feed.on_frame(encode({"mail_response": {"claimed": result}}))
+        wallet = w.feed.view.wallet
+        if gold and wallet is not None:
+            paid = {"gold": str(wallet.gold + gold), "diamonds": str(wallet.diamonds)}
+            w.feed.on_frame(encode({"character_patch": {"wallet": paid}}))
+        w.feed.on_frame(encode({"mail_response": {"page": {
+            "entries": letters, "total": len(letters), "unclaimed": len(letters)}}}))  # fmt: skip
+        return {"ok": True, "why": "tudo", "detail": [said]}
+
+    w.browser.evaluate = claim  # type: ignore[method-assign]
+
+
+async def test_a_letter_the_game_holds_back_is_not_market_movement(world: World) -> None:
+    # Dono, 29/12: "tem um evento acontecendo, e o aviso do correio nunca some... nosso robo tem
+    # gatilhos partindo disso". A Bless Max com outra bênção ativa: o timer crescente não pode ficar
+    # preso em 2 min, e o correio conta como limpo.
+    w = world
+    w.browser.vitrine_ok = False
+    await w.runner.tick()
+    await settle(w)
+    mailbox(w, [dict(BLESS)])
+    seen = []
+    for _ in range(4):
+        w.clock.now = w.runner.state.next_read_at + 1
+        await w.runner.tick()
+        assert w.runner._mail_clean
+        seen.append(w.runner.state.interval_s)
+    assert seen == [480, 900, 900, 900] and w.runner.status()["mail_claims"] == 0
+    assert len([m for m in events(w) if "ainda não deixa recolher" in m]) == 1
+    assert not [m for m in events(w) if "carta que não saiu" in m]
+
+
+async def test_a_sale_next_to_the_held_letter_still_wakes_the_market(world: World) -> None:
+    w = world
+    w.browser.vitrine_ok = False
+    await w.runner.tick()
+    await settle(w)
+    letters = [dict(BLESS)]
+    mailbox(w, letters)
+    for _ in range(3):
+        w.clock.now = w.runner.state.next_read_at + 1
+        await w.runner.tick()
+    assert w.runner.state.interval_s == 900
+    letters.append({"id": "3", "kind": "market", "gold": "16308765"})
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert w.runner.state.interval_s == 120 and w.runner.status()["mail_claims"] == 1
+    assert w.runner._mail_clean  # o que ficou não é do mercado
+
+
+async def test_a_letter_with_goods_that_does_not_come_out_is_still_stuck(world: World) -> None:
+    # Bolsa cheia: as pedras devolvidas ficam na carta. Não é movimento, e o correio não está limpo.
+    w = world
+    w.browser.vitrine_ok = False
+    await w.runner.tick()
+    await settle(w)
+    letters = [dict(BLESS), dict(STONES_BACK)]
+    mailbox(w, letters, held=("1", "2"))
+    for _ in range(3):
+        w.clock.now = w.runner.state.next_read_at + 1
+        await w.runner.tick()
+        assert not w.runner._mail_clean
+    assert w.runner.state.interval_s == 900 and w.runner.status()["mail_claims"] == 0
+    assert len([m for m in events(w) if "carta que não saiu" in m]) == 1  # não a cada olhada
+    w.clock.now += runner_mod.CANCEL_WARN_S
+    await w.runner.tick()
+    assert len([m for m in events(w) if "carta que não saiu" in m]) == 2
+    # O ouro de uma venda sai, as pedras não: é movimento, mas o correio não está limpo.
+    letters.append({"id": "3", "kind": "market", "gold": "16308765"})
+    w.clock.now = w.runner.state.next_read_at + 1
+    await w.runner.tick()
+    assert w.runner.status()["mail_claims"] == 1 and not w.runner._mail_clean
+
+
+async def test_the_stone_guard_goes_on_saving_with_the_held_letter(keys: World) -> None:
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    mailbox(w, [dict(BLESS)])
+    bag(w, 100)
+    await w.runner.tick()
+    assert guard_kept(w) == 30
+    bag(w, 130)
+    await next_look(w)
+    assert guard_kept(w) == 60
+
+
 # --- cadência (regra 15) ----------------------------------------------------------------------
 
 
