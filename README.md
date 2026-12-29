@@ -513,6 +513,12 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     contra esperar (estudo). O "Trocar" abre o confirm do jogo; o robô só confirma se ele cita os
     mesmos números ("Você recebe … e paga …"), senão cancela. Sem resposta do jogo depois do
     confirm, o ciclo para e o livro não muda.
+  - **Ordem em partes (28/12):** o jogo passou a deixar levar só uma parte da ordem de câmbio. Cada
+    parte entra no livro na hora, e a ordem e o lote seguem abertos com o resto; painel, carteira,
+    motor e trava usam o que ainda está no jogo. Quando ela acaba sem encher, o lote se divide: a
+    parte fecha como vendida ou comprada e só o resto volta. O resto fora de 5/10/15/50 não é
+    repostado (volta ao estoque), e sobra de menos de 5💎 completa a próxima venda
+    (`docs/mercado/plano.md`, "Ordem em partes").
   - **Estudo do mercado (08/12, `study.py`, `study_report.py`):** só coleta, nada age no jogo.
     A cada olhada grava o book em `slots/<n>/study.db`, um arquivo à parte do `market.db`: cada
     ordem da 1ª à última vez vista, o nível de verdade de cada lado e quando sumiu. A cada 10 min

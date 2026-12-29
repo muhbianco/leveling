@@ -108,7 +108,7 @@ com Acais ou Erudhir.
   Ouro" é oferecer ouro por cristal (bid). O preço é por 💎.
 - **O lote sai inteiro.** A contraparte leva a ordem toda: "a ordem só casa com o tamanho exato".
   Por isso as paredes de 100 não competem com lote de 5/10, e um lote de 50 só enche com quem quer
-  50.
+  50. **Mudou em 28/12:** quem aceita pode levar só uma parte (seção da F2, "Ordem em partes").
 - **Garantia.** Cada ordem do book, compra ou venda, prende 1💎 de garantia (`deposit` no
   protocolo).
 - **Sem taxa.** O câmbio não cobra. A vitrine cobra 10% (`sale_fee`).
@@ -1058,6 +1058,29 @@ Cada fase só começa com a anterior aceita.
       registro a que nem a lista nem o Histórico mostram.
     - A mesma recusa de cancelamento da mesma ordem avisa a cada 2 h; a que para as ações da olhada
       avisa sempre.
+  - **Ordem em partes (28/12):** o cliente novo do jogo deixa levar só uma parte da ordem de câmbio,
+    de 1💎 para cima. O resto segue anunciado pelo mesmo preço, e a parte é paga na hora, pelo
+    correio. Formatos em `lab/market-mail-proto.txt`:
+    - `MarketListing.quantity` e `total` são o que resta; `sold_quantity`, `sold_total` e
+      `sold_net`, o que já saiu. No vendido até o fim, o próprio cliente mostra só o que saiu.
+    - `MarketSold.remaining` é o que ainda está na ordem, na unidade de `quantity` (💎 na venda,
+      ouro na compra); 0 = acabou.
+    - Conta do cliente: na venda, quem leva `n`💎 paga `n × total ÷ quantity` arredondado para cima;
+      na compra, recebe arredondado para baixo. As ordens do robô têm preço inteiro por 💎, então a
+      parte e o resto dão conta exata.
+    - **Livro:** cada parte é um fill com o que restava depois dela. A ordem e o lote seguem presos
+      até ela acabar. As partes somam a ordem: fecha como antes. Cancelada ou vencida: o lote se
+      divide, a parte fecha como vendida (espera a recompra) ou comprada (volta ao estoque com o
+      custo dela) e só o resto volta.
+    - **Aviso repetido** não conta: `remaining` só diminui. **Aviso perdido** entra pelo que "Minhas
+      vendas" mostra e, na ordem que sumiu da lista, pelo Histórico. Aviso que não fecha a conta não
+      é gravado: vale a lista da próxima olhada.
+    - **Cancelamento:** procura a linha pelo que resta e só fecha no livro com a lista de depois
+      dele. Trocou uma parte no meio: não reposta, a próxima olhada refaz o plano.
+    - **Motor:** o ouro da parte vendida fica reservado para a recompra dela, que só sai quando a
+      ordem acaba. Resto fora de 5/10/15/50 não é repostado: sai do book quando a ordem precisaria
+      se mexer. Sobra de menos de 5💎 no estoque completa a próxima venda, se tem lucro no preço.
+    - **Preço mudado à mão** ("Baixar preço", novo no jogo): o livro segue o total que a lista mostra.
   - **Pausas (25/12, dono: "temos um timer crescente... isso é decisão minha"):** o ritmo não muda;
     `PauseMeter` só mede. Enquanto o timer não venceu, a espera é dele, mesmo com o mercado
     impedido; o que passa disso é de quem impediu. O intervalo em andamento vai para `meta` de

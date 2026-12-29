@@ -320,6 +320,7 @@ class MarketFeed:
                     fee=model.as_int(s.get("fee")),
                     net=model.as_int(s.get("net")),
                     deposit=model.as_int(s.get("deposit")),
+                    remaining=model.as_int(s.get("remaining")),
                 ),
             )
         if "order" in raw and "order" in raw["order"]:

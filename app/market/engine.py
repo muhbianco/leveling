@@ -34,6 +34,10 @@ Regras do dono (docs/mercado/plano.md, seção 4b):
   estoque, cada um com lucro no preço) e a de 5 por último; a recompra é do tamanho do lote;
 - ordem cruzada (13/12): venda de outro jogador abaixo do lance de verdade (ou lance acima da venda
   de verdade) é tomada pelo "Trocar", até 50💎, 2 por hora e 6 por dia, dentro da faixa da trava;
+- ordem trocada em parte (28/12): a ordem no `Snapshot` é o que ainda está no jogo; o ouro da parte
+  vendida fica guardado para a recompra dela; o resto fora de 5/10/15/50 não é repostado: sai do
+  book e volta ao estoque (a recompra segue, que ela é do tamanho do lote). Sobra de menos de 5💎
+  completa a próxima venda;
 - sem vai e vem (30/11): a escada para na 7ª linha da página 1 e venda nova sem degrau livre não
   entra; ordem recém-postada não se mexe (venda 30 min, compra 10 min); venda só sobe com o degrau
   3% acima e 1 h de book; o mesmo lado e tamanho reposicionado 3 vezes na hora para de correr
@@ -47,7 +51,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any
@@ -92,7 +96,7 @@ PROFIT_REASON = "lucro em cristal: compra com o crédito dos lotes"
 # venda deles custa ~12% a mais por 💎 que o nosso lance (-15 a -17M em 5 dias contra esperar). Só
 # vale a ordem que está do lado errado do book: venda abaixo do lance de verdade (3 em 5 dias, 23💎,
 # +1,4M) ou lance acima da venda de verdade (nenhum em 5 dias). O robô toma pelo "Trocar" do jogo, a
-# ordem inteira (o câmbio não tem taxa nem pedaço), e nunca de amigo nem fora da faixa da trava
+# ordem inteira (o câmbio não tem taxa), e nunca de amigo nem fora da faixa da trava
 # (venda a 1 de ouro é presente entre contas, não mercado).
 TAKE_MAX_DIAMONDS = 50
 TAKE_PER_HOUR = 2
@@ -656,7 +660,8 @@ def rebuy_budget(lot: Lot) -> int:
 
 def reserved_gold(lots: Iterable[Lot], skip: Iterable[int] = ()) -> int:
     """Ouro do giro que já tem dono: a recompra que espera sem ordem (o que a venda rendeu, mais o
-    crédito) e o crédito dos lotes em estoque ou à venda. A recompra postada já prendeu o dela."""
+    crédito), a parte já vendida de uma ordem ainda aberta e o crédito dos lotes em estoque ou à
+    venda. A recompra postada já prendeu o dela."""
     return sum(_reserve_parts(lots, skip))
 
 
@@ -677,15 +682,16 @@ def _reserve_parts(lots: Iterable[Lot], skip: Iterable[int] = ()) -> tuple[int, 
                 proceeds += lot.sale_unit * lot.diamonds
                 credit += lot.credit_gold
         else:
+            proceeds += lot.traded_gold  # a parte vendida é recomprada quando a ordem acabar
             credit += lot.credit_gold
     return proceeds, credit
 
 
 def profit_engaged(lots: Iterable[Lot], orders: Iterable[RobotOrder]) -> int:
-    """Ouro das compras do lucro em cristal abertas (já fora da carteira; o crédito só sai dos
-    lotes quando elas enchem)."""
-    by_id = {lot.id: lot for lot in lots}
-    return sum(o.gold for o in orders if _profit_buy(by_id.get(o.lot_id or -1)))
+    """Ouro das compras do lucro em cristal abertas, com o das partes que já compraram (já fora da
+    carteira; o crédito só sai dos lotes quando elas acabam)."""
+    buys = {lot.id: lot for lot in lots if _profit_buy(lot)}
+    return sum(o.gold + buys[o.lot_id].traded_gold for o in orders if o.lot_id in buys)
 
 
 def _profit_buy(lot: Lot | None) -> bool:
@@ -697,8 +703,9 @@ def _rebuy_quote(
     own: tuple[Side, int, int] | None = None,
 ) -> tuple[int, int]:  # fmt: skip
     """(💎, preço) da recompra do lote perto de `target`: o mesmo cristal que vendeu, com lucro em
-    ouro ou em cristal (13/12; o cristal do lucro sai na ordem própria, `PROFIT_SIZES`)."""
-    size = lot.diamonds
+    ouro ou em cristal (13/12; o cristal do lucro sai na ordem própria, `PROFIT_SIZES`), menos o
+    que a ordem que ela troca já comprou."""
+    size = lot.open_diamonds
     return size, prices.free(Side.BID, size, target, _limit(snap, Side.BID, lot, target), own)
 
 
@@ -842,6 +849,12 @@ def plan(snap: Snapshot) -> Plan:
             # que ficou cara (a isca saiu) e renovar a que vai vencer continuam valendo.
             warring.add((order.side, order.diamonds))
             continue
+        # Resto de uma ordem trocada em parte, fora dos tamanhos do robô (28/12): a trava recusaria
+        # repostar, e a ordem pediria uma vaga de reposição a cada olhada. Sai do book, e o que
+        # sobrou volta a ser vendido (ou o ouro, a comprar) nos tamanhos de sempre.
+        odd = size not in SIZES and not _is_rebuy(lot)
+        if odd and expiring:
+            continue  # vence sozinha em minutos e o resto volta pelo correio
         if repositions >= MAX_REPOSITIONS:
             notes.append("reposições além de 3 ficam para a próxima olhada")
             break
@@ -850,10 +863,21 @@ def plan(snap: Snapshot) -> Plan:
                   else "compra acima do necessário" if overpaid
                   else "venda abaixo do necessário" if cheap
                   else "saiu da página 1")  # fmt: skip
-        actions.append(Action(Kind.CANCEL, order.side, order.diamonds, order.unit, reason,
+        actions.append(Action(Kind.CANCEL, order.side, order.diamonds, order.unit,
+                              f"{reason}; resto de ordem trocada em parte" if odd else reason,
                               lot_id=order.lot_id, listing_id=order.listing_id))  # fmt: skip
+        if odd:
+            prices.release(*own)
+            repositions += 1
+            moved.add(order.listing_id)
+            continue
+        # A compra com ouro novo abre outro lote: o dela some no cancelamento, e o SQLite dá o
+        # número dele ao próximo lote criado na mesma olhada (o livro recusava a repostagem e o
+        # mercado desligava).
+        opens = order.side is Side.BID and _fresh(order, lots)
         actions.append(Action(Kind.POST, order.side, size, target, reason,
-                              lot_id=order.lot_id, pivot=pivot, after=order.listing_id,
+                              lot_id=None if opens else order.lot_id, pivot=pivot,
+                              after=order.listing_id,
                               origin=PROFIT_BUY_ORIGIN if _profit_buy(lot) else None))  # fmt: skip
         if order.side is Side.BID:
             free_gold -= target * size - order.gold
@@ -1237,16 +1261,18 @@ Parts = tuple[tuple[int, int], ...]
 
 
 def _compose(
-    size: int, stock: Sequence[Lot], left: Mapping[int, int], price: int
-) -> tuple[Lot, Parts] | None:
-    """`size`💎 do estoque com lucro a `price` (custo + 1 ≤ preço em cada lote): os lotes mais caros
-    primeiro (como `_sell_lot`), inteiros, o último em parte. Devolve o lote que o motor confere (o
-    primeiro, com o tamanho da venda e o custo médio arredondado para cima: o piso nunca fica abaixo
-    do que o cristal custou) e as partes. None se o estoque com lucro não chega a `size`."""
+    size: int, stock: Sequence[Lot], left: Mapping[int, int], price: int,
+    ahead: Collection[int] = (),
+) -> tuple[Lot, Parts] | None:  # fmt: skip
+    """`size`💎 do estoque com lucro a `price` (custo + 1 ≤ preço em cada lote): os de `ahead` e os
+    lotes mais caros primeiro (como `_sell_lot`), inteiros, o último em parte. Devolve o lote que o
+    motor confere (o primeiro, com o tamanho da venda e o custo médio arredondado para cima: o piso
+    nunca fica abaixo do que o cristal custou) e as partes. None se o estoque com lucro não chega a
+    `size`."""
     pool = sorted(
         (lot for lot in stock
          if left.get(lot.id, 0) > 0 and lot.cost_unit is not None and lot.cost_unit + 1 <= price),
-        key=lambda lot: (-(lot.cost_unit or 0), lot.id),
+        key=lambda lot: (lot.id not in ahead, -(lot.cost_unit or 0), lot.id),
     )  # fmt: skip
     parts: list[tuple[int, int]] = []
     need = size
@@ -1276,10 +1302,17 @@ def _sell_pick(
     """O que vende `size`💎 neste degrau: um lote inteiro com lucro (`_sell_lot`); sem ele, a
     junção de lotes com lucro no topo (13/12: o estoque quase todo em lotes de 5 não fazia venda de
     10 nem de 50); sem ela, o lote que pode pivotar ou o mais barato (fica no piso, travado, como
-    antes). `parts` vazio = um lote só."""
+    antes). `parts` vazio = um lote só.
+
+    Sobra menor que a menor venda (3💎 de uma ordem trocada em parte, 28/12) não sai sozinha e, com
+    um lote inteiro para vender, nunca era escolhida: ela completa a próxima venda."""
     fit = [lot for lot in stock if left[lot.id] >= size]
     quote = competitive_unit(market, Side.ASK, size, snap.friends, bait=snap.knobs.bait_spread)
     if quote is not None:
+        crumbs = {lot.id for lot in stock if lot.diamonds < min(SIZES)}
+        swept = _compose(size, stock, left, quote, crumbs) if crumbs else None
+        if swept is not None and swept[0].id in crumbs:
+            return swept  # sem sobra com lucro, escolhe como sempre
         price = _ladder(quote, rank, cap, snap.knobs.ladder_step)
         if any((lot.cost_unit or 0) + 1 <= price for lot in fit):
             return _sell_lot(snap, market, size, fit, rank, cap, sell_pivots), ()
