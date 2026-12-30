@@ -861,7 +861,7 @@ def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> N
     assert out["log"] == ["aba:dimensional", "no:Observatório do Tempo Quebrado", "auto",
                           "entrar:Observatório do Tempo Quebrado"]  # fmt: skip
     assert out["r"] == {"ok": True, "why": "grupo", "detail": ["Entrar sozinho", ""],
-                        "auto": True}  # fmt: skip
+                        "auto": True, "note": ""}  # fmt: skip
     # Masmorra de chave: a aba MASMORRAS, como antes; nome que não está na aba não clica em nada.
     arg = json.dumps({"name": "Matriarca Tumular", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
     out = _hunts(tmp_path, "", f"({dungeon_ui.ENTER_JS})({arg})")
