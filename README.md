@@ -624,8 +624,18 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     - Só cancela anúncio ou pedido que ele criou (tabela `goods` do livro).
   - `MARKET_MODE=shadow` calcula e registra sem agir; `off` desliga as duas rotinas.
 - **Masmorras:**
-  - Chefe de chave: entra com MAX lutas e sai no "Voltando" (boss morto) ou no Portal Vermelho,
-    e já entra na próxima chave.
+  - Chefe de chave (30/12): entra uma vez com MAX lutas e o jogo emenda uma chave na outra ("Chefe
+    automático · luta 2 de 82"; chefe morto, "Voltando para a cidade em 4 s", a próxima). Antes o
+    keeper saía e entrava de novo a cada chave: 28 s por chave na vaga 4 para uma luta de 11 s.
+    Para no meio (chave desligada, hora da mina) pelo "Parar automático" do jogo, e a luta em
+    andamento termina; o "Sair" no fim da luta travava a entrada seguinte. A janela de resultado do
+    jogo diz por que a série acabou: derrota, ou alguém que saiu ou parou pela tela, desliga a
+    chave; o resto (chaves daquela dificuldade no fim, queda) entra de novo com o que sobrou.
+  - "Pular o Portal Vermelho nas chaves" (opção do jogo, 30/12): é do personagem, guardada no
+    servidor do jogo, com dois botões que mexem na mesma coisa: Auto-Helper → Configurar → Farm, e a
+    tela da masmorra de chave, em cima de "Entrar na masmorra". O keeper liga pela tela da masmorra
+    quando a encontra desligada, avisa nos eventos e não desliga depois. Se um portal abrir mesmo
+    assim, sai e entra de novo.
   - Masmorra em grupo: deixa o auto-masmorra encadear e só sai em Portal Vermelho.
   - Masmorras Dimensionais (aba própria do painel, Nv 351+; 03/12; as seis desde 20/12, dono:
     "ensina o keeper a fazer masmorra dimensional tbm. adiciona essas chaves nas contagens e no

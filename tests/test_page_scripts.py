@@ -739,8 +739,15 @@ const sw = {get checked() { return state.auto; },
             click: () => { log.push('auto'); state.auto = true; }};
 const enter = {disabled: false, innerText: 'Entrar sozinho',
                click: () => log.push('entrar:' + state.selected)};
+// A opção de pular o portal (30/12), só no lado da masmorra de chave.
+const skip = {checked: false, click: () => { log.push('pular'); if (!state.jammed) skip.checked = true; }};
+const skipRow = {innerText: 'Pular o Portal Vermelho nas chaves', querySelector: () => skip};
 const side = {
-  get innerText() { return 'MASMORRA EM GRUPO\\nFENDA I\\n' + state.selected; },
+  get innerText() { return (state.boss ? 'CHEFE DE CHAVE' : 'MASMORRA EM GRUPO') + '\\nFENDA I\\n' + state.selected; },
+  querySelectorAll: (sel) => {
+    if (sel === '.slDgSwitch') return state.old ? [] : [skipRow];
+    throw new Error('seletor inesperado no lado: ' + sel);
+  },
   querySelector: (sel) => {
     if (sel === '.slDgSwitch input[type=checkbox]') return sw;
     if (sel === '.slAtlasEnter') return enter;
@@ -783,6 +790,21 @@ globalThis.document = {
   },
 };
 """
+
+
+def _run(tmp_path: Path, dom: str, script: str) -> dict[str, Any]:
+    assert NODE is not None
+    source = tmp_path / "run.js"
+    source.write_text(
+        f"{dom}\n({script})().then((r) => console.log(JSON.stringify({{r, log}})));\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(source)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
 
 
 def _hunts(tmp_path: Path, setup: str, call: str) -> dict[str, Any]:
@@ -847,6 +869,45 @@ def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> N
     arg = json.dumps({"name": "Cripta Sem Eco", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
     out = _hunts(tmp_path, "", f"({dungeon_ui.ENTER_JS})({arg})")
     assert out["log"] == ["aba:dungeons"] and out["r"] == {"ok": False, "why": "sem_no"}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_a_key_boss_is_entered_with_the_portal_skipped(tmp_path: Path) -> None:
+    arg = json.dumps({"name": "Matriarca Tumular", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
+
+    def enter(setup: str) -> dict[str, Any]:
+        done = "enter.click = () => { log.push('entrar'); state.closed = true; };"
+        return _hunts(tmp_path, "state.boss = true;" + done + setup,
+                      f"({dungeon_ui.ENTER_JS})({arg})")  # fmt: skip
+
+    out = enter("")
+    assert out["log"] == ["aba:dungeons", "no:Matriarca Tumular", "pular", "entrar"]
+    assert (out["r"]["ok"], out["r"]["why"], out["r"]["note"]) == (True, "chefe", "pular_portal")
+    # Já ligada: não mexe (o clique desligaria). Cliente sem o botão, ou clique que não pegou: entra.
+    for setup, log in (("skip.checked = true;", []), ("state.old = true;", []),
+                       ("state.jammed = true;", ["pular"])):  # fmt: skip
+        out = enter(setup)
+        assert out["log"][2:] == [*log, "entrar"] and out["r"]["ok"] and out["r"]["note"] == ""
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_series_is_stopped_by_the_button_of_the_counter(tmp_path: Path) -> None:
+    dom = """
+    const log = [];
+    let on = true;
+    const b = {getBoundingClientRect: () => ({width: on ? 80 : 0}),
+               click: () => { log.push('parar'); if (!globalThis.stuck) setTimeout(() => { on = false; }, 600); }};
+    globalThis.document = {querySelectorAll: (sel) => {
+      if (sel !== '.slHudCountAuto .slHudCountBtn') throw new Error('seletor inesperado: ' + sel);
+      return [b];
+    }};
+    """
+    out = _run(tmp_path, dom, dungeon_ui.STOP_AUTO_JS)
+    assert out == {"r": {"ok": True}, "log": ["parar"]}
+    out = _run(tmp_path, dom + "globalThis.stuck = true;", dungeon_ui.STOP_AUTO_JS)
+    assert out["r"]["why"] == "automatico_ligado"
+    out = _run(tmp_path, dom + "on = false;", dungeon_ui.STOP_AUTO_JS)
+    assert out == {"r": {"ok": False, "why": "sem_automatico"}, "log": []}
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")

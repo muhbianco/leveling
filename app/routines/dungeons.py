@@ -2,8 +2,11 @@
 
 Pedido do dono (29/11): "assim que o boss morrer, sai da dg e já starta uma chave nova", porque no
 fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais de 1 min.
-- Chefe de chave (sozinho): entra com MAX lutas seguidas; quando o HUD mostra "Voltando" (boss
-  morto) ou "Portal Vermelho", sai e entra de novo.
+- Chefe de chave (sozinho): entra com MAX lutas seguidas e a opção do jogo "Pular o Portal Vermelho
+  nas chaves" ligada (30/12), e o jogo emenda uma luta na outra: chefe morto, "Voltando para a
+  cidade em 4 s", a próxima chave. Antes a rotina saía e entrava de novo a cada chave (~16 s por
+  chave além da luta), e o "Sair" que caía junto com a luta seguinte travava a entrada. Portal
+  aberto mesmo assim (a opção não pegou): sai e entra de novo.
 - Masmorra em grupo (Colmeia, Exército…): o "Auto-masmorra" encadeia as corridas sozinho, sem
   portal no meio; só sai se aparecer Portal Vermelho.
 - Saiu da masmorra sem a rotina e ainda há chave = alguém saiu (o dono pela tela remota): a rotina
@@ -22,15 +25,15 @@ fim da masmorra pode nascer um Portal Vermelho que prende o personagem por mais 
   aberta e com o herói no nível dos monstros (a entrada + `DIM_MARGIN`); a chave das outras fica na
   bolsa, o painel mostra quantas e o aviso do fim diz por quê. Portal Vermelho: sai e entra de novo,
   como nas outras em grupo (dono, 20/12: "se tiver portal vermelho, o keeper pula").
-Enquanto gasta chave de chefe, a rotina de mercado fica pausada (as duas usam a mesma tela: a de
-chefe sai e entra a cada luta). Na masmorra em grupo, inclusive nas Dimensionais, o auto-masmorra
-encadeia sozinho e a rotina só olha o HUD: o mercado segue olhando (dono, 03/12: "com o mercado
-funcionando e fazendo masmorra, menos motivo pra eu logar"). Feito na tela em 03/12: mercado e
-correio abertos com o herói dentro da Cripta Sem Eco, corridas em 68-72 s como sem eles. Cada
-olhada do HUD passa pelo lock da tela, para nunca ver (nem fechar pelo Esc) um modal que o mercado
-abriu no meio de um passo dele. Revisão de 03/12: a leitura que abre cada passo também passa pelo
-lock, a pausa volta assim que a rotina vai clicar no fim da masmorra (o mercado que estava na fila
-da tela não entra) e o tempo na fila não conta no prazo da corrida.
+Enquanto gasta chave de chefe, a rotina de mercado fica pausada (a abertura do chefe fecha as
+janelas do jogo a cada luta, e uma ordem ficaria pela metade). Na masmorra em grupo, inclusive nas
+Dimensionais, o auto-masmorra encadeia sozinho e a rotina só olha o HUD: o mercado segue olhando
+(dono, 03/12: "com o mercado funcionando e fazendo masmorra, menos motivo pra eu logar"). Feito na
+tela em 03/12: mercado e correio abertos com o herói dentro da Cripta Sem Eco, corridas em 68-72 s
+como sem eles. Cada olhada do HUD passa pelo lock da tela, para nunca ver (nem fechar pelo Esc) um
+modal que o mercado abriu no meio de um passo dele. Revisão de 03/12: a leitura que abre cada passo
+também passa pelo lock, a pausa volta assim que a rotina vai clicar no fim da masmorra (o mercado
+que estava na fila da tela não entra) e o tempo na fila não conta no prazo da corrida.
 Desde 01/12 toda vaga tem a rotina, mas só uma vaga faz masmorra por vez (`app.routines.turn`): a
 chave ligada primeiro tem a vez, e as outras vagas esperam sem clicar.
 """
@@ -109,6 +112,7 @@ PRIORITY = (
 LAST = "Rei da Ruína"
 
 GATE_CHECK_S = 30.0
+GROUP_HUD = "Auto-masmorra"  # o contador da masmorra em grupo; o de chefe é "Chefe automático"
 FLAG_OFF = "rotina de masmorras desligada no painel"
 # Por que a viagem acabou, nos avisos da volta: o fim normal, ou o dono desligou a chave no meio
 # (30/11: a volta depois de desligar avisava "chaves gastas" com 39 chaves na bolsa).
@@ -134,7 +138,15 @@ MAX_ENTER_FAILS = 3
 # Quanto espera para recarregar (tela remota aberta, jogo sem responder) antes de voltar à caçada.
 RELOAD_WAIT_S = 600.0
 RELOAD_WHY = "a entrada da masmorra travou"
-RUN_RE = re.compile(r"corrida (\d+)")
+RUN_RE = re.compile(r"(?:corrida|luta) (\d+)")
+# Entre duas lutas da série o herói passa pela cidade com o contador no HUD; quanto a próxima pode
+# demorar a começar antes de a rotina voltar a agir.
+NEXT_FIGHT_S = 20.0
+# Chefe morto e o jogo não levou o herói para a cidade (a conta do HUD é de uns 5 s): a rotina sai.
+STAYED_S = 30.0
+# Como a janela "Resultado das lutas automáticas" diz que a série acabou (textos do jogo).
+LEFT_BY_HAND = re.compile(r"Você (saiu da dungeon|parou as lutas)", re.IGNORECASE)
+DEFEATED = re.compile(r"Terminou com uma derrota", re.IGNORECASE)
 # A chave do painel desliga sozinha no fim (30/11), então qualquer chave vale para sair da caçada:
 # não há mais o risco de sair a cada chave que cai na caçada (era o motivo do mínimo de 5).
 MIN_KEYS_TO_LEAVE_HUNT = 1
@@ -305,6 +317,8 @@ class DungeonRunner:
         self._giving_up = False  # não entra nem recarregando: falta só voltar para a caçada
         self._stuck_since: float | None = None  # desde quando espera para poder recarregar
         self._target = ""  # a última entrada pedida (a que só se confirma no passo seguinte)
+        self._skip_told = False  # já avisou que ligou a opção de pular o portal
+        self._fighting = False  # a rotina parou no meio de uma luta de chefe que ela começou
         # Acompanhando uma masmorra em grupo: o auto-masmorra encadeia e a rotina só olha o HUD
         # (03/12). Nesse trecho o mercado não pausa.
         self._hands_off = False
@@ -457,12 +471,19 @@ class DungeonRunner:
             # Já dentro (reinício do keeper no meio, ou o dono entrou): acompanha até o fim.
             self.active = True
             self._fresh_start()  # entrou, afinal
-            kind = "grupo" if "Auto-masmorra" in hud.hud else "chefe"
+            kind = "grupo" if GROUP_HUD in hud.hud else "chefe"
             await self._set("rodando", "acompanhando a masmorra em andamento")
             await self._follow(self._target or self.state.current or "?", kind, None)
             return 1.0
         if hud.in_hunt:
             return await self._from_hunt()
+        if hud.in_dungeon and GROUP_HUD not in hud.hud:
+            # Na cidade entre duas lutas da série (um passo interrompido): a próxima começa sozinha.
+            self.active = True
+            await self._set("rodando", "esperando a próxima luta da série")
+            if await self._wait_hud(lambda s: s.in_hunt, NEXT_FIGHT_S):
+                return 1.0
+            await self._ui.stop_auto()
         async with self._ui_lock:
             opened, nodes = await self._ui.open_dungeons()
             if not opened.ok:
@@ -501,6 +522,11 @@ class DungeonRunner:
             return await self._cannot_enter(target, "cliquei em entrar e o herói ficou onde estava")
         self._fresh_start()
         self._left_told = ""
+        if entered.note == "pular_portal" and not self._skip_told:
+            self._skip_told = True
+            await self._event(
+                "Masmorras: liguei no jogo a opção Pular o Portal Vermelho nas chaves"
+            )
         await self._follow(target.name, entered.why or "chefe", target.keys)
         return 1.0
 
@@ -662,9 +688,10 @@ class DungeonRunner:
 
     async def _wind_down(self, cause: str = TURNED_OFF) -> float | None:
         """A chave foi desligada no painel no meio da viagem (herói tirado da caçada, ou que
-        começou na cidade e gastou chave). Numa masmorra de chefe espera a luta em andamento acabar
-        (a chave dela já foi gasta) e sai; na de grupo sai na hora (o auto-masmorra seguiria
-        gastando chave). Fora, volta para o grupo pelo `_go_back`. None = nada pendente: só para."""
+        começou na cidade e gastou chave). Numa masmorra de chefe para a série e espera a luta em
+        andamento acabar (a chave dela já foi gasta); na de grupo sai na hora (o auto-masmorra
+        seguiria gastando chave). Fora, volta para o grupo pelo `_go_back`. None = nada pendente: só
+        para."""
         await self._load_spot()
         if self._spot is None and not self._spent_from_town:
             return None
@@ -677,21 +704,19 @@ class DungeonRunner:
         hud = await self._hud()
         if hud.afk or hud.modals or hud.in_mine or (hud.in_arena and not hud.in_dungeon):
             return None
-        if hud.in_hunt and not hud.in_dungeon:
+        # Com uma chave só a luta não tem contador: quem sabe que é ela é a rotina.
+        fighting, self._fighting = self._fighting, False
+        if hud.in_hunt and not hud.in_dungeon and not fighting:
             # Já numa caçada (o dono levou o herói): a volta não é mais nossa.
             self._spent_from_town = False
             await self._save_spot(None)
             return None
         self.active = True
-        if hud.in_hunt and hud.in_dungeon:
+        boss = GROUP_HUD not in hud.hud
+        if (hud.in_hunt or boss) and (hud.in_dungeon or fighting):
             await self._set("rodando", f"{cause}: saindo da masmorra para voltar")
-            if "Auto-masmorra" not in hud.hud:
-                deadline = self._clock() + BOSS_TIMEOUT_S
-                while self._clock() < deadline:
-                    hud = await self._hud()
-                    if not hud.in_hunt or "Voltando" in hud.hud or "Portal Vermelho" in hud.hud:
-                        break
-                    await self._sleep(POLL_S)
+            if boss:
+                hud = await self._end_series()
             if hud.in_hunt:
                 left = await self._ui.leave()
                 if not left.ok or not await self._wait_hud(lambda s: not s.in_hunt,
@@ -703,6 +728,22 @@ class DungeonRunner:
                     return GATE_CHECK_S
             await self._event(f"Masmorras: {cause}; saí da masmorra")
         return await self._go_back(self._spot, cause)
+
+    async def _end_series(self) -> HudState:
+        """Para a série de lutas de chefe e espera a que está em andamento acabar: o jogo leva o
+        herói para a cidade sozinho. Sair pelo "Sair" no fim da luta é o que travava a entrada
+        (30/12). Devolve o HUD do fim; ainda na caçada = portal aberto ou passou do prazo."""
+        await self._ui.stop_auto()
+        deadline = self._clock() + BOSS_TIMEOUT_S
+        out = 0
+        while True:
+            hud = await self._hud()
+            # A próxima luta pode ter começado junto com o clique: só vale fora por 3 olhadas.
+            out = 0 if hud.in_hunt else out + 1
+            if out >= 3 or "Portal Vermelho" in hud.hud or self._clock() >= deadline:
+                await self._ui.close_popups(1000)
+                return hud
+            await self._sleep(POLL_S)
 
     async def _finish(self, state: str, reason: str, cause: str = KEYS_SPENT) -> None:
         """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave. Se quem
@@ -738,15 +779,17 @@ class DungeonRunner:
             await asyncio.to_thread(write_json_atomic, self._spot_path, asdict(spot))
 
     async def _follow(self, name: str, kind: str, keys_before: int | None) -> None:
-        """Acompanha a masmorra até sair dela. Chefe: sai no "Voltando"/portal. Grupo: deixa o
-        auto-masmorra encadear e só sai em portal."""
+        """Acompanha a masmorra até sair dela: o jogo encadeia as lutas de chefe e as corridas em
+        grupo sozinho, e a rotina só sai em portal."""
         s = self.state
         s.current, s.kind = name, kind
         # Em grupo o auto-masmorra encadeia sozinho: o mercado segue (`pause_reason`) e cada olhada
         # do HUD espera a vez na tela.
         self._hands_off = kind == "grupo"
+        self._fighting = kind != "grupo"
         try:
-            await self._watch(name, kind, keys_before)
+            if await self._watch(name, kind, keys_before):
+                self._fighting = False
         finally:
             self._hands_off = False
 
@@ -759,8 +802,11 @@ class DungeonRunner:
             waited = self._clock() - asked
             return await self._hud(), waited
 
-    async def _watch(self, name: str, kind: str, keys_before: int | None) -> None:
+    async def _watch(self, name: str, kind: str, keys_before: int | None) -> bool:
+        """Até a masmorra acabar (True) ou a rotina ter de parar no meio dela (False)."""
         s = self.state
+        boss = kind != "grupo"
+        won_at: float | None = None  # o chefe desta luta morreu ("Voltando para a cidade em 4 s")
         started = run_started = self._clock()
         stones_before = self._feed.view.materials.get(model.STONE)
         last_run: str | None = None
@@ -772,56 +818,73 @@ class DungeonRunner:
         while True:
             if not self._flags.flags.dungeons:
                 await self._stop(FLAG_OFF)  # a volta é no `_wind_down` do próximo tick
-                return
+                return False
             if self._busy_with() is not None:
                 # A vez da mina: a saída é no `_wind_down` do próximo tick, com o `active` ainda
                 # de pé (a mina não entra com o herói na masmorra).
                 await self._set("esperando", f"{MINE_TURN}: saindo da masmorra")
-                return
+                return False
             hud, waited = await self._look()
             blind += waited
             s.hud = hud.hud
             now = self._clock()
             if hud.afk:
                 await self._stop("o jogo perguntou se está aí (AFK): o robô não responde")
-                return
+                return False
             if hud.modals:
                 await self._stop(f"modal aberto no jogo: {'; '.join(hud.modals)}")
-                return
+                return False
             if "Portal Vermelho" in hud.hud:
                 s.portals += 1
                 await self._leave_and_record(name, "portal", now - run_started, keys_before,
                                              stones_before)  # fmt: skip
-                return
-            if kind != "grupo" and "Voltando" in hud.hud:
-                await self._leave_and_record(name, "ok", now - run_started, keys_before,
-                                             stones_before)  # fmt: skip
-                return
+                return True
             match = RUN_RE.search(hud.hud)
             if match and match.group(1) != last_run:
-                if last_run is not None:  # uma corrida em grupo terminou e a próxima começou
+                if last_run is not None:  # uma corrida (ou luta) terminou e a próxima começou
                     # A olhada pode ter esperado o mercado e pulado um número: conta todas.
                     runs = max(1, int(match.group(1)) - int(last_run))
+                    ended = won_at if won_at is not None and runs == 1 else now
                     for _ in range(runs):
-                        await self._record(name, "ok", (now - run_started) / runs, None,
+                        await self._record(name, "ok", (ended - run_started) / runs, keys_before,
                                            stones_before, "")  # fmt: skip
+                        keys_before = None if keys_before is None else keys_before - 1
                         stones_before = self._feed.view.materials.get(model.STONE)
-                last_run, run_started, blind = match.group(1), now, 0.0
-            if not hud.in_hunt:
+                last_run, run_started, blind, won_at = match.group(1), now, 0.0, None
+            if boss and won_at is None and "Voltando" in hud.hud:
+                won_at = now
+            # Entre duas lutas da série o herói passa pela cidade, com o contador ainda no HUD.
+            if not hud.in_hunt and not (boss and hud.in_dungeon):
                 out_since = out_since or now
                 if now - out_since >= OUT_GRACE_S:
-                    await self._outside(name, now - run_started, stones_before)
-                    return
+                    seconds = (won_at or now) - run_started
+                    if boss:
+                        await self._series_over(name, seconds, won_at is not None, keys_before,
+                                                stones_before)  # fmt: skip
+                    else:
+                        await self._outside(name, seconds, stones_before)
+                    return True
             else:
                 out_since = None
+            if won_at is not None and now - won_at > STAYED_S:
+                await self._ui.stop_auto()
+                if hud.in_hunt:
+                    await self._leave_and_record(name, "ok", won_at - run_started, keys_before,
+                                                 stones_before)  # fmt: skip
+                else:  # na cidade, com o contador, e a próxima luta não começou
+                    await self._series_over(name, won_at - run_started, True, keys_before,
+                                            stones_before, stopped=True)  # fmt: skip
+                return True
             if now - run_started - blind > timeout:
                 await self._event(f"Masmorras: {name} passou de {int(timeout)} s; saindo")
+                if boss:
+                    await self._ui.stop_auto()
                 await self._leave_and_record(name, "lenta", now - run_started, keys_before,
                                              stones_before)  # fmt: skip
-                return
+                return True
             if now - started > 4 * 3600:
                 await self._stop(f"{name}: mais de 4 h na mesma masmorra")
-                return
+                return False
             await self._sleep(POLL_S)
 
     async def _leave_and_record(
@@ -837,8 +900,36 @@ class DungeonRunner:
         await self._record(name, outcome, seconds, keys_before, stones_before,
                            " ## ".join(loot.detail))  # fmt: skip
 
+    async def _series_over(
+        self, name: str, seconds: float, won: bool, keys_before: int | None,
+        stones_before: int | None, stopped: bool = False,
+    ) -> None:  # fmt: skip
+        """A série de lutas de chefe acabou e o herói está na cidade. O jogo diz por quê na janela
+        de resultado: fim das chaves (ou das chaves daquela dificuldade), queda, reinício: a rotina
+        segue com o que houver na bolsa. Derrota, ou alguém que saiu ou parou a série pela tela:
+        desliga a rotina. `stopped` = quem parou a série foi a própria rotina."""
+        async with self._ui_lock:
+            loot = await self._ui.close_popups()
+            opened, nodes = await self._ui.open_dungeons()
+            await self._ui.close_panel()
+        left = next((n.keys for n in nodes if n.name == name), 0) if opened.ok else 0
+        said = " ## ".join(loot.detail)
+        await self._record(name, "ok" if won else "fim", seconds, keys_before, stones_before, said)
+        logger.info("dungeons: %s series over, %s keys left (%s)", name, left, said[:160])
+        if left <= 0 or stopped:
+            return
+        by_hand = LEFT_BY_HAND.search(said) or (not said and self._slot.viewers > 0)
+        if by_hand or DEFEATED.search(said):
+            await self._flags.set(dungeons=False)
+            self.active = False
+            await self._set("parado", f"saíram de {name} com {left} chaves sobrando" if by_hand
+                            else f"o herói perdeu a luta de {name}")  # fmt: skip
+            what = f"alguém saiu de {name}" if by_hand else f"o herói perdeu a luta de {name}"
+            await self._event(f"Masmorras: {what} com {left} chaves sobrando; "
+                              "rotina de masmorras desligada")  # fmt: skip
+
     async def _outside(self, name: str, seconds: float, stones_before: int | None) -> None:
-        """Fora da masmorra sem a rotina ter saído: acabou a chave (normal no grupo) ou alguém
+        """Fora da masmorra em grupo sem a rotina ter saído: acabou a chave (o normal) ou alguém
         saiu. Com chave sobrando, desliga a rotina."""
         async with self._ui_lock:
             # Fim do auto-masmorra: a rotina volta a clicar (conferir as chaves, a próxima masmorra

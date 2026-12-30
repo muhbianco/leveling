@@ -4,9 +4,15 @@ Tumular e 20/20 Matriarca Naga sem perder chave).
 
 Seletores: painel `.slWin.slPanel-hunts` (dock AVENTURA → Caçadas), aba `MASMORRAS`, nós
 `button.slDgNode` ("chaves | Nv X | Nome"), lado `.slAtlasSide` com `.slNumMax` (lutas seguidas),
-`.slNumInput` e `.slAtlasEnter`; HUD `.slHudCounts` ("Chefe automático · luta 1 de 20", "Voltando",
-"Portal Vermelho", "Auto-masmorra · corrida 4"); sair `.slHudQbLeave` + modal "Sair da caçada";
-recompensas `.slHudPopup` com FECHAR.
+`.slNumInput` e `.slAtlasEnter`; HUD `.slHudCounts` ("Chefe automático · luta 1 de 20", "Voltando
+para a cidade em 4 s", "Portal Vermelho", "Auto-masmorra · corrida 4") com o botão "Parar
+automático" (`.slHudCountBtn`); sair `.slHudQbLeave` + modal "Sair da caçada"; recompensas
+`.slHudPopup` com FECHAR.
+
+"Pular o Portal Vermelho nas chaves" (30/12, dono: "o jogo tbm colocou uma toogle nativa para pular
+os portais"): uma opção só, do personagem (`automation.skipKeyRedPortal`, guardada no servidor), com
+dois botões: no Auto-Helper (Configurar → Farm) e no lado da masmorra de chave (`.slDgSwitch`, em
+cima de "Entrar na masmorra"). O keeper usa o da masmorra, a tela em que ele já está.
 
 Abas do painel (`button.slTab[data-tab]`, vistas na tela em 03/12): `hunts`, `dungeons`, `rift` e
 `dimensional`; a aberta tem `.slTabOn` e o painel lembra a última. As Masmorras Dimensionais
@@ -292,6 +298,19 @@ ENTER_JS = (
     if (sw && !sw.checked) { sw.click(); await sl(300); }
     auto = sw ? sw.checked : null;
   }
+  // Chefe de chave: com a opção ligada o portal nunca abre e a série emenda uma chave na outra. O
+  // clique já grava no jogo. Sem o botão (cliente antigo), segue: o portal que abrir é pulado.
+  let note = '';
+  if (!group) {
+    const skip = [...side.querySelectorAll('.slDgSwitch')]
+      .find((x) => /Portal Vermelho/i.test(x.innerText || ''));
+    const box = skip && skip.querySelector('input[type=checkbox]');
+    if (box && !box.checked) {
+      box.click();
+      await sl(600);
+      note = box.checked ? 'pular_portal' : '';
+    }
+  }
   const max = side.querySelector('.slNumMax');
   if (max) { max.click(); await sl(400); }
   const input = side.querySelector('.slNumInput');
@@ -328,9 +347,25 @@ ENTER_JS = (
   const modals = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText))
     .map((m) => (m.innerText || '').slice(0, 60).replace(/\\n/g, ' '));
-  return {ok: true, why: group ? 'grupo' : 'chefe', detail: [label, n, ...modals], auto};
+  return {ok: true, why: group ? 'grupo' : 'chefe', detail: [label, n, ...modals], auto, note};
 }"""
 )
+
+# "Parar automático" do HUD: a luta em andamento segue até o fim e nenhuma outra começa. O mesmo
+# botão para a série de chefe e para o auto-masmorra; sem pergunta (`stopBossAuto`, app-core).
+STOP_AUTO_JS = """async () => {
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const find = () => [...document.querySelectorAll('.slHudCountAuto .slHudCountBtn')].find(vis);
+  const b = find();
+  if (!b) return {ok: false, why: 'sem_automatico'};
+  b.click();
+  for (let i = 0; i < 12; i += 1) {
+    await sl(250);
+    if (!find()) return {ok: true};
+  }
+  return {ok: false, why: 'automatico_ligado'};
+}"""
 
 # Botão do painel do grupo no HUD ("Ir para a caçada do grupo"), visto na tela em 29/11. No bundle
 # (17/12) é o `.slPdmGo` do medidor de dano do grupo, e só aparece para quem NÃO é o líder, com o
@@ -478,6 +513,8 @@ class Result:
     ok: bool
     why: str = ""
     detail: tuple[str, ...] = field(default_factory=tuple)
+    # O que o passo mudou no jogo além do pedido (`pular_portal` = ligou a opção de pular o portal).
+    note: str = ""
 
 
 def _result(raw: Any) -> Result:
@@ -485,7 +522,8 @@ def _result(raw: Any) -> Result:
         return Result(False, "resposta_invalida")
     detail = raw.get("detail")
     items = tuple(str(d) for d in detail) if isinstance(detail, list) else ()
-    return Result(bool(raw.get("ok")), str(raw.get("why") or ""), items)
+    return Result(bool(raw.get("ok")), str(raw.get("why") or ""), items,
+                  str(raw.get("note") or ""))  # fmt: skip
 
 
 class DungeonUI:
@@ -552,6 +590,9 @@ class DungeonUI:
     async def enter(self, name: str, tab: str = TAB_DUNGEONS) -> Result:
         arg = {"name": name, "tab": tab, "benign": BENIGN_MODALS}
         return _result(await self._page.evaluate(ENTER_JS, arg))
+
+    async def stop_auto(self) -> Result:
+        return _result(await self._page.evaluate(STOP_AUTO_JS))
 
     async def close_panel(self) -> Result:
         return _result(await self._page.evaluate(CLOSE_PANEL_JS))

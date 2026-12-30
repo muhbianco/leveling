@@ -51,14 +51,30 @@ class FakeSlot:
 
 @dataclass
 class Game:
-    """O jogo de mentira: cada chave de chefe dura `fight_s`; no fim o HUD mostra "Voltando" (ou
-    o Portal Vermelho, quando `portal`); em grupo, o auto-masmorra encadeia `group_runs`."""
+    """O jogo de mentira. Chefe de chave (30/12, a série do jogo): cada luta dura `fight_s`, o HUD
+    conta `exit_s` ("Voltando para a cidade") ou fica no Portal Vermelho (`portal_on`), o herói
+    passa `town_s` na cidade e a próxima começa sozinha, até o fim das lutas pedidas. Em grupo, o
+    auto-masmorra encadeia `runs_left`."""
 
     clock: Clock
     feed: MarketFeed
     keys: dict[str, int]
     group: frozenset[str] = frozenset()
     fight_s: float = 40.0
+    exit_s: float = 5.0
+    town_s: float = 2.0
+    # Uma por chave de chefe gasta, com a masmorra; a série em andamento e a opção do jogo de pular
+    # o portal (`skip_portal`; None = cliente sem o botão).
+    fights: list[str] = field(default_factory=list)
+    run: int = 0
+    total: int = 0
+    stopped: bool = False
+    won: int = 0
+    result: str = ""
+    skip_portal: bool | None = True
+    # A série que o jogo não continua (fica o contador e o herói na cidade) e o herói que não volta.
+    stalls: bool = False
+    stays: bool = False
     portal_on: set[int] = field(default_factory=set)
     afk: bool = False
     # Luta do Coliseu (html.twBattle): o HUD some.
@@ -113,12 +129,43 @@ class Game:
     # Entrou, mas a entrada foi lida como recusa (um aviso vermelho de outra coisa).
     misread: bool = False
 
+    def boss_hud(self) -> tuple[bool, str]:
+        """A série de lutas de chefe até agora: (na luta, o texto do HUD)."""
+        while True:
+            elapsed = self.clock.now - self.since
+            count = (f"Chefe automático · luta {self.run} de {self.total} | Parar automático"
+                     if self.total > 1 and not self.stopped else "")  # fmt: skip
+            if elapsed < self.fight_s:
+                return True, count
+            if self.won < len(self.fights):
+                self.won = len(self.fights)
+                self.feed.view.materials[model.STONE] = (
+                    self.feed.view.materials.get(model.STONE, 0) + 1
+                )
+            if len(self.fights) in self.portal_on:
+                return True, f"{count} | Portal Vermelho · 2x EXP e ouro · 280 s"
+            if self.stays or elapsed < self.fight_s + self.exit_s:
+                return True, f"{count} | Voltando para a cidade em 4 s"
+            assert self.current is not None
+            if self.stopped or self.run >= self.total or self.keys[self.current] <= 0:
+                self.current = None
+                self.result = ("Você parou as lutas automáticas." if self.stopped
+                               else "Todas as lutas pedidas foram feitas.")  # fmt: skip
+                return False, ""
+            if self.stalls or elapsed < self.fight_s + self.exit_s + self.town_s:
+                return False, count
+            self.since += self.fight_s + self.exit_s + self.town_s
+            self.run += 1
+            self.keys[self.current] -= 1
+            self.fights.append(self.current)
+
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
             return False, ""
         elapsed = self.clock.now - self.since
         if self.left_by_owner_at is not None and self.clock.now >= self.left_by_owner_at:
             self.current = None
+            self.result = "Você saiu da dungeon."
             return False, ""
         if self.current in self.group or self.current in self.dimensional:
             run = int(elapsed // self.fight_s)
@@ -128,11 +175,7 @@ class Game:
                 self.current = None  # acabaram as chaves: o jogo tira o personagem
                 return False, ""
             return True, f"Auto-masmorra · corrida {run + 1}"
-        if elapsed < self.fight_s:
-            return True, "Chefe automático · luta 1 de 20"
-        if len(self.entered) in self.portal_on:
-            return True, "Portal Vermelho"
-        return True, "Voltando"
+        return self.boss_hud()
 
     async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if script == dui.STATE_JS:
@@ -144,7 +187,8 @@ class Game:
             return {"afk": self.afk, "modals": list(self.modals),
                     "hud": "" if self.lost_counter else hud,
                     "inHunt": in_hunt and not self.mining,
-                    "inDg": inside and not self.lost_counter, "arena": self.arena,
+                    "inDg": "automático" in hud or "Auto-masmorra" in hud
+                    if not self.lost_counter else False, "arena": self.arena,
                     "inMine": self.mining}  # fmt: skip
         if script == dui.CLOSE_MODALS_JS:
             self.calls.append("close-modals")
@@ -199,10 +243,22 @@ class Game:
             if grouped:
                 self.runs_left, self.keys[name] = self.keys[name], 0
             else:
+                self.run, self.total, self.stopped = 1, self.keys[name], False
                 self.keys[name] -= 1
+                self.fights.append(name)
+            note = ""
+            if not grouped and self.skip_portal is False:
+                self.skip_portal, note = True, "pular_portal"
             if self.misread:
                 return {"ok": False, "why": "recusado", "detail": ["Fulano saiu do grupo."]}
-            return {"ok": True, "why": "grupo" if grouped else "chefe", "detail": ["Entrar", "1"]}
+            return {"ok": True, "why": "grupo" if grouped else "chefe",
+                    "detail": ["Entrar", "1"], "note": note}  # fmt: skip
+        if script == dui.STOP_AUTO_JS:
+            self.calls.append("stop-auto")
+            if "automático" not in self.hud()[1]:
+                return {"ok": False, "why": "sem_automatico"}
+            self.stopped = True
+            return {"ok": True}
         if script == dui.LEAVE_JS:
             if self.leave_refused:
                 self.calls.append("leave-refused")
@@ -216,17 +272,17 @@ class Game:
                 self.hunting = None
                 return {"ok": True}
             self.calls.append("leave")
-            if self.current is not None and self.current not in self.group:
-                self.feed.view.materials[model.STONE] = (
-                    self.feed.view.materials.get(model.STONE, 0) + 1
-                )
+            if self.current is None:
+                return {"ok": False, "why": "sem_sair"}
+            self.result = "Você saiu da dungeon."
             if self.current in self.group or self.current in self.dimensional:
                 done = min(self.runs_left, int((self.clock.now - self.since) // self.fight_s))
                 self.keys[self.current] += self.runs_left - done
             self.current = None
             return {"ok": True}
         if script == dui.POPUPS_JS:
-            return {"ok": True, "detail": ["Pedra de Encantamento x1"]}
+            said, self.result = self.result, ""
+            return {"ok": True, "detail": [f"RESULTADO | {said}"] if said else []}
         if script == dui.CLOSE_PANEL_JS:
             self.calls.append("close")
             return {"ok": True}
@@ -308,11 +364,16 @@ def test_order_puts_stone_keys_first_and_the_ruin_king_last() -> None:
     ]  # fmt: skip
 
 
-async def test_spends_every_key_leaving_as_soon_as_the_boss_dies(make: Any) -> None:
+async def test_one_entry_spends_every_key_and_the_game_chains_the_fights(make: Any) -> None:
+    # 30/12: até aqui a rotina saía no "Voltando" e entrava de novo, 16 s a mais por chave.
     w = make({"Colmeia Rubra": 0, "Ogro Tirano": 2, "Rei da Ruína": 1})
+    began = w.clock.now
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano", "Rei da Ruína"]
-    assert w.game.calls.count("leave") == 3
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano", "Rei da Ruína"]
+    assert w.game.entered == ["Ogro Tirano", "Rei da Ruína"]
+    assert "leave" not in w.game.calls and "stop-auto" not in w.game.calls
+    assert w.clock.now - began < 3 * 47 + 30
+    assert [r["keys_before"] for r in reversed(w.ledger.runs())] == [2, 1, 1]
     assert w.runner.state.state == "sem chaves" and not w.runner.active
     # Dono, 30/11: a chave é "gaste todas agora"; acabaram, ela desliga sozinha.
     assert not w.flags.flags.dungeons and "rotina desligada" in w.runner.state.reason
@@ -320,15 +381,115 @@ async def test_spends_every_key_leaving_as_soon_as_the_boss_dies(make: Any) -> N
     assert w.runner.state.stones == 3
     runs = w.ledger.runs()
     assert [r["outcome"] for r in runs] == ["ok", "ok", "ok"]
-    # Cada luta: sai no "Voltando", logo depois dos 40 s do chefe (não espera o portal).
+    # O tempo de cada uma é o da luta: até o "Voltando", sem a conta e a cidade.
     assert all(40 <= r["seconds"] <= 42 for r in runs)
 
 
 async def test_red_portal_is_skipped(make: Any) -> None:
-    w = make({"Ogro Tirano": 2}, portal_on={1})
+    # A opção do jogo não pegou (ou o cliente não a tem): portal aberto, sai e entra de novo.
+    w = make({"Ogro Tirano": 4}, portal_on={2}, skip_portal=None)
     await run_until_idle(w)
-    assert [r["outcome"] for r in reversed(w.ledger.runs())] == ["portal", "ok"]
-    assert w.runner.state.portals == 1
+    assert [r["outcome"] for r in reversed(w.ledger.runs())] == ["ok", "portal", "ok", "ok"]
+    assert w.runner.state.portals == 1 and w.game.calls.count("leave") == 1
+    assert w.game.entered == ["Ogro Tirano"] * 2 and w.game.keys == {"Ogro Tirano": 0}
+
+
+async def test_the_option_that_skips_the_portal_is_turned_on_once(make: Any) -> None:
+    w = make({"Ogro Tirano": 2, "Rei da Ruína": 2}, skip_portal=False)
+    await run_until_idle(w)
+    assert w.game.skip_portal is True and "leave" not in w.game.calls
+    assert sum("Pular o Portal Vermelho" in e for e in events(w)) == 1
+
+
+async def test_an_option_the_game_does_not_keep_is_told_only_once(make: Any) -> None:
+    w = make({"Ogro Tirano": 3}, skip_portal=False, portal_on={1, 2, 3})
+    original = w.game.evaluate
+
+    async def forgets(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        out = await original(script, arg, wait_s)
+        w.game.skip_portal = False
+        return out
+
+    w.game.evaluate = forgets  # type: ignore[method-assign]
+    await run_until_idle(w)
+    assert w.runner.state.portals == 3 and w.game.keys == {"Ogro Tirano": 0}
+    assert sum("Pular o Portal Vermelho" in e for e in events(w)) == 1
+
+
+async def test_the_series_the_game_ends_early_is_started_again(make: Any) -> None:
+    # "Acabaram as chaves para a dificuldade da luta": sobram chaves de outra dificuldade.
+    w = make({"Ogro Tirano": 5})
+    original = w.game.evaluate
+
+    async def short(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        out = await original(script, arg, wait_s)
+        if script == dui.ENTER_JS and len(w.game.entered) == 1:
+            w.game.total = 2
+        if script == dui.POPUPS_JS and out["detail"] and len(w.game.entered) == 1:
+            out["detail"] = ["RESULTADO | Acabaram as chaves para a dificuldade da luta."]
+        return out
+
+    w.game.evaluate = short  # type: ignore[method-assign]
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano"] * 2 and len(w.game.fights) == 5
+    assert not any("alguém saiu" in e for e in events(w))
+
+
+@pytest.mark.parametrize(
+    ("said", "told"),
+    [("Você saiu da dungeon.", "alguém saiu de Ogro Tirano com 3 chaves"),
+     ("Você parou as lutas automáticas.", "alguém saiu de Ogro Tirano com 3 chaves"),
+     ("Terminou com uma derrota.", "o herói perdeu a luta de Ogro Tirano com 3 chaves")],
+)  # fmt: skip
+async def test_a_series_someone_ended_or_lost_turns_the_routine_off(
+    make: Any, said: str, told: str
+) -> None:
+    w = make({"Ogro Tirano": 5})
+    original = w.game.evaluate
+
+    async def ended(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == dui.STATE_JS and len(w.game.fights) == 2:
+            w.game.current, w.game.result = None, said
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = ended  # type: ignore[method-assign]
+    await run_until_idle(w)
+    assert not w.flags.flags.dungeons and any(told in e for e in events(w))
+    assert w.game.entered == ["Ogro Tirano"]
+
+
+async def test_a_series_that_stalls_in_town_is_stopped_and_started_again(make: Any) -> None:
+    w = make({"Ogro Tirano": 3}, stalls=True)
+    began = w.clock.now
+    await run_until_idle(w)
+    assert w.game.entered == ["Ogro Tirano"] * 3 and w.game.keys == {"Ogro Tirano": 0}
+    assert w.game.calls.count("stop-auto") == 2 and "leave" not in w.game.calls
+    assert w.clock.now - began < 3 * 90
+    assert not any("alguém saiu" in e for e in events(w))
+
+
+async def test_a_hero_the_game_does_not_take_back_to_town_leaves_by_himself(make: Any) -> None:
+    w = make({"Ogro Tirano": 2}, stays=True)
+    await run_until_idle(w)
+    assert w.game.calls.count("leave") == 2 and w.game.keys == {"Ogro Tirano": 0}
+    assert [r["outcome"] for r in w.ledger.runs()] == ["ok", "ok"]
+
+
+async def test_a_step_interrupted_between_two_fights_waits_for_the_next(make: Any) -> None:
+    w = make({"Ogro Tirano": 3})
+    original = w.game.evaluate
+    failed: list[bool] = []
+
+    async def glitch(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        out = await original(script, arg, wait_s)
+        if script == dui.STATE_JS and out["inDg"] and not out["inHunt"] and not failed:
+            failed.append(True)
+            raise TimeoutError
+        return out
+
+    w.game.evaluate = glitch  # type: ignore[method-assign]
+    await run_until_idle(w)
+    assert failed and w.game.entered == ["Ogro Tirano"] and len(w.game.fights) == 3
 
 
 async def test_market_is_paused_while_keys_are_being_spent(make: Any) -> None:
@@ -660,14 +821,14 @@ async def test_another_slot_with_the_turn_keeps_this_one_waiting(make: Any) -> N
     assert w.flags.flags.dungeons  # a chave fica ligada: a vez chega quando a outra desligar
     holder[0] = None
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano"]
 
 
 async def test_other_slots_spend_keys_of_any_hunter(make: Any) -> None:
     # Vaga sem mercado: a chave é do jogador da vaga, sem a lista MARKET_GAME_USERS.
     w = make({"Ogro Tirano": 1}, hunter="outro", runner_opts={"listed_hunter": False})
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano"]
+    assert w.game.fights == ["Ogro Tirano"]
     # Na vaga do mercado a lista continua valendo.
     listed = make({"Ogro Tirano": 1}, hunter="outro")
     await listed.runner.tick()
@@ -675,11 +836,13 @@ async def test_other_slots_spend_keys_of_any_hunter(make: Any) -> None:
 
 
 async def test_restart_inside_a_dungeon_follows_it_to_the_end(make: Any) -> None:
+    # A série que já estava em andamento (o dono entrou pela tela): acompanha sem entrar de novo.
     w = make({"Ogro Tirano": 1})
-    w.game.current, w.game.since = "Ogro Tirano", w.clock.now - 10  # keeper voltou no meio
+    w.game.current, w.game.since = "Ogro Tirano", w.clock.now - 10
+    w.game.run, w.game.total = 1, 2
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano"]  # acompanhou a luta e depois gastou a que sobrou
-    assert w.game.calls.count("leave") == 2
+    assert w.game.fights == ["Ogro Tirano"] and w.game.entered == []
+    assert "leave" not in w.game.calls and w.game.keys == {"Ogro Tirano": 0}
 
 
 async def test_a_hunt_is_not_a_dungeon_keys_are_spent_and_the_character_goes_back(
@@ -692,7 +855,7 @@ async def test_a_hunt_is_not_a_dungeon_keys_are_spent_and_the_character_goes_bac
     await run_until_idle(w)
     assert w.game.calls[:3] == ["open", "spot", "close"]
     assert w.game.calls[3] == "leave-hunt"
-    assert w.game.entered == ["Ogro Tirano"] * 5
+    assert w.game.fights == ["Ogro Tirano"] * 5
     assert w.game.calls[-3:] == ["group-hunt", "return:op-arauto:d3", "close"]
     assert w.game.hunting == "op-arauto"
     assert w.runner.state.state == "caçando" and not w.runner.active
@@ -708,7 +871,7 @@ async def test_any_key_takes_the_hero_out_of_the_hunt_and_back(make: Any) -> Non
     w = make({"Ogro Tirano": 2, "Rei da Ruína": 2}, hunting="op-arauto")
     await run_until_idle(w)
     assert "leave-hunt" in w.game.calls
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano", "Rei da Ruína", "Rei da Ruína"]
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano", "Rei da Ruína", "Rei da Ruína"]
     assert w.game.hunting == "op-arauto"
     assert not w.flags.flags.dungeons and w.runner.pause_reason() is None
 
@@ -726,7 +889,7 @@ async def test_no_keys_while_hunting_turns_off_and_keeps_hunting(make: Any) -> N
 async def test_with_the_party_the_way_back_is_the_party_button(make: Any) -> None:
     w = make({"Ogro Tirano": 5}, hunting="op-arauto", party_hunt="op-arauto")
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano"] * 5
+    assert w.game.fights == ["Ogro Tirano"] * 5
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-arauto"
     assert not [c for c in w.game.calls if c.startswith("return:")]
     assert any("voltei para a caçada do grupo" in m for m in events(w))
@@ -739,7 +902,7 @@ async def test_a_hunt_outside_the_atlas_is_left_too_and_the_party_brings_him_bac
     # não saiu. Dono: "o robô precisa ser onipotente"; no fim, volta pelo botão do grupo.
     w = make({"Ogro Tirano": 9}, hunting="op-fenda", spot_ok=False, party_hunt="op-fenda")
     await run_until_idle(w)
-    assert "leave-hunt" in w.game.calls and w.game.entered == ["Ogro Tirano"] * 9
+    assert "leave-hunt" in w.game.calls and w.game.fights == ["Ogro Tirano"] * 9
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-fenda"
     assert w.runner.state.state == "caçando" and not w.runner.active
     assert not (w.dir / "hunt-return.json").exists()
@@ -758,8 +921,7 @@ async def test_outside_the_atlas_without_a_party_gives_up_after_three_tries(make
 
 async def test_the_way_back_survives_a_restart(make: Any) -> None:
     w = make({"Ogro Tirano": 6}, hunting="op-arauto")
-    for _ in range(3):  # sai da caçada e entra na 1ª masmorra
-        await w.runner.tick()
+    await w.runner.tick()  # sai da caçada
     spot = w.dir / "hunt-return.json"
     assert '"op-arauto"' in spot.read_text(encoding="utf-8")
     assert w.runner.status()["return_to"] == "caçada Arauto · op-arauto"
@@ -777,8 +939,7 @@ async def test_the_leader_goes_back_to_the_fenda_without_the_party_button(make: 
     # "Ir para a caçada do grupo" e a Fenda não era lida: ficava na cidade. Agora o destino
     # guarda a aba da Fenda e a volta entra por ela.
     w = make({"Ogro Tirano": 2}, hunting="op-fenda", spot_tab="rift")
-    for _ in range(3):  # sai da caçada e entra na 1ª masmorra
-        await w.runner.tick()
+    await w.runner.tick()  # sai da caçada
     saved = json.loads((w.dir / "hunt-return.json").read_text(encoding="utf-8"))
     assert saved["op"] == "op-fenda" and saved["tab"] == "rift"
     assert w.runner.status()["return_to"] == "Fenda Arauto · op-fenda"
@@ -802,7 +963,7 @@ async def test_keys_spent_from_town_end_in_the_party_hunt(make: Any) -> None:
     # sozinho. Sem caçada guardada, vai para a do grupo pelo botão do HUD.
     w = make({"Ogro Tirano": 2}, party_hunt="op-grupo")
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano"] * 2
+    assert w.game.fights == ["Ogro Tirano"] * 2
     assert w.game.calls[-1] == "group-hunt" and w.game.hunting == "op-grupo"
     assert w.runner.state.state == "caçando"
     assert any("voltei para a caçada do grupo" in m for m in events(w))
@@ -836,7 +997,7 @@ async def test_turning_off_mid_boss_ends_the_fight_and_goes_back_to_the_party(ma
     original = w.game.evaluate
 
     async def owner_turns_off(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
-        if (script == dui.STATE_JS and w.game.current is not None and len(w.game.entered) == 2
+        if (script == dui.STATE_JS and w.game.current is not None and len(w.game.fights) == 2
                 and w.clock.now - w.game.since > 10):  # fmt: skip
             await w.flags.set(dungeons=False)
         return await original(script, arg, wait_s)
@@ -845,7 +1006,7 @@ async def test_turning_off_mid_boss_ends_the_fight_and_goes_back_to_the_party(ma
     await run_until_idle(w, ticks=80)
     assert w.runner.state.state == "parado"  # viu a chave desligada no meio da luta
     await run_until_idle(w)  # o tick seguinte termina a viagem
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano"]
     assert w.game.keys["Ogro Tirano"] == 3  # a 2ª luta terminou; as outras ficaram
     assert w.game.current is None and w.game.hunting == "op-fenda"
     assert w.game.calls[-1] == "group-hunt"
@@ -899,7 +1060,7 @@ async def test_the_coliseum_summary_is_closed_and_the_keys_are_spent(make: Any) 
     w = make({"Ogro Tirano": 2}, hunting="op-arauto", modals=[COLISEUM, COLISEUM])
     await run_until_idle(w)
     assert w.game.calls[0] == "close-modals" and w.game.modals == []
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano"]
     assert w.game.hunting == "op-arauto" and w.runner.state.state == "caçando"
     said = events(w)
     assert any("janelas do jogo: fechou De volta do Coliseu; fechou De volta do Coliseu" in m
@@ -912,7 +1073,7 @@ async def test_the_coliseum_summary_in_the_middle_of_a_fight_does_not_stop_it(ma
     w.game.coliseum_at = w.clock.now + 20  # no meio da 1ª luta (40 s)
     await run_until_idle(w)
     assert "close-modals" in w.game.calls
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano"]
     assert [r["outcome"] for r in w.ledger.runs()] == ["ok", "ok"]
     assert w.runner.state.state == "sem chaves"
 
@@ -934,7 +1095,7 @@ async def test_a_coliseum_fight_makes_the_dungeons_wait(make: Any) -> None:
     assert "luta do Coliseu" in w.runner.state.reason
     w.game.arena = False
     await run_until_idle(w)
-    assert w.game.entered == ["Ogro Tirano"] and w.game.hunting == "op-arauto"
+    assert w.game.fights == ["Ogro Tirano"] and w.game.hunting == "op-arauto"
 
 
 async def test_unknown_modals_close_by_escape_only_without_a_viewer(make: Any) -> None:
@@ -972,7 +1133,7 @@ async def test_the_red_mine_turn_ends_the_dungeon_and_keeps_the_key_on(make: Any
     original = w.game.evaluate
 
     async def four_am(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
-        if (script == dui.STATE_JS and w.game.current is not None and len(w.game.entered) == 2
+        if (script == dui.STATE_JS and w.game.current is not None and len(w.game.fights) == 2
                 and w.clock.now - w.game.since > 10):  # fmt: skip
             mine[0] = "hora da mina vermelha"
         return await original(script, arg, wait_s)
@@ -980,7 +1141,7 @@ async def test_the_red_mine_turn_ends_the_dungeon_and_keeps_the_key_on(make: Any
     w.game.evaluate = four_am  # type: ignore[method-assign]
     await run_until_idle(w, ticks=80)
     # Terminou a luta em andamento, saiu e voltou para o grupo; a chave segue ligada.
-    assert w.game.entered == ["Ogro Tirano", "Ogro Tirano"]
+    assert w.game.fights == ["Ogro Tirano", "Ogro Tirano"]
     assert w.game.keys["Ogro Tirano"] == 3
     assert w.game.current is None and w.game.hunting == "op-fenda"
     assert w.game.calls[-1] == "group-hunt"
@@ -997,7 +1158,7 @@ async def test_the_red_mine_turn_ends_the_dungeon_and_keeps_the_key_on(make: Any
     # A mina acabou: as masmorras voltam sozinhas e gastam o resto das chaves.
     mine[0] = None
     await run_until_idle(w, ticks=200)
-    assert w.game.entered == ["Ogro Tirano"] * 5 and w.game.keys["Ogro Tirano"] == 0
+    assert w.game.fights == ["Ogro Tirano"] * 5 and w.game.keys["Ogro Tirano"] == 0
     assert w.game.hunting == "op-fenda"
 
 
@@ -1053,7 +1214,7 @@ async def test_a_run_that_never_ends_is_left_after_ten_minutes_keeping_the_way_b
 async def test_the_sair_that_vanished_with_the_hero_out_is_a_way_out(make: Any) -> None:
     w = make({"Ogro Tirano": 1}, hunting="op-arauto", sair_vanishes=True)
     await run_until_idle(w)
-    assert "sair-sumiu" in w.game.calls and w.game.entered == ["Ogro Tirano"]
+    assert "sair-sumiu" in w.game.calls and w.game.fights == ["Ogro Tirano"]
     assert any("saí da caçada Arauto · op-arauto com 1 chaves" in m for m in events(w))
     assert w.game.hunting == "op-arauto"
 
@@ -1094,7 +1255,7 @@ async def test_an_entry_refused_three_times_reloads_the_game_and_goes_on(
     reloads = reloading(w, cures=True)
     await run_until_idle(w)
     assert len(reloads) == 1 and w.game.calls.count("recusou" if how == "stuck" else "nada") == 3
-    assert w.game.entered == ["Colosso Glacial"] * 2 and w.game.keys == {"Colosso Glacial": 0}
+    assert w.game.fights == ["Colosso Glacial"] * 2 and w.game.keys == {"Colosso Glacial": 0}
     assert w.game.hunting == "gate-9"  # e volta para a caçada, como sempre
     said = events(w)
     assert any("recarrego o jogo" in e for e in said)
@@ -1115,7 +1276,7 @@ async def test_still_refused_after_the_reload_the_hero_goes_back_to_the_hunt(mak
     await w.flags.set(dungeons=True)
     w.game.keys = {"Colosso Glacial": 1}
     await run_until_idle(w)
-    assert w.game.entered == ["Colosso Glacial"] and len(reloads) == 1
+    assert w.game.fights == ["Colosso Glacial"] and len(reloads) == 1
 
 
 async def test_giving_up_never_takes_the_hero_out_of_the_hunt_again(make: Any) -> None:
@@ -1214,7 +1375,7 @@ async def test_a_new_session_gives_the_entry_another_chance(make: Any) -> None:
     w.runner._slot.phase = Phase.JOGANDO
     w.game.stuck, w.game.return_ok = False, True
     await run_until_idle(w)
-    assert w.game.entered == ["Colosso Glacial"] * 2 and w.game.hunting == "gate-9"
+    assert w.game.fights == ["Colosso Glacial"] * 2 and w.game.hunting == "gate-9"
 
 
 async def test_the_reload_that_puts_the_hero_back_inside_waits_for_the_fight(make: Any) -> None:
@@ -1262,3 +1423,55 @@ async def test_a_dungeon_the_owner_enters_is_not_the_refused_one(make: Any) -> N
     assert w.game.keys == {"Colosso Glacial": 0}
     assert w.runner.state.done["Colosso Glacial"] == 5
     assert not any("alguém saiu" in e for e in events(w))
+
+
+# --- parar a série no meio (30/12) ----------------------------------------------------------------
+
+
+async def turned_off(w: World, when: Any) -> None:
+    """Desliga a chave quando `when(estado do HUD)` for verdade e roda até a viagem terminar."""
+    original = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        out = await original(script, arg, wait_s)
+        if script == dui.STATE_JS and w.flags.flags.dungeons and when(out):
+            await w.flags.set(dungeons=False)
+        return out
+
+    w.game.evaluate = spy  # type: ignore[method-assign]
+    for _ in range(30):
+        await w.runner.tick()
+        if w.runner.state.state == "caçando":
+            return
+    raise AssertionError(w.runner.status())
+
+
+async def test_turning_off_stops_the_series_and_never_clicks_sair(make: Any) -> None:
+    # O "Sair" no fim da luta caía junto com a luta seguinte e travava a entrada.
+    w = make({"Ogro Tirano": 5}, hunting="op-x")
+    await turned_off(w, lambda hud: len(w.game.fights) == 2 and "Voltando" in hud["hud"])
+    assert w.game.fights == ["Ogro Tirano"] * 2 and w.game.keys == {"Ogro Tirano": 3}
+    assert w.game.calls.count("stop-auto") == 1 and "leave" not in w.game.calls
+    assert w.game.hunting == "op-x" and w.game.result == ""
+
+
+async def test_turning_off_in_town_between_two_fights_starts_no_other(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-x")
+    await turned_off(w, lambda hud: hud["inDg"] and not hud["inHunt"])
+    assert w.game.fights == ["Ogro Tirano"] and w.game.keys == {"Ogro Tirano": 4}
+    assert w.game.hunting == "op-x" and "leave" not in w.game.calls
+
+
+async def test_turning_off_in_a_fight_of_a_single_key_still_goes_back(make: Any) -> None:
+    # Com uma chave só o HUD não tem o contador, e a luta parecia uma caçada: o herói ficava na
+    # cidade depois dela.
+    w = make({"Ogro Tirano": 1}, hunting="op-x")
+    await turned_off(w, lambda hud: len(w.game.fights) == 1 and w.clock.now - w.game.since > 10)
+    assert w.game.fights == ["Ogro Tirano"] and w.game.hunting == "op-x"
+
+
+async def test_turning_off_with_the_portal_open_leaves_it(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-x", portal_on={1}, skip_portal=None)
+    await turned_off(w, lambda hud: len(w.game.fights) == 1 and w.clock.now - w.game.since > 38)
+    assert w.game.calls.count("leave") == 1 and w.game.keys == {"Ogro Tirano": 4}
+    assert w.game.hunting == "op-x"

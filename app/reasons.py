@@ -35,6 +35,8 @@ TEXTS: dict[str, str] = {
     ),
     "na_mina": "o herói está na mina",
     "sem_sair": "o botão Sair não apareceu",
+    "sem_automatico": "não havia luta automática para parar",
+    "automatico_ligado": "o jogo não parou as lutas automáticas",
     "sem_confirmacao": "a confirmação do jogo não apareceu",
     "afk": "o jogo está com o aviso de inatividade (AFK) aberto",
     "modal": "há uma janela aberta no jogo",
