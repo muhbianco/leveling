@@ -79,8 +79,8 @@ class Game:
     # de resultado; `mute` = nem depois o jogo diz por quê (outra janela na frente da fila).
     loses_from: int = 0
     mute: bool = False
-    # O painel marca a masmorra em que o herói está (`live`), como o jogo.
-    marks_live: bool = True
+    # Segundos que o painel das masmorras leva para abrir (CPU no teto).
+    panel_s: float = 0.0
     portal_on: set[int] = field(default_factory=set)
     afk: bool = False
     # Luta do Coliseu (html.twBattle): o HUD some.
@@ -233,10 +233,11 @@ class Game:
             return {"ok": True, "why": "entrou"}
         if script == dui.OPEN_DUNGEONS_JS:
             self.calls.append("open")
+            self.clock.now += self.panel_s
             nodes = [
                 {"name": n, "keys": k, "level": f"Nv {self.levels.get(n, 1)}",
                  "tab": "dimensional" if n in self.dimensional else "dungeons",
-                 "state": ("live" if n == self.current and self.marks_live
+                 "state": ("live" if n == self.current and self.hud()[0]
                            else "locked" if n in self.locked or not k else "available")}
                 for n, k in self.keys.items()
             ]  # fmt: skip
@@ -1579,3 +1580,62 @@ async def test_a_screen_error_while_the_fight_ends_keeps_the_way_back(make: Any)
     w.game.evaluate = glitch  # type: ignore[method-assign]
     await turned_off(w, lambda hud: len(w.game.fights) == 2)
     assert failed and w.game.hunting == "op-x" and len(w.game.fights) == 2
+
+
+@pytest.mark.parametrize("offset", [0.0, 4.0, 10.5, 11.5, 13.0])
+async def test_the_name_of_the_series_is_read_even_between_two_fights(
+    make: Any, offset: float
+) -> None:
+    # O painel só marca a masmorra durante a luta: a leitura que cai na cidade espera a próxima.
+    w = make({"Ogro Tirano": 12, "Rei da Ruína": 3}, fight_s=11.0, panel_s=6.0)
+    by_hand(w, "Ogro Tirano", 12)
+    w.game.since -= offset
+    w.game.left_by_owner_at = w.clock.now + 150
+    await run_until_idle(w)
+    assert w.game.entered == [] and "?" not in w.runner.state.done
+    assert any("alguém saiu de Ogro Tirano" in e for e in events(w))
+
+
+async def test_the_next_series_does_not_carry_the_name_of_the_last_one(make: Any) -> None:
+    w = make({"Ogro Tirano": 1, "Rei da Ruína": 6}, hunting="op-x")
+    await turned_off(w, lambda hud: len(w.game.fights) == 1 and w.clock.now - w.game.since > 10)
+    w.game.hunting = None
+    by_hand(w, "Rei da Ruína", 6)
+    w.game.left_by_owner_at = w.clock.now + 100
+    await w.flags.set(dungeons=True)
+    await run_until_idle(w)
+    assert w.game.fights.count("Rei da Ruína") == 3 and w.game.keys["Rei da Ruína"] == 3
+    assert "Rei da Ruína" in w.runner.state.done
+    assert any("alguém saiu de Rei da Ruína" in e for e in events(w))
+
+
+async def test_a_fight_without_the_counter_is_never_left_in_the_middle(make: Any) -> None:
+    # O dono parou a série logo no começo da 3ª luta, antes de a rotina ler o número dela.
+    w = make({"Ogro Tirano": 6}, fight_s=60.0)
+    original = w.game.evaluate
+
+    async def owner(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        out = await original(script, arg, wait_s)
+        if script == dui.STATE_JS and len(w.game.fights) == 3 and not w.game.stopped:
+            w.game.stopped = True
+            return await original(script, arg, wait_s)
+        return out
+
+    w.game.evaluate = owner  # type: ignore[method-assign]
+    await run_until_idle(w)
+    assert "leave" not in w.game.calls and w.game.entered == ["Ogro Tirano"]
+    assert w.game.keys == {"Ogro Tirano": 3} and not w.flags.flags.dungeons
+
+
+async def test_the_panel_shows_the_bag_going_down(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-x")
+    seen: list[tuple[int, int]] = []
+
+    def look(hud: Any) -> bool:
+        if w.game.run and "Voltando" in hud["hud"]:
+            seen.append((w.runner.state.keys["Ogro Tirano"], w.game.keys["Ogro Tirano"]))
+        return len(w.game.fights) == 4
+
+    await turned_off(w, look)
+    assert seen and all(shown == real for shown, real in seen)
+    assert "chaves na bolsa" not in w.runner.state.reason  # acabou: o motivo é o da volta

@@ -112,6 +112,7 @@ PRIORITY = (
 LAST = "Rei da Ruína"
 
 GATE_CHECK_S = 30.0
+UNKNOWN = "?"  # a masmorra em que o herói já estava, sem o nome lido
 GROUP_HUD = "Auto-masmorra"  # o contador da masmorra em grupo; o de chefe é "Chefe automático"
 FLAG_OFF = "rotina de masmorras desligada no painel"
 # Por que a viagem acabou, nos avisos da volta: o fim normal, ou o dono desligou a chave no meio
@@ -485,7 +486,9 @@ class DungeonRunner:
             await self._set("rodando", "acompanhando a masmorra em andamento")
             if kind == "chefe":
                 await self._take_over()
-            await self._follow(self._target or self.state.current or "?", kind, None)
+                await self._follow(self._target or UNKNOWN, kind, None)
+            else:
+                await self._follow(self._target or self.state.current or UNKNOWN, kind, None)
             return 1.0
         if hud.in_hunt:
             return await self._from_hunt()
@@ -539,6 +542,8 @@ class DungeonRunner:
             await self._event(
                 "Masmorras: liguei no jogo a opção Pular o Portal Vermelho nas chaves"
             )
+        if entered.why != "grupo":
+            self.state.keys[target.name] = target.keys - 1  # a da primeira luta já saiu
         await self._follow(target.name, entered.why or "chefe", target.keys)
         return 1.0
 
@@ -548,13 +553,21 @@ class DungeonRunner:
         vem do painel: é por ele que o fim da série confere as chaves."""
         if self._spot is None:
             self._spent_from_town = True
-        if self._target:
-            return
-        async with self._ui_lock:
-            opened, nodes = await self._ui.open_dungeons()
-            await self._ui.close_panel()
-        if opened.ok:
-            self._target = next((n.name for n in nodes if n.state == "live"), "")
+        for _ in range(3):
+            if self._target:
+                return
+            async with self._ui_lock:
+                opened, nodes = await self._ui.open_dungeons()
+                await self._ui.close_panel()
+            if opened.ok:
+                self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
+                self._target = next((n.name for n in nodes if n.state == "live"), "")
+            if self._target:
+                return
+            # O painel só marca a masmorra durante a luta, e ela acabou enquanto ele abria: olha de
+            # novo na próxima.
+            if not await self._wait_hud(lambda s: s.in_hunt, NEXT_FIGHT_S):
+                return
 
     async def _cannot_enter(self, target: Node, why: str) -> float:
         """O herói não entrou. Tenta de novo até `MAX_ENTER_FAILS`; aí recarrega o jogo uma vez e,
@@ -740,6 +753,7 @@ class DungeonRunner:
         if hud.in_hunt and not hud.in_dungeon and not fighting:
             # Já numa caçada (o dono levou o herói): a volta não é mais nossa.
             self._spent_from_town = self._fighting = False
+            self._target = ""
             await self._save_spot(None)
             return None
         self.active = True
@@ -757,7 +771,7 @@ class DungeonRunner:
                     await self._set("erro", f"{label}: não consegui sair da masmorra: "
                                     + explain(left.why or "na masmorra"))  # fmt: skip
                     return GATE_CHECK_S
-            self._fighting = False
+            self._fighting, self._target = False, ""
             await self._event(f"Masmorras: {cause}; saí da masmorra")
         return await self._go_back(self._spot, cause)
 
@@ -881,6 +895,9 @@ class DungeonRunner:
                         await self._record(name, "ok", (ended - run_started) / runs, keys_before,
                                            stones_before, "")  # fmt: skip
                         keys_before = None if keys_before is None else keys_before - 1
+                        if boss and name in s.keys:  # o painel mostra a bolsa descendo
+                            s.keys[name] = max(0, s.keys[name] - 1)
+                            await self._set("rodando", f"{name}: {s.keys[name]} chaves na bolsa")
                         stones_before = self._feed.view.materials.get(model.STONE)
                 last_run, run_started, blind, won_at = match.group(1), now, 0.0, None
             if boss and won_at is None and "Voltando" in hud.hud:
@@ -898,7 +915,9 @@ class DungeonRunner:
                     return True
             else:
                 out_since = None
-            if won_at is not None and now - won_at > STAYED_S:
+            # Sem o contador no meio da série, alguém a parou e esta já é outra luta: espera acabar.
+            counted = hud.in_dungeon or last_run is None
+            if won_at is not None and counted and now - won_at > STAYED_S:
                 await self._ui.stop_auto()
                 if hud.in_hunt:
                     await self._leave_and_record(name, "ok", won_at - run_started, keys_before,
@@ -945,7 +964,10 @@ class DungeonRunner:
             loot = await self._ui.close_popups(2500 if won else DEAD_WAIT_MS)
             opened, nodes = await self._ui.open_dungeons()
             await self._ui.close_panel()
-        left = next((n.keys for n in nodes if n.name == name), 0) if opened.ok else 0
+        # Sem o nome da masmorra, qualquer chave na bolsa conta como sobra.
+        left = sum(n.keys for n in nodes if name in (n.name, UNKNOWN)) if opened.ok else 0
+        if opened.ok:
+            self.state.keys = {n.name: n.keys for n in nodes if spendable(n)}
         said = " ## ".join(loot.detail)
         await self._record(name, "ok" if won else "fim", seconds, keys_before, stones_before, said)
         logger.info("dungeons: %s series over, %s keys left (%s)", name, left, said[:160])
