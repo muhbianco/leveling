@@ -209,13 +209,14 @@ class MarketFeed:
             if isinstance(m, Mapping):  # o cliente do jogo também soma as linhas do mesmo item
                 def_id = model.as_str(m.get("def_id"))
                 fresh[def_id] = fresh.get(def_id, 0) + model.as_int(m.get("qty"))
-        self._summary = dict(fresh)
+        before, self._summary = self._summary, dict(fresh)
         self.view.unsure.clear()
         # Itens só do painel de moedas (08/12) que o resumo não traz: as pedras da mina vão para a
-        # mochila e podem só chegar pela entrega. O último valor fica até o jogo mandar outro.
+        # mochila e podem só chegar pela entrega. O último valor fica até o jogo mandar outro; o que
+        # o resumo anterior trazia e este não traz acabou.
         for def_id in currencies.PANEL_ONLY:
             if def_id not in fresh and def_id in self.view.materials:
-                fresh[def_id] = self.view.materials[def_id]
+                fresh[def_id] = 0 if def_id in before else self.view.materials[def_id]
         self.view.materials = fresh
         self.view.materials_at = now
 

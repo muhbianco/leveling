@@ -102,6 +102,8 @@ class FakeBrowser:
     # As pilhas de Pedra na mochila, (quantas, vinculada à conta), da maior para a menor (30/12).
     # Vazio: uma pilha só, do tamanho que o robô pedir.
     piles: list[tuple[int, bool]] = field(default_factory=list)
+    # O anúncio de item que o jogo não confirma.
+    sell_silent: bool = False
     # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
     opened_by: str = "dock"
     # Aba Histórico (estudo, 08/12): as vendas que ela manda; sem a aba, o jogo não a mostra.
@@ -274,6 +276,8 @@ class FakeBrowser:
                 "name": arg["name"], "created_at_ms": "1800000000000",
                 "expires_at_ms": "1800172800000",
             }  # fmt: skip
+            if self.sell_silent:
+                return {"ok": True, "detail": [f"RESUMO | {arg['name']} | \u00d7{qty}"]}
             self.feed.on_frame(encode({"market_response": {"created": {"listing": listing}}}))
             self.extra_mine.append(listing)
             # As pedras anunciadas saem da mochila (no jogo vem pelo inventário).
@@ -1236,6 +1240,17 @@ async def test_a_bound_pile_gives_way_to_the_next_one(keys: World) -> None:
     await w.runner.tick()
     assert "recusada:120" in w.browser.calls and sells(w) == ["106x254.999"]
     assert not any("não anunciei" in m for m in events(w))
+
+
+async def test_an_unconfirmed_listing_tells_what_the_form_showed(keys: World) -> None:
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 226)
+    w.browser.piles, w.browser.sell_silent = [(120, False), (106, False)], True
+    await w.runner.tick()
+    said = [m for m in events(w) if "não confirmou" in m]
+    assert len(said) == 1 and "\u00d7120" in said[0]
+    assert w.ledger.open_goods("anuncio") == []
 
 
 async def test_only_bound_stones_tell_why_and_list_nothing(keys: World) -> None:

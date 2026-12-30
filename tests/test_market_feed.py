@@ -253,6 +253,23 @@ def test_panel_items_follow_the_bag_and_survive_a_summary_without_them() -> None
     assert feed.view.materials["pedra-rubra"] == 0
 
 
+def test_a_mining_stone_the_summary_stops_listing_is_gone() -> None:
+    feed = feed_with_schema()
+
+    def summary(*rows: tuple[str, int]) -> None:
+        feed.on_frame(encode({"character_patch": {"inventory": {"materials": [
+            {"def_id": d, "qty": n} for d, n in rows]}}}))  # fmt: skip
+
+    feed.on_frame(encode({"inventory_delta": {"added": [
+        {"uid": "31", "def_id": "pedra-rubra", "qty": 18}]}}))  # fmt: skip
+    summary((model.STONE, 5), ("pedra-rubra", 18))
+    feed.on_frame(encode({"inventory_delta": {"removed": ["31"]}}))
+    summary((model.STONE, 5))
+    assert feed.view.materials["pedra-rubra"] == 0
+    summary((model.STONE, 5))
+    assert feed.view.materials["pedra-rubra"] == 0
+
+
 def test_a_summary_with_the_panel_item_wins_over_the_bag() -> None:
     feed = feed_with_schema()
     feed.on_frame(encode({"inventory_delta": {"added": [

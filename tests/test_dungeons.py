@@ -1228,3 +1228,37 @@ async def test_the_reload_that_puts_the_hero_back_inside_waits_for_the_fight(mak
     before = w.game.calls.count("leave")
     await w.runner.tick()
     assert w.runner.state.reason == IN_FLIGHT and w.game.calls.count("leave") == before
+
+
+async def test_the_mine_turn_ends_the_count_too(make: Any) -> None:
+    busy: list[str] = []
+    w = make({"Colosso Glacial": 5}, hunting="gate-9", stuck=True, return_ok=False,
+             runner_opts={"busy_with": lambda: busy[0] if busy else None})  # fmt: skip
+    reloading(w, cures=False)
+    for _ in range(60):
+        await w.runner.tick()
+        if w.runner._giving_up:
+            break
+    w.game.hunting = "gate-9"  # a volta confirmou tarde, e a mina entrou na vez
+    busy.append("hora da mina vermelha")
+    await w.runner.tick()
+    assert not w.runner._giving_up and w.flags.flags.dungeons is True
+    busy.clear()
+    w.game.stuck, w.game.return_ok = False, True
+    await run_until_idle(w)
+    assert w.game.keys == {"Colosso Glacial": 0} and w.game.hunting == "gate-9"
+
+
+async def test_a_dungeon_the_owner_enters_is_not_the_refused_one(make: Any) -> None:
+    w = make({"Colosso Glacial": 5}, stuck=True, group=frozenset({"Colmeia Rubra"}))
+    reloading(w, cures=True)
+    w.runner._slot.viewers = 1
+    for _ in range(4):
+        await w.runner.tick()
+    # Pela tela remota, o dono entra na Colmeia; quando ela acaba, as chaves do Colosso seguem.
+    w.game.stuck = False
+    w.game.current, w.game.since, w.game.runs_left = "Colmeia Rubra", w.clock.now, 2
+    await run_until_idle(w)
+    assert w.game.keys == {"Colosso Glacial": 0}
+    assert w.runner.state.done["Colosso Glacial"] == 5
+    assert not any("alguém saiu" in e for e in events(w))

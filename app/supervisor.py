@@ -138,7 +138,6 @@ class Supervisor:
 
         self._viewers = 0
         self._force_reload = False
-        self._routine_reload = ""  # o motivo da recarga pedida por uma rotina
 
     # --- laço -------------------------------------------------------------------------------
 
@@ -205,16 +204,6 @@ class Supervisor:
                     and decision.action is Action.NONE
                 ):
                     decision = Decision(Action.RELOAD, decision.phase, "pedido pelo painel")
-            if self._routine_reload:
-                why, self._routine_reload = self._routine_reload, ""
-                # Conferido de novo com a tela de agora (`routine_reload`).
-                if (
-                    decision.action is Action.NONE
-                    and decision.phase is Phase.JOGANDO
-                    and _answering(obs)
-                    and not self._viewers
-                ):
-                    decision = Decision(Action.RELOAD, decision.phase, why)
             await self._enter(decision.phase, decision.reason)
             await self._execute(decision, now)
             return decision
@@ -323,12 +312,13 @@ class Supervisor:
     async def routine_reload(self, why: str) -> bool:
         """Recarga pedida por uma rotina (30/12: a entrada travada das masmorras). Só com o herói
         jogando, ninguém na tela remota e o servidor mandando dados agora: o silêncio pode ser o
-        dono entrando em outro aparelho, e recarregar tomaria a sessão dele de volta. Devolve se o
-        pedido foi aceito."""
+        dono entrando em outro aparelho, e recarregar tomaria a sessão dele de volta. Recarrega
+        aqui mesmo, com a tela lida agora; devolve se recarregou."""
         async with self._lock:
-            if self._viewers or not self.answering:
+            self._last_obs = await self._driver.observe()
+            if self._viewers or not self._store.power.desired_on or not self.answering:
                 return False
-            self._routine_reload = why
+            await self._execute(Decision(Action.RELOAD, self.phase, why), self._clock())
         self.wake()
         return True
 

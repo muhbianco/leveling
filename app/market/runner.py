@@ -2084,7 +2084,9 @@ class MarketRunner:
             if wrong is not None:
                 await self._wrong_currency(wrong, label)
                 return None
-            await self._event(f"Mercado: anunciei e o jogo não confirmou: {label}")
+            # A tela pode ter posto menos que o plano (uma pilha só): o evento diz o que ela leu.
+            await self._event(f"Mercado: anunciei e o jogo não confirmou: {label} "
+                              f"(na tela: {step.detail[:120]})")  # fmt: skip
             return None
         self._own(listing=created.id)
         await asyncio.to_thread(

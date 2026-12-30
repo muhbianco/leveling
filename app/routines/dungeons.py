@@ -342,7 +342,7 @@ class DungeonRunner:
                 return wound
         if reason is not None:
             self.active = False
-            if reason == FLAG_OFF:
+            if reason == FLAG_OFF or cause == MINE_TURN:  # a viagem acabou, ou acaba para a mina
                 self._fresh_start()
             elif self._slot.phase is not Phase.JOGANDO:
                 # A sessão nova pode ter destravado a entrada: tenta de novo, sem outra recarga.
@@ -516,6 +516,8 @@ class DungeonRunner:
             self.active = False
             await self._set("esperando", "o jogo parou de responder; as masmorras esperam")
             return 5.0
+        # Recusada de fato: a masmorra em que o dono entrar agora pela tela remota não é ela.
+        self._target = ""
         self._fails += 1
         logger.info("dungeons: did not enter %s, %s in a row (%s)", target.name, self._fails, why)
         if self._fails <= MAX_ENTER_FAILS:
