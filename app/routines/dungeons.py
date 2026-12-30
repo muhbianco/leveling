@@ -131,6 +131,9 @@ GROUP_RUN_TIMEOUT_S = 300.0
 # andamento". Cada entrada era recusada, e a rotina repetiu a cada 21 s por mais de 6 h. No limite,
 # recarrega o jogo (uma vez por entrada que deu certo); se não resolver, volta para a caçada.
 MAX_ENTER_FAILS = 3
+# Quanto espera para recarregar (tela remota aberta, jogo sem responder) antes de voltar à caçada.
+RELOAD_WAIT_S = 600.0
+RELOAD_WHY = "a entrada da masmorra travou"
 RUN_RE = re.compile(r"corrida (\d+)")
 # A chave do painel desliga sozinha no fim (30/11), então qualquer chave vale para sair da caçada:
 # não há mais o risco de sair a cada chave que cai na caçada (era o motivo do mínimo de 5).
@@ -157,6 +160,11 @@ class Slot(Protocol):
     # Esc).
     @property
     def viewers(self) -> int: ...
+
+    # O servidor do jogo está mandando dados agora (30/12: no silêncio, a entrada sem resposta não
+    # diz nada da masmorra, e o dono pode estar entrando em outro aparelho).
+    @property
+    def answering(self) -> bool: ...
 
 
 def kept_why(node: Node) -> str | None:
@@ -260,10 +268,11 @@ class DungeonRunner:
         blocked_by: Callable[[], int | None] = lambda: None,
         listed_hunter: bool = True,
         busy_with: Callable[[], str | None] = lambda: None,
-        reload: Callable[[], Awaitable[None]] | None = None,
+        reload: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self._settings = settings
-        # Recarrega o jogo da vaga (o supervisor), para a entrada travada de `_cannot_enter`.
+        # Pede ao supervisor para recarregar o jogo da vaga, com o motivo (`_cannot_enter`); False =
+        # agora não dá.
         self._reload = reload
         # Outra rotina com o herói (a mina vermelha, 08/12): as masmorras esperam.
         self._busy_with = busy_with
@@ -294,6 +303,8 @@ class DungeonRunner:
         self._fails = 0
         self._reloaded = False  # já recarregou o jogo desde a última entrada que deu certo
         self._giving_up = False  # não entra nem recarregando: falta só voltar para a caçada
+        self._stuck_since: float | None = None  # desde quando espera para poder recarregar
+        self._target = ""  # a última entrada pedida (a que só se confirma no passo seguinte)
         # Acompanhando uma masmorra em grupo: o auto-masmorra encadeia e a rotina só olha o HUD
         # (03/12). Nesse trecho o mercado não pausa.
         self._hands_off = False
@@ -331,6 +342,11 @@ class DungeonRunner:
                 return wound
         if reason is not None:
             self.active = False
+            if reason == FLAG_OFF:
+                self._fresh_start()
+            elif self._slot.phase is not Phase.JOGANDO:
+                # A sessão nova pode ter destravado a entrada: tenta de novo, sem outra recarga.
+                self._fails, self._giving_up, self._stuck_since = 0, False, None
             # A vez da mina é espera, não parada: a chave segue ligada.
             await self._set("esperando" if cause == MINE_TURN else "parado", reason)
             return GATE_CHECK_S
@@ -340,6 +356,11 @@ class DungeonRunner:
             self.active = False
             await self._set("erro", f"tela interrompida: {explain(type(exc).__name__)}")
             return GATE_CHECK_S
+
+    def _fresh_start(self) -> None:
+        """A conta das entradas que falharam começa do zero: entrou, ou a viagem acabou."""
+        self._fails, self._stuck_since = 0, None
+        self._reloaded = self._giving_up = False
 
     def _gate(self) -> str | None:
         base = self._base_gate()
@@ -435,10 +456,10 @@ class DungeonRunner:
         if hud.in_hunt and hud.in_dungeon:
             # Já dentro (reinício do keeper no meio, ou o dono entrou): acompanha até o fim.
             self.active = True
-            self._giving_up = False  # entrou, afinal
+            self._fresh_start()  # entrou, afinal
             kind = "grupo" if "Auto-masmorra" in hud.hud else "chefe"
             await self._set("rodando", "acompanhando a masmorra em andamento")
-            await self._follow(self.state.current or "?", kind, None)
+            await self._follow(self._target or self.state.current or "?", kind, None)
             return 1.0
         if hud.in_hunt:
             return await self._from_hunt()
@@ -466,6 +487,7 @@ class DungeonRunner:
             await self._set("rodando", f"entrando em {target.name} ({target.keys} chaves)")
             if self._spot is None:
                 self._spent_from_town = True
+            self._target = target.name
             entered = await self._ui.enter(target.name, target.tab)
             if not entered.ok:
                 await self._ui.close_panel()
@@ -477,8 +499,7 @@ class DungeonRunner:
             return GATE_CHECK_S
         if not await self._wait_inside():
             return await self._cannot_enter(target, "cliquei em entrar e o herói ficou onde estava")
-        self._fails = 0
-        self._reloaded = self._giving_up = False
+        self._fresh_start()
         self._left_told = ""
         await self._follow(target.name, entered.why or "chefe", target.keys)
         return 1.0
@@ -486,7 +507,15 @@ class DungeonRunner:
     async def _cannot_enter(self, target: Node, why: str) -> float:
         """O herói não entrou. Tenta de novo até `MAX_ENTER_FAILS`; aí recarrega o jogo uma vez e,
         se nem assim, desiste das masmorras e volta para a caçada: parado na cidade ele não ganha
-        nada. Com alguém na tela remota o jogo não recarrega sozinho: espera."""
+        nada. Com alguém na tela remota o jogo não recarrega sozinho: espera até `RELOAD_WAIT_S`."""
+        async with self._ui_lock:
+            hud = await self._ui.state()
+        if hud.in_hunt:  # entrou depois do prazo: o próximo passo acompanha
+            return 1.0
+        if not self._slot.answering and self._may_wait():
+            self.active = False
+            await self._set("esperando", "o jogo parou de responder; as masmorras esperam")
+            return 5.0
         self._fails += 1
         logger.info("dungeons: did not enter %s, %s in a row (%s)", target.name, self._fails, why)
         if self._fails <= MAX_ENTER_FAILS:
@@ -495,20 +524,28 @@ class DungeonRunner:
             return 5.0
         self.active = False
         if not self._reloaded and self._reload is not None:
-            if self._slot.viewers:
-                await self._set("esperando", f"não entrei em {target.name}: {why}. Recarregue o "
-                                "jogo, ou feche a tela remota que eu recarrego")  # fmt: skip
+            if await self._reload(RELOAD_WHY):
+                self._reloaded, self._fails, self._stuck_since = True, 0, None
+                await self._set("esperando", "recarregando o jogo para destravar a entrada")
+                await self._event(f"Masmorras: {MAX_ENTER_FAILS} tentativas sem entrar em "
+                                  f"{target.name}; recarrego o jogo e tento de novo")  # fmt: skip
                 return GATE_CHECK_S
-            self._reloaded, self._fails = True, 0
-            await self._set("esperando", "recarregando o jogo para destravar a entrada")
-            await self._event(f"Masmorras: {MAX_ENTER_FAILS} tentativas sem entrar em "
-                              f"{target.name}; recarrego o jogo e tento de novo")  # fmt: skip
-            await self._reload()
-            return GATE_CHECK_S
+            if self._may_wait():
+                await self._set("esperando", f"não entrei em {target.name}: {why}. "
+                                + ("Recarregue o jogo, ou feche a tela remota que eu recarrego"
+                                   if self._slot.viewers else "Vou recarregar o jogo"))  # fmt: skip
+                return GATE_CHECK_S
         self._giving_up = True
         await self._event(f"Masmorras: não consigo entrar em {target.name} ({why}); volto para a "
                           f"caçada com {target.keys} chaves dela na bolsa")  # fmt: skip
         return 1.0
+
+    def _may_wait(self) -> bool:
+        """Ainda cabe esperar para recarregar? Conta desde a primeira espera desta entrada."""
+        now = self._clock()
+        if self._stuck_since is None:
+            self._stuck_since = now
+        return now - self._stuck_since < RELOAD_WAIT_S
 
     async def _wait_inside(self) -> bool:
         return await self._wait_hud(lambda s: s.in_hunt, ENTER_CONFIRM_S)
@@ -543,7 +580,8 @@ class DungeonRunner:
             found, spot = await self._ui.hunt_spot()
             await self._ui.close_panel()
             previous = self._spot
-            if spot is None and previous is not None and self._in_flight_since is None:
+            mid_trip = previous is not None or self._reloaded  # a viagem pode ter saído da cidade
+            if spot is None and mid_trip and self._in_flight_since is None:
                 # Fora dos atlas com a volta guardada: a masmorra de um reinício no meio do
                 # auto-masmorra (IN_FLIGHT). Espera ela acabar; nada de Sair.
                 logger.info("dungeons: hunt outside the atlas mid-trip (%s): waiting", found.why)
@@ -668,8 +706,7 @@ class DungeonRunner:
         """Fim do "gaste todas as chaves" (dono, 30/11): a rotina desliga a própria chave. Se quem
         desligou foi o dono, não avisa de novo."""
         self.active = False
-        self._fails = 0
-        self._reloaded = self._giving_up = False
+        self._fresh_start()
         if cause == MINE_TURN:
             # A chave fica ligada: as masmorras voltam quando a mina acabar.
             await self._set(state, f"{reason}; volto depois da mina")

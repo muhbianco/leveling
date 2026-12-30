@@ -421,6 +421,34 @@ async def test_reload_requested_from_panel(sup: Supervisor, driver: FakeDriver) 
     assert (await sup.tick()).action is Action.NONE
 
 
+async def test_a_routine_reloads_only_with_the_game_answering(
+    sup: Supervisor, driver: FakeDriver, store: StateStore
+) -> None:
+    """30/12: a rotina das masmorras recarrega para destravar a entrada. No silêncio do servidor o
+    dono pode estar entrando em outro aparelho, e recarregar tomaria a sessão dele."""
+    await _play(sup, driver)
+    assert sup.answering and await sup.routine_reload("a entrada travou")
+    d = await sup.tick()
+    assert (d.action, d.reason) == (Action.RELOAD, "a entrada travou")
+    assert (await sup.tick()).action is Action.NONE
+    # Calado há 4 s, ou com alguém na tela remota: não aceita.
+    driver.obs = Observation(Screen.GAME, signal_age=4.0, screen_age=600.0)
+    await sup.tick()
+    assert not sup.answering and not await sup.routine_reload("a entrada travou")
+    driver.obs = PLAYING
+    await sup.tick()
+    sup.viewer_joined()
+    assert not await sup.routine_reload("a entrada travou")
+    sup.viewer_left()
+    # Aceito, e o servidor calou antes da recarga: o pedido morre ali.
+    assert await sup.routine_reload("a entrada travou")
+    driver.obs = Observation(Screen.GAME, signal_age=20.0, screen_age=600.0)
+    assert (await sup.tick()).action is Action.NONE
+    driver.obs = PLAYING
+    assert (await sup.tick()).action is Action.NONE
+    assert sum("a entrada travou" in e.message for e in store.events(50)) == 1
+
+
 async def test_no_credentials_needs_owner(
     sup: Supervisor, driver: FakeDriver, secrets_file: Path
 ) -> None:

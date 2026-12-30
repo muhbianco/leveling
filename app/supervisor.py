@@ -81,6 +81,16 @@ class Status:
     retry_in: float | None
 
 
+# Silêncio máximo do servidor para uma rotina poder recarregar (o jogo manda quadros o tempo todo).
+ANSWERING_S = 3.0
+
+
+def _answering(obs: Observation) -> bool:
+    return (
+        obs.screen is Screen.GAME and obs.signal_age is not None and obs.signal_age <= ANSWERING_S
+    )
+
+
 class Supervisor:
     def __init__(
         self,
@@ -128,6 +138,7 @@ class Supervisor:
 
         self._viewers = 0
         self._force_reload = False
+        self._routine_reload = ""  # o motivo da recarga pedida por uma rotina
 
     # --- laço -------------------------------------------------------------------------------
 
@@ -194,6 +205,16 @@ class Supervisor:
                     and decision.action is Action.NONE
                 ):
                     decision = Decision(Action.RELOAD, decision.phase, "pedido pelo painel")
+            if self._routine_reload:
+                why, self._routine_reload = self._routine_reload, ""
+                # Conferido de novo com a tela de agora (`routine_reload`).
+                if (
+                    decision.action is Action.NONE
+                    and decision.phase is Phase.JOGANDO
+                    and _answering(obs)
+                    and not self._viewers
+                ):
+                    decision = Decision(Action.RELOAD, decision.phase, why)
             await self._enter(decision.phase, decision.reason)
             await self._execute(decision, now)
             return decision
@@ -299,6 +320,18 @@ class Supervisor:
             self._force_reload = True
         self.wake()
 
+    async def routine_reload(self, why: str) -> bool:
+        """Recarga pedida por uma rotina (30/12: a entrada travada das masmorras). Só com o herói
+        jogando, ninguém na tela remota e o servidor mandando dados agora: o silêncio pode ser o
+        dono entrando em outro aparelho, e recarregar tomaria a sessão dele de volta. Devolve se o
+        pedido foi aceito."""
+        async with self._lock:
+            if self._viewers or not self.answering:
+                return False
+            self._routine_reload = why
+        self.wake()
+        return True
+
     async def retry_login(self) -> None:
         async with self._lock:
             self._reset_login()
@@ -335,6 +368,11 @@ class Supervisor:
     @property
     def viewers(self) -> int:
         return self._viewers
+
+    @property
+    def answering(self) -> bool:
+        """O herói está jogando e o servidor do jogo mandou dados na última observação."""
+        return self.phase is Phase.JOGANDO and _answering(self._last_obs)
 
     def status(self) -> Status:
         now = self._clock()

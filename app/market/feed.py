@@ -70,6 +70,8 @@ class MarketView:
     wallet_at: float = 0.0
     materials: dict[str, int] = field(default_factory=dict)
     materials_at: float = 0.0
+    # Itens que mudaram na mochila depois do último resumo do jogo: o total deles ainda vem.
+    unsure: set[str] = field(default_factory=set)
     book: tuple[ExchangeOrder, ...] = ()
     book_at: float = 0.0
     book_truncated: bool = False
@@ -108,7 +110,8 @@ class MarketFeed:
         self.view = MarketView()
         self.stats = FeedStats()
         self._events: deque[tuple[float, MarketEvent]] = deque(maxlen=MAX_EVENTS)
-        self._tracked_uids: dict[int, str] = {}
+        self._piles: dict[int, tuple[str, int]] = {}  # uid -> (item, quantas) dito pelas entregas
+        self._summary: dict[str, int] = {}  # o total de cada item no último resumo do jogo
         self._pending: deque[bytes] = deque(maxlen=MAX_PENDING)
 
     # --- entrada ---------------------------------------------------------------------------------
@@ -201,11 +204,13 @@ class MarketFeed:
     def _materials(self, raw: Any, now: float) -> None:
         if not isinstance(raw, Mapping) or "materials" not in raw:
             return
-        fresh = {
-            model.as_str(m.get("def_id")): model.as_int(m.get("qty"))
-            for m in raw["materials"]
-            if isinstance(m, Mapping)
-        }
+        fresh: dict[str, int] = {}
+        for m in raw["materials"]:
+            if isinstance(m, Mapping):  # o cliente do jogo também soma as linhas do mesmo item
+                def_id = model.as_str(m.get("def_id"))
+                fresh[def_id] = fresh.get(def_id, 0) + model.as_int(m.get("qty"))
+        self._summary = dict(fresh)
+        self.view.unsure.clear()
         # Itens só do painel de moedas (08/12) que o resumo não traz: as pedras da mina vão para a
         # mochila e podem só chegar pela entrega. O último valor fica até o jogo mandar outro.
         for def_id in currencies.PANEL_ONLY:
@@ -216,6 +221,7 @@ class MarketFeed:
 
     def _inventory_delta(self, raw: Mapping[str, Any], now: float) -> None:
         changed = False
+        moved: set[str] = set()
         for item in [*raw.get("added", []), *raw.get("updated", [])]:
             def_id = model.as_str(item.get("def_id"))
             # Toda chave (o id da chave do Colosso e do Minotauro na bolsa ainda não foi visto) e
@@ -225,14 +231,24 @@ class MarketFeed:
                 or def_id in currencies.PANEL_ONLY
                 or def_id.startswith("chave-")
             ):
-                self._tracked_uids[model.as_int(item.get("uid"))] = def_id
-                self.view.materials[def_id] = model.as_int(item.get("qty"))
-                changed = True
+                self._piles[model.as_int(item.get("uid"))] = (def_id, model.as_int(item.get("qty")))
+                moved.add(def_id)
         for uid in raw.get("removed", []):
-            def_id = self._tracked_uids.pop(model.as_int(uid), "")
-            if def_id:
-                self.view.materials[def_id] = 0
+            gone = self._piles.pop(model.as_int(uid), None)
+            if gone is not None:
+                moved.add(gone[0])
+        for def_id in moved:
+            # A entrega fala de uma pilha, e o item pode estar em mais de uma (30/12: 226 pedras em
+            # duas). O total de um item que o resumo cita é o do resumo, que o jogo manda a cada
+            # mudança (é dele que saem os contadores da tela); até ele chegar, a conta é incerta.
+            known = sum(qty for item, qty in self._piles.values() if item == def_id)
+            if def_id not in self._summary:
+                self.view.materials[def_id] = known
                 changed = True
+            elif known == self._summary[def_id]:
+                self.view.unsure.discard(def_id)
+            else:
+                self.view.unsure.add(def_id)
         if changed:
             self.view.materials_at = now
 

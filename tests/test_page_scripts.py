@@ -1516,6 +1516,10 @@ def test_stones_in_two_piles_are_listed_from_the_biggest_one(tmp_path: Path) -> 
     big = "state.bag.push(['Pedra de Encantamento', 1200]);"
     out = _sell(tmp_path, big, quantity=90, **gold)
     assert out["r"]["ok"] and out["log"][-1] == "anunciou:90x100:Ouro:2 dias"
+    # A maior já foi recusada pelo jogo (vinculada à conta): vai a seguinte, inteira.
+    out = _sell(tmp_path, big, quantity=90, skip=1, **gold)
+    assert out["r"]["ok"] and out["log"][-1] == "anunciou:85x100:Ouro:2 dias"
+    assert _sell(tmp_path, big, quantity=90, skip=2, **gold)["r"]["why"] == "sem_item"
     # A maior está travada pelo jogo (cadeado ou espera): vai a outra, até onde ela dá.
     out = _sell(tmp_path, big.replace("1200", "1200, 'travada'"), quantity=90, **gold)
     assert out["r"]["ok"] and out["log"][-1] == "anunciou:85x100:Ouro:2 dias"
@@ -1524,6 +1528,12 @@ def test_stones_in_two_piles_are_listed_from_the_biggest_one(tmp_path: Path) -> 
         tmp_path, "state.bag.push(['Pedra de Encantamento', 12]);", quantity=90, receive="81"
     )
     assert out["r"]["why"] == "pilha_menor" and out["log"][-1] == "cancelar" and out["open"] == 0
+    # A guarda fica na bolsa mesmo com a conta do robô velha: de 85, com 60 guardadas, saem 25; com
+    # 82 guardadas sobram 3, menos que o mínimo de um anúncio.
+    out = _sell(tmp_path, "", quantity=90, keep=60, minimum=5, **gold)
+    assert out["r"]["ok"] and out["log"][-1] == "anunciou:25x100:Ouro:2 dias"
+    out = _sell(tmp_path, "", quantity=90, keep=82, minimum=5, **gold)
+    assert out["r"]["why"] == "pilha_menor" and out["log"][-1] == "cancelar"
     # Todas travadas: não há o que anunciar.
     out = _sell(tmp_path, "state.bag[1].push('travada');")
     assert out["r"]["why"] == "sem_item" and out["open"] == 0

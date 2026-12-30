@@ -134,7 +134,7 @@ TEXTS: dict[str, str] = {
     "nao_achei": "o anúncio não estava na lista",
     "ambigua": "havia mais de um anúncio igual, e o keeper não escolheu",
     "ambiguo": "havia mais de um item igual, e o keeper não escolheu",
-    "pilha_menor": "o item está em várias pilhas na mochila, e nenhuma tem a quantidade toda",
+    "pilha_menor": "a pilha do item na mochila é pequena demais para o anúncio",
     "sem_cancelar": "o botão Cancelar não apareceu",
     "sem_trocar": "o botão Trocar não estava disponível",
     "sem_busca": "a busca não apareceu",
@@ -167,7 +167,8 @@ TEXTS: dict[str, str] = {
 # Códigos cujo `detail` é texto do jogo que ajuda quem lê (o resto fica só no log).
 SHOW_DETAIL = frozenset(
     {"entrar_desligado", "sala_de_invasor", "menos_disponivel", "modal", "janela", "total",
-     "resumo", "quantidade", "nao_achei", "preso", "sem_anunciar", "sem_trocar", "recusado",
+     "resumo", "quantidade", "pilha_menor", "nao_achei", "preso", "sem_anunciar", "sem_trocar",
+     "recusado",
      "pedidos_sem_resposta", "sem_novo_pedido", "confirmacao_diferente", "confirmacao_inesperada",
      "correio_lento", "filtro_preso"}
 )  # fmt: skip

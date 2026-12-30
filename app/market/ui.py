@@ -1455,7 +1455,7 @@ MY_ORDERS_JS = (
 # `recusado` = o jogo disse não, com o texto dele (`refused`). Falha de conexão não é recusa (o anúncio
 # pode ter saído): devolve ok, e quem confirma é o protocolo, como sempre.
 SELL_ITEM_JS = (
-    """async ({name, price, quote, currency, quantity, receive, deposit, until}) => {"""
+    """async ({name, price, quote, currency, quantity, receive, deposit, keep, minimum, skip, until}) => {"""
     + _REFUSED
     + """
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1529,12 +1529,15 @@ SELL_ITEM_JS = (
   }
   if (!hits.length && Date.now() > until) return fail('prazo');
   // O mesmo item em mais de uma pilha (30/12: 226 pedras em duas, e a venda parou sem escolher): a
-  // tela lista pilha por pilha, e o anúncio sai de uma só. Fica a maior das que podem ser anunciadas.
+  // tela lista pilha por pilha, e o anúncio sai de uma só. Vai a maior das que podem ser anunciadas;
+  // `skip` pula as que o jogo já recusou (a vinculada aparece liberada na tela).
   const size = (b) => {
     const m = /\\u00d7\\s*([\\d.]+)/.exec(told(b).slice(label(b).length));
     return m ? Number(m[1].replace(/\\./g, '')) : 1;
   };
-  const pile = hits.filter((b) => !b.disabled).sort((a, b) => size(b) - size(a))[0];
+  const seenPiles = hits.slice(0, 6).map(told);
+  const have = hits.reduce((n, b) => n + size(b), 0);
+  const pile = hits.filter((b) => !b.disabled).sort((a, b) => size(b) - size(a))[skip || 0];
   if (!pile) {
     // O que havia na tela vai para o evento (para achar a diferença na próxima vez).
     const seen = hits.length ? [hits[0].title] : tiles().slice(0, 6).map(told);
@@ -1557,12 +1560,15 @@ SELL_ITEM_JS = (
   await sl(300);
   const qtyIn = () => md.querySelector('.mkForm .mkQtdLinha input.slInput');
   if (!qtyIn()) return fail('sem_quantidade');
-  // A pilha escolhida é menor que o pedido: sai a pilha, e o resto fica para a próxima olhada. Em 💎
-  // não: o líquido conferido no RESUMO é o da quantidade pedida.
-  const most = Number(qtyIn().max);
-  if (quantity && most > 0 && most < quantity) {
-    if (receive !== null && receive !== undefined) return fail('pilha_menor', hits.slice(0, 6).map(told));
-    quantity = most;
+  // Nunca mais que a pilha escolhida, nem as `keep` que ficam na bolsa contadas nas pilhas da tela (a
+  // conta do robô pode estar velha). O resto fica para a próxima olhada. Em 💎 não diminui: o líquido
+  // conferido no RESUMO é o da quantidade pedida.
+  if (quantity) {
+    const fits = Math.min(quantity, Number(qtyIn().max) || 1, have - (keep || 0));
+    if (fits < quantity && (fits < (minimum || 1) || (receive !== null && receive !== undefined))) {
+      return fail('pilha_menor', seenPiles);
+    }
+    quantity = fits;
   }
   if (quantity) {
     setV(qtyIn(), quantity);
@@ -2026,17 +2032,22 @@ class MarketUI:
         return await self._run(MY_ORDERS_JS, {}, READ_BUDGET_S)
 
     async def sell_item(
-        self, name: str, unit: int, currency: str = GOLD, quantity: int | None = None
-    ) -> StepResult:
+        self, name: str, unit: int, currency: str = GOLD, quantity: int | None = None,
+        keep: int = 0, minimum: int = 1, skip: int = 0,
+    ) -> StepResult:  # fmt: skip
         """Anuncia o item da mochila por 2 dias: `quantity` (ou tudo, sem ela) a `unit` cada, na
-        moeda `currency`. Em 💎 confere no RESUMO o líquido depois da taxa arredondada."""
+        moeda `currency`. Em 💎 confere no RESUMO o líquido depois da taxa arredondada. Com o item em
+        mais de uma pilha vai a maior (`skip` pula as maiores que o jogo recusou), e a quantidade
+        cai para o que couber nela, com `keep` na bolsa e no mínimo `minimum`: quem diz quanto saiu
+        é o anúncio criado."""
         coin = "Diamante" if currency == DIAMOND else "Ouro"
         receive = None
         if currency == DIAMOND and quantity:
             receive = br_number(diamond_net(unit * quantity))
         arg = {"name": name, "price": unit, "quote": br_number(unit), "currency": coin,
                "quantity": quantity, "receive": receive,
-               "deposit": currency == DIAMOND}  # fmt: skip
+               "deposit": currency == DIAMOND, "keep": keep, "minimum": minimum,
+               "skip": skip}  # fmt: skip
         return await self._run(SELL_ITEM_JS, arg, ACT_BUDGET_S)
 
     async def cancel_listing(

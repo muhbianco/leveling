@@ -46,6 +46,7 @@ class Clock:
 class FakeSlot:
     phase: Phase = Phase.JOGANDO
     viewers: int = 0
+    answering: bool = True
 
 
 @dataclass
@@ -109,6 +110,8 @@ class Game:
     stuck: bool = False
     # O clique em Entrar que não leva a lugar nenhum e não explica nada.
     silent: bool = False
+    # Entrou, mas a entrada foi lida como recusa (um aviso vermelho de outra coisa).
+    misread: bool = False
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -197,6 +200,8 @@ class Game:
                 self.runs_left, self.keys[name] = self.keys[name], 0
             else:
                 self.keys[name] -= 1
+            if self.misread:
+                return {"ok": False, "why": "recusado", "detail": ["Fulano saiu do grupo."]}
             return {"ok": True, "why": "grupo" if grouped else "chefe", "detail": ["Entrar", "1"]}
         if script == dui.LEAVE_JS:
             if self.leave_refused:
@@ -1068,10 +1073,14 @@ def reloading(w: World, cures: bool) -> list[float]:
     """Liga a recarga de mentira na rotina; `cures` = recarregar destrava o jogo."""
     at: list[float] = []
 
-    async def reload() -> None:
+    async def reload(why: str) -> bool:
+        if w.runner._slot.viewers or not w.runner._slot.answering:
+            return False
+        assert why == "a entrada da masmorra travou"
         at.append(w.clock.now)
         if cures:
             w.game.stuck = w.game.silent = False
+        return True
 
     w.runner._reload = reload
     return at
@@ -1135,3 +1144,87 @@ async def test_with_someone_on_the_remote_screen_the_game_is_not_reloaded(make: 
     w.runner._slot.viewers = 0
     await run_until_idle(w)
     assert len(reloads) == 1 and w.game.keys == {"Colosso Glacial": 0}
+
+
+async def test_a_remote_screen_left_open_does_not_keep_the_hero_in_town(make: Any) -> None:
+    w = make({"Colosso Glacial": 5}, hunting="gate-9", stuck=True)
+    reloads = reloading(w, cures=True)
+    w.runner._slot.viewers = 1
+    began = w.clock.now
+    while w.runner.state.state != "caçando":
+        w.clock.now += await w.runner.tick()
+        assert w.clock.now - began < 3600
+    assert reloads == [] and w.game.hunting == "gate-9" and w.flags.flags.dungeons is False
+    assert 600 <= w.clock.now - began < 900
+
+
+async def test_an_entry_read_as_refused_is_followed_and_never_counts(make: Any) -> None:
+    w = make({"Colosso Glacial": 5}, misread=True)
+    reloads = reloading(w, cures=True)
+    await run_until_idle(w)
+    assert reloads == [] and w.game.keys == {"Colosso Glacial": 0}
+    assert w.runner.state.done == {"Colosso Glacial": 5}  # com o nome certo, não "?"
+    assert not any("não entrei em" in e for e in events(w))
+
+
+async def test_with_the_game_silent_a_failed_entry_says_nothing(make: Any) -> None:
+    # O servidor calado pode ser o dono entrando em outro aparelho: não conta e não recarrega (a
+    # recarga tomaria a sessão dele); quem decide é o supervisor.
+    w = make({"Colosso Glacial": 5}, silent=True)
+    reloads = reloading(w, cures=True)
+    w.runner._slot.answering = False
+    for _ in range(8):
+        await w.runner.tick()
+    assert reloads == [] and w.runner._fails == 0 and w.runner.state.state == "esperando"
+    assert events(w) == []
+    w.runner._slot.answering = True
+    await run_until_idle(w)
+    assert len(reloads) == 1 and w.game.keys == {"Colosso Glacial": 0}
+
+
+async def test_the_count_starts_over_when_the_owner_turns_the_routine_off(make: Any) -> None:
+    w = make({"Colosso Glacial": 5}, stuck=True)
+    reloads = reloading(w, cures=False)
+    w.runner._slot.viewers = 1
+    for _ in range(5):
+        await w.runner.tick()
+    assert w.runner._fails > 3
+    # O dono leva o herói para a caçada e desliga a chave; ligar de novo é uma viagem nova.
+    w.game.hunting = "gate-9"
+    await w.flags.set(dungeons=False)
+    await w.runner.tick()
+    assert (w.runner._fails, w.runner._stuck_since) == (0, None)
+    w.runner._slot.viewers = 0
+    w.game.stuck, w.game.silent = False, True
+    await w.flags.set(dungeons=True)
+    await w.runner.tick()
+    await w.runner.tick()
+    assert w.runner._fails == 1 and reloads == []
+
+
+async def test_a_new_session_gives_the_entry_another_chance(make: Any) -> None:
+    w = make({"Colosso Glacial": 2}, hunting="gate-9", stuck=True, return_ok=False)
+    reloading(w, cures=False)
+    for _ in range(60):
+        await w.runner.tick()
+        if w.runner._giving_up:
+            break
+    w.runner._slot.phase = Phase.ASSUMIDO  # a conta entrou em outro aparelho
+    await w.runner.tick()
+    w.runner._slot.phase = Phase.JOGANDO
+    w.game.stuck, w.game.return_ok = False, True
+    await run_until_idle(w)
+    assert w.game.entered == ["Colosso Glacial"] * 2 and w.game.hunting == "gate-9"
+
+
+async def test_the_reload_that_puts_the_hero_back_inside_waits_for_the_fight(make: Any) -> None:
+    # Viagem que saiu da cidade (sem volta guardada): a recarga devolve o herói à luta, sem o
+    # contador. Sair ali perderia a chave.
+    w = make({"Colosso Glacial": 3}, stuck=True, spot_ok=False)
+    reloading(w, cures=True)
+    while not w.runner._reloaded:
+        await w.runner.tick()
+    w.game.current, w.game.since, w.game.lost_counter = "Colosso Glacial", w.clock.now, True
+    before = w.game.calls.count("leave")
+    await w.runner.tick()
+    assert w.runner.state.reason == IN_FLIGHT and w.game.calls.count("leave") == before

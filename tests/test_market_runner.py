@@ -45,6 +45,9 @@ class FakeSlot:
     viewers: int = 0
 
 
+BOUND = "Item vinculado a você: não pode ser trocado, anunciado no Mercado nem guardado no cofre."
+
+
 @dataclass
 class FakeBrowser:
     """A página do jogo: cada passo responde ok e, como o jogo real, o servidor manda pelo
@@ -96,6 +99,9 @@ class FakeBrowser:
     # O jogo cria o anúncio de item nesta moeda, seja qual for a pedida (o pior caso: a Pedra
     # sair em 💎 com o preço de ouro, ou a 1 de ouro com o preço de 💎).
     sell_coin: str | None = None
+    # As pilhas de Pedra na mochila, (quantas, vinculada à conta), da maior para a menor (30/12).
+    # Vazio: uma pilha só, do tamanho que o robô pedir.
+    piles: list[tuple[int, bool]] = field(default_factory=list)
     # Como o Mercado abriu: pelo dock ou, na luta do Coliseu, pelo menu geral do jogo.
     opened_by: str = "dock"
     # Aba Histórico (estudo, 08/12): as vendas que ela manda; sem a aba, o jogo não a mostra.
@@ -247,6 +253,16 @@ class FakeBrowser:
             return {"ok": True}
         if script == ui.SELL_ITEM_JS:
             qty = arg["quantity"] or 25
+            if self.piles:
+                if arg["skip"] >= len(self.piles):
+                    return {"ok": False, "why": "sem_item", "detail": ["nenhum item na lista"]}
+                size, bound = self.piles[arg["skip"]]
+                if bound:
+                    self.calls.append(f"recusada:{size}")
+                    return {"ok": False, "why": "recusado", "detail": [BOUND]}
+                qty = min(qty, size, sum(n for n, _ in self.piles) - arg["keep"])
+                if qty < arg["minimum"]:
+                    return {"ok": False, "why": "pilha_menor", "detail": [str(self.piles)]}
             self.calls.append(f"anunciar:{arg['name']}:{qty}x{arg['quote']}:{arg['currency']}"
                               f":{arg['receive']}")  # fmt: skip
             coin = self.sell_coin or ("DIAMOND" if arg["currency"] == "Diamante" else "GOLD")
@@ -1193,6 +1209,68 @@ def guard_kept(w: World) -> int:
     stored = w.ledger.stone_guard()
     assert stored is not None
     return math.ceil(stored[0] - 1e-9)
+
+
+async def test_stones_in_two_piles_go_out_one_pile_at_a_time(keys: World) -> None:
+    # 30/12: a tela nova anuncia de uma pilha só. O evento e o livro dizem o que saiu, não o plano.
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 226)  # guarda de 68, 158 à venda
+    w.browser.piles = [(120, False), (106, False)]
+    await w.runner.tick()
+    assert sells(w) == ["120x254.999"]
+    assert [g.quantity for g in w.ledger.open_goods("anuncio")] == [120]
+    assert any("anunciar 120 pedras" in m for m in events(w))
+    assert not any("158 pedras" in m for m in events(w))
+    # A olhada seguinte anuncia o resto, sem tocar na guarda.
+    w.browser.piles = [(106, False)]
+    await next_look(w)
+    assert sells(w) == ["38x254.999"] and guard_kept(w) == 68
+
+
+async def test_a_bound_pile_gives_way_to_the_next_one(keys: World) -> None:
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 226)
+    w.browser.piles = [(120, True), (106, False)]
+    await w.runner.tick()
+    assert "recusada:120" in w.browser.calls and sells(w) == ["106x254.999"]
+    assert not any("não anunciei" in m for m in events(w))
+
+
+async def test_only_bound_stones_tell_why_and_list_nothing(keys: World) -> None:
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 226)
+    w.browser.piles = [(226, True)]
+    await w.runner.tick()
+    assert sells(w) == [] and w.browser.calls.count("recusada:226") == 1
+    assert any("não anunciei" in m and "vinculado a você" in m for m in events(w))
+
+
+async def test_a_stale_count_never_sells_the_guard(keys: World) -> None:
+    # O robô acha que há 130 (39 de guarda) e a mochila já só tem 40: não anuncia as 40.
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 130)
+    w.browser.piles = [(40, False)]
+    await w.runner.tick()
+    assert sells(w) == [] and any("pequena demais" in m for m in events(w))
+
+
+async def test_the_guard_is_not_saved_while_the_count_is_on_its_way(keys: World) -> None:
+    w = keys
+    w.browser.vitrine = {"Pedra de Encantamento": [stone(255_000, 212, "leozinho")]}
+    bag(w, 100)
+    await w.runner.tick()
+    assert guard_kept(w) == 30
+    bag(w, 5)
+    w.feed.view.unsure.add("pedra-encantamento")
+    await next_look(w)
+    assert guard_kept(w) == 30
+    w.feed.view.unsure.clear()
+    await next_look(w)
+    assert guard_kept(w) == 5
 
 
 async def next_look(w: World) -> None:

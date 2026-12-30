@@ -91,6 +91,8 @@ KEYS_EVERY_S = 10 * 60.0
 MATERIALS_SLACK_S = 60.0
 # Depois disto a olhada não começa outra ação de materiais (só termina o par já começado).
 MATERIALS_ACT_S = 90.0
+# Pilhas da mochila tentadas numa venda: a maior e as seguintes, se o jogo recusar a vinculada.
+MAX_PILES = 3
 # Antes da primeira olhada que sabe os preços (reinício, chave ligada agora), o ouro guardado é o
 # máximo que as chaves usam: o câmbio roda antes delas e abriria compra nova com ele.
 KEY_HOLD_MAX = materials.KEY_TARGET * materials.KEY_MAX
@@ -1737,7 +1739,8 @@ class MarketRunner:
         # pedras compara a soma com a da olhada anterior e com as vendas gravadas até agora.
         at = self._clock()
         stones = view.materials.get(model.STONE, 0) if view.materials_at else None
-        guard = await self._stone_guard(stones, listings, goods, at)
+        sure = model.STONE not in view.unsure
+        guard = await self._stone_guard(stones, listings, goods, at, sure)
         lots = await asyncio.to_thread(self.ledger.lots)
         # Chaves primeiro (dono, 20/12): o ouro da carteira (sem base desde 03/12; com
         # `MARKET_BASE_GOLD`, o que passa dela) é das chaves, fora o que a venda rendeu às
@@ -1794,9 +1797,11 @@ class MarketRunner:
 
     async def _stone_guard(
         self, bag: int | None, listings: Sequence[materials.Mine], goods: Sequence[Good],
-        at: float,
+        at: float, sure: bool,
     ) -> int | None:  # fmt: skip
-        """A guarda das pedras desta olhada (dono, 21/12; a regra em `materials`). Grava só a olhada
+        """A guarda das pedras desta olhada (dono, 21/12; a regra em `materials`). Não grava com a
+        conta da bolsa a caminho (`sure` falso): um número baixo de passagem derrubaria a guarda.
+        Grava só a olhada
         sem pedra a caminho pelo correio: com o correio desta olhada limpo, nenhum anúncio do robô
         fechado (vencido, cancelado) depois dele e nenhum dos anúncios contados na olhada que
         gravou sumido do jogo sem o livro fechar. Nas outras, a guarda conta a entrada como se a
@@ -1815,11 +1820,12 @@ class MarketRunner:
         )
         late = await asyncio.to_thread(self.ledger.closed_goods_quantity, GOOD_LISTING,
                                        model.STONE, self._mail_at)  # fmt: skip
-        if not self._mail_clean or vanished or late:
+        if not sure or not self._mail_clean or vanished or late:
             back = await asyncio.to_thread(self.ledger.closed_goods_quantity, GOOD_LISTING,
                                            model.STONE, since)  # fmt: skip
-            logger.info("materials: stone guard not written (mail clean %s, %s vanished, %s "
-                        "closed since the mail)", self._mail_clean, vanished, late)  # fmt: skip
+            logger.info("materials: stone guard not written (count sure %s, mail clean %s, %s "
+                        "vanished, %s closed since the mail)", sure, self._mail_clean, vanished,
+                        late)  # fmt: skip
             return materials.guard_peek(prev, bag, listed + vanished + back, sold)
         replayed = None
         if prev is None:
@@ -2008,7 +2014,10 @@ class MarketRunner:
                     continue
             label = _describe_material(action)
             if action.kind is materials.Kind.SELL:
-                ok = await self._sell_stones(action, label)
+                listed = await self._sell_stones(action, label, materials.stones_kept(snap))
+                ok = None if listed is None else listed > 0
+                if listed:  # pode sair menos que o plano: a maior pilha da mochila
+                    action = replace(action, quantity=listed)
             elif action.kind is materials.Kind.BUY:
                 ok = await self._buy_keys(action, label)
             elif action.kind is materials.Kind.REQUEST:
@@ -2035,13 +2044,26 @@ class MarketRunner:
                 keys = None if keys is None else keys - back // action.unit
         return done, keys, gold
 
-    async def _sell_stones(self, action: materials.Action, label: str) -> bool | None:
+    async def _sell_stones(self, action: materials.Action, label: str, keep: int) -> int | None:
+        """Anuncia as pedras; devolve quantas saíram (0 = não anunciou, None = incerto). `keep` = a
+        guarda, conferida de novo com as pilhas que a tela mostra."""
         self._created.clear()
-        step = await self._do(label, lambda: self._ui.sell_item(
-            action.name, action.unit, action.currency, action.quantity))  # fmt: skip
+        said = None
+        for skip in range(MAX_PILES):
+            step = await self._do(label, functools.partial(
+                self._ui.sell_item, action.name, action.unit, action.currency, action.quantity,
+                keep, materials.MIN_LISTING, skip))  # fmt: skip
+            if step.ok:
+                break
+            # A pilha vinculada à conta aparece liberada na tela e só o servidor recusa: vai a
+            # próxima. Sem próxima, o motivo é o da recusa.
+            said = said or step
+            if step.why != "recusado" or "vinculado" not in step.detail.casefold():
+                break
         if not step.ok:
-            await self._event(f"Mercado: não anunciei: {say(step.why, step.detail)}: {label}")
-            return False
+            assert said is not None
+            await self._event(f"Mercado: não anunciei: {say(said.why, said.detail)}: {label}")
+            return 0
 
         def stone(x: model.Listing) -> bool:
             return x.kind == model.ITEM and (x.def_id == action.def_id or x.name == action.name)
@@ -2069,7 +2091,7 @@ class MarketRunner:
             self.ledger.record_good, GOOD_LISTING, created.id, model.STONE, created.quantity,
             action.unit, created.created_ms, created.expires_ms,
         )  # fmt: skip
-        return True
+        return created.quantity
 
     async def _wrong_currency(self, wrong: model.Listing, label: str) -> None:
         """O jogo criou o anúncio de Pedra noutra moeda (em 💎 no lugar de ouro, ou o contrário): o

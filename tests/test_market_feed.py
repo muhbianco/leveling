@@ -199,6 +199,41 @@ def test_inventory_delta_tracks_stones_and_keys_only() -> None:
     assert feed.view.materials == {"chave-ogro-tirano": 0}
 
 
+def test_one_pile_of_two_is_not_the_total_of_the_bag() -> None:
+    # 30/12: 226 pedras em duas pilhas. A entrega de uma virava o total (e a pilha vendida inteira
+    # zerava a conta). Vale o resumo do jogo, que vem a cada mudança; até ele, a conta é incerta.
+    feed = feed_with_schema()
+    stone = model.STONE
+
+    def summary(*piles: int) -> None:
+        rows = [{"def_id": stone, "qty": n} for n in piles]
+        feed.on_frame(encode({"character_patch": {"inventory": {"materials": rows}}}))
+
+    def pile(uid: str, qty: int) -> None:
+        feed.on_frame(encode({"inventory_delta": {"updated": [
+            {"uid": uid, "def_id": stone, "qty": qty}]}}))  # fmt: skip
+
+    summary(226)
+    assert feed.view.materials[stone] == 226 and not feed.view.unsure
+    pile("2", 27)
+    assert feed.view.materials[stone] == 226 and feed.view.unsure == {stone}
+    summary(227)
+    assert feed.view.materials[stone] == 227 and not feed.view.unsure
+    # Vendida a pilha de 200 inteira.
+    pile("1", 200)
+    feed.on_frame(encode({"inventory_delta": {"removed": ["1"]}}))
+    assert feed.view.materials[stone] == 227 and feed.view.unsure == {stone}
+    summary(27)
+    assert feed.view.materials[stone] == 27 and not feed.view.unsure
+    # O resumo antes da entrega: as pilhas batem com ele, a conta é certa.
+    summary(28)
+    pile("2", 28)
+    assert feed.view.materials[stone] == 28 and not feed.view.unsure
+    # Uma linha por pilha no resumo: soma, como o cliente do jogo.
+    summary(200, 28)
+    assert feed.view.materials[stone] == 228
+
+
 def test_panel_items_follow_the_bag_and_survive_a_summary_without_them() -> None:
     # Painel de moedas (08/12): núcleo e pedras da mina também são seguidos na mochila; o resumo de
     # materiais que não os traz não apaga o que a entrega disse.

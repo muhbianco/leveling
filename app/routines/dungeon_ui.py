@@ -310,12 +310,17 @@ ENTER_JS = (
   const errors = () => [...document.querySelectorAll('.slToast-error')];
   const before = new Set(errors());
   enter.click();
-  let said = null;
-  for (let i = 0; i < 12 && !said && (i < 5 || vis(w)); i += 1) {
+  // Um aviso vermelho de outra coisa pode cair no meio de uma entrada aceita: só é recusa com o
+  // painel ainda aberto 1 s depois dele.
+  let said = null, since = 0;
+  for (let i = 0; i < 12 && (i < 5 || vis(w)) && !(said && i - since >= 4); i += 1) {
     await sl(250);
-    said = errors().find((t) => !before.has(t)) || null;
+    if (!said) {
+      said = errors().find((t) => !before.has(t)) || null;
+      since = i;
+    }
   }
-  if (said) {
+  if (said && vis(w)) {
     const text = (said.innerText || '').replace(/\\s+/g, ' ').trim();
     return {ok: false, why: 'recusado', detail: [text.slice(0, 120)]};
   }
