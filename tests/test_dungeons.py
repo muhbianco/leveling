@@ -75,6 +75,12 @@ class Game:
     # A série que o jogo não continua (fica o contador e o herói na cidade) e o herói que não volta.
     stalls: bool = False
     stays: bool = False
+    # O herói perde da luta `loses_from` em diante: 10 s morto, sem o "Sair", o contador e a janela
+    # de resultado; `mute` = nem depois o jogo diz por quê (outra janela na frente da fila).
+    loses_from: int = 0
+    mute: bool = False
+    # O painel marca a masmorra em que o herói está (`live`), como o jogo.
+    marks_live: bool = True
     portal_on: set[int] = field(default_factory=set)
     afk: bool = False
     # Luta do Coliseu (html.twBattle): o HUD some.
@@ -137,6 +143,13 @@ class Game:
                      if self.total > 1 and not self.stopped else "")  # fmt: skip
             if elapsed < self.fight_s:
                 return True, count
+            if self.loses_from and len(self.fights) >= self.loses_from:
+                if elapsed >= self.fight_s + 10:
+                    self.current = None
+                    self.result = (
+                        "" if self.mute else "RESULTADO DO CHEFE | Terminou com uma derrota."
+                    )
+                return False, ""
             if self.won < len(self.fights):
                 self.won = len(self.fights)
                 self.feed.view.materials[model.STONE] = (
@@ -149,8 +162,9 @@ class Game:
             assert self.current is not None
             if self.stopped or self.run >= self.total or self.keys[self.current] <= 0:
                 self.current = None
-                self.result = ("Você parou as lutas automáticas." if self.stopped
-                               else "Todas as lutas pedidas foram feitas.")  # fmt: skip
+                self.result = "RESULTADO DAS LUTAS AUTOMÁTICAS | " + (
+                    "Você parou as lutas automáticas." if self.stopped
+                    else "Todas as lutas pedidas foram feitas.")  # fmt: skip
                 return False, ""
             if self.stalls or elapsed < self.fight_s + self.exit_s + self.town_s:
                 return False, count
@@ -165,7 +179,7 @@ class Game:
         elapsed = self.clock.now - self.since
         if self.left_by_owner_at is not None and self.clock.now >= self.left_by_owner_at:
             self.current = None
-            self.result = "Você saiu da dungeon."
+            self.result = "RESULTADO DO CHEFE | Você saiu da dungeon."
             return False, ""
         if self.current in self.group or self.current in self.dimensional:
             run = int(elapsed // self.fight_s)
@@ -222,7 +236,8 @@ class Game:
             nodes = [
                 {"name": n, "keys": k, "level": f"Nv {self.levels.get(n, 1)}",
                  "tab": "dimensional" if n in self.dimensional else "dungeons",
-                 "state": "locked" if n in self.locked or not k else "available"}
+                 "state": ("live" if n == self.current and self.marks_live
+                           else "locked" if n in self.locked or not k else "available")}
                 for n, k in self.keys.items()
             ]  # fmt: skip
             return {"ok": True, "nodes": nodes, "hero": self.hero}
@@ -274,15 +289,17 @@ class Game:
             self.calls.append("leave")
             if self.current is None:
                 return {"ok": False, "why": "sem_sair"}
-            self.result = "Você saiu da dungeon."
+            self.result = "RESULTADO DO CHEFE | Você saiu da dungeon."
             if self.current in self.group or self.current in self.dimensional:
                 done = min(self.runs_left, int((self.clock.now - self.since) // self.fight_s))
                 self.keys[self.current] += self.runs_left - done
             self.current = None
             return {"ok": True}
         if script == dui.POPUPS_JS:
+            self.clock.now += 0 if self.result else (arg or 2500) / 1000  # espera a janela abrir
+            self.hud()
             said, self.result = self.result, ""
-            return {"ok": True, "detail": [f"RESULTADO | {said}"] if said else []}
+            return {"ok": True, "detail": [said] if said else []}
         if script == dui.CLOSE_PANEL_JS:
             self.calls.append("close")
             return {"ok": True}
@@ -426,7 +443,7 @@ async def test_the_series_the_game_ends_early_is_started_again(make: Any) -> Non
         if script == dui.ENTER_JS and len(w.game.entered) == 1:
             w.game.total = 2
         if script == dui.POPUPS_JS and out["detail"] and len(w.game.entered) == 1:
-            out["detail"] = ["RESULTADO | Acabaram as chaves para a dificuldade da luta."]
+            out["detail"] = ["RESULTADO DO CHEFE | Acabaram as chaves para a dificuldade da luta."]
         return out
 
     w.game.evaluate = short  # type: ignore[method-assign]
@@ -437,9 +454,9 @@ async def test_the_series_the_game_ends_early_is_started_again(make: Any) -> Non
 
 @pytest.mark.parametrize(
     ("said", "told"),
-    [("Você saiu da dungeon.", "alguém saiu de Ogro Tirano com 3 chaves"),
-     ("Você parou as lutas automáticas.", "alguém saiu de Ogro Tirano com 3 chaves"),
-     ("Terminou com uma derrota.", "o herói perdeu a luta de Ogro Tirano com 3 chaves")],
+    [("Você saiu da dungeon.", "alguém saiu de Ogro Tirano, com 3 chaves"),
+     ("Você parou as lutas automáticas.", "alguém saiu de Ogro Tirano, com 3 chaves"),
+     ("Terminou com uma derrota.", "o herói perdeu a luta de Ogro Tirano, com 3 chaves")],
 )  # fmt: skip
 async def test_a_series_someone_ended_or_lost_turns_the_routine_off(
     make: Any, said: str, told: str
@@ -449,7 +466,7 @@ async def test_a_series_someone_ended_or_lost_turns_the_routine_off(
 
     async def ended(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if script == dui.STATE_JS and len(w.game.fights) == 2:
-            w.game.current, w.game.result = None, said
+            w.game.current, w.game.result = None, f"RESULTADO DO CHEFE | {said}"
         return await original(script, arg, wait_s)
 
     w.game.evaluate = ended  # type: ignore[method-assign]
@@ -1475,3 +1492,90 @@ async def test_turning_off_with_the_portal_open_leaves_it(make: Any) -> None:
     await turned_off(w, lambda hud: len(w.game.fights) == 1 and w.clock.now - w.game.since > 38)
     assert w.game.calls.count("leave") == 1 and w.game.keys == {"Ogro Tirano": 4}
     assert w.game.hunting == "op-x"
+
+
+# --- os achados da revisão da série (30/12) ------------------------------------------------------
+
+
+@pytest.mark.parametrize("mute", [False, True])
+async def test_a_defeat_costs_one_key_even_when_the_game_does_not_tell(
+    make: Any, mute: bool
+) -> None:
+    w = make({"Ogro Tirano": 20}, hunting="op-x", loses_from=2, mute=mute)
+    for _ in range(12):
+        await w.runner.tick()
+        if w.runner.state.state == "caçando":
+            break
+    assert len(w.game.fights) == 2 and w.game.keys == {"Ogro Tirano": 18}
+    assert not w.flags.flags.dungeons and w.game.hunting == "op-x"
+    told = "sem vitória, e o jogo não disse por quê" if mute else "o herói perdeu a luta"
+    assert sum(told in e and "18 chaves" in e for e in events(w)) == 1
+
+
+def by_hand(w: World, name: str, total: int) -> None:
+    """O dono começou a série pela tela, antes de ligar a chave."""
+    w.game.current, w.game.since = name, w.clock.now
+    w.game.run, w.game.total = 1, total
+    w.game.keys[name] -= 1
+    w.game.fights.append(name)
+
+
+async def test_a_series_the_owner_started_becomes_the_trip_of_the_routine(make: Any) -> None:
+    w = make({"Ogro Tirano": 4}, party_hunt="op-grupo")
+    by_hand(w, "Ogro Tirano", 4)
+    await run_until_idle(w)
+    assert w.game.entered == [] and w.runner.state.done == {"Ogro Tirano": 4}
+    assert w.game.hunting == "op-grupo"  # acabou a série: volta para o grupo, não fica na cidade
+    # Desligada no meio: para a série dele também, e volta.
+    w = make({"Ogro Tirano": 10}, party_hunt="op-grupo")
+    by_hand(w, "Ogro Tirano", 10)
+    await turned_off(w, lambda hud: len(w.game.fights) == 3)
+    assert len(w.game.fights) == 3 and w.game.keys == {"Ogro Tirano": 7}
+    assert w.game.hunting == "op-grupo"
+
+
+async def test_the_owner_leaving_his_own_series_is_respected(make: Any) -> None:
+    w = make({"Ogro Tirano": 10})
+    by_hand(w, "Ogro Tirano", 10)
+    w.game.left_by_owner_at = w.clock.now + 100
+    await run_until_idle(w)
+    assert w.game.entered == [] and not w.flags.flags.dungeons
+    assert any("alguém saiu de Ogro Tirano" in e for e in events(w))
+
+
+async def test_the_hunt_of_the_owner_is_never_taken_for_a_fight(make: Any) -> None:
+    # A conta entrou em outro aparelho no meio da série; o dono deixou o herói numa caçada dele.
+    w = make({"Ogro Tirano": 5}, hunting="op-x")
+    original = w.game.evaluate
+
+    async def taken(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == dui.STATE_JS and len(w.game.fights) == 2:
+            await w.flags.set(dungeons=False)
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = taken  # type: ignore[method-assign]
+    while w.flags.flags.dungeons:
+        await w.runner.tick()
+    assert w.runner._fighting
+    w.game.current, w.game.hunting = None, "op-do-dono"
+    began, calls = w.clock.now, len(w.game.calls)
+    await w.runner.tick()
+    assert w.game.hunting == "op-do-dono" and w.clock.now - began < 5
+    assert "leave-hunt" not in w.game.calls[calls:] and "stop-auto" not in w.game.calls[calls:]
+    assert not (w.dir / "hunt-return.json").exists()
+
+
+async def test_a_screen_error_while_the_fight_ends_keeps_the_way_back(make: Any) -> None:
+    w = make({"Ogro Tirano": 5}, hunting="op-x", fight_s=90.0)
+    original = w.game.evaluate
+    failed: list[bool] = []
+
+    async def glitch(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == dui.STATE_JS and w.game.stopped and not failed:
+            failed.append(True)
+            raise TimeoutError
+        return await original(script, arg, wait_s)
+
+    w.game.evaluate = glitch  # type: ignore[method-assign]
+    await turned_off(w, lambda hud: len(w.game.fights) == 2)
+    assert failed and w.game.hunting == "op-x" and len(w.game.fights) == 2

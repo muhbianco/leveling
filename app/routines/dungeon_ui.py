@@ -306,9 +306,12 @@ ENTER_JS = (
       .find((x) => /Portal Vermelho/i.test(x.innerText || ''));
     const box = skip && skip.querySelector('input[type=checkbox]');
     if (box && !box.checked) {
+      // Recusada pelo servidor, a opção continua marcada na tela: quem conta é o aviso vermelho.
+      const old = new Set(document.querySelectorAll('.slToast-error'));
       box.click();
       await sl(600);
-      note = box.checked ? 'pular_portal' : '';
+      const refused = [...document.querySelectorAll('.slToast-error')].some((t) => !old.has(t));
+      note = box.checked && !refused ? 'pular_portal' : '';
     }
   }
   const max = side.querySelector('.slNumMax');
@@ -429,6 +432,9 @@ LEAVE_JS = """async () => {
   return {ok: true};
 }"""
 
+# As janelas do HUD vêm uma de cada vez, em fila (`w5`, main). A da morte ("Seu caçador morreu") só tem
+# "Entendi" e escondia o resultado da série atrás dela (30/12). A que não se fecha por aqui (o
+# presente) fica, e o que estiver atrás dela não é lido.
 POPUPS_JS = """async (waitMs) => {
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
@@ -436,12 +442,15 @@ POPUPS_JS = """async (waitMs) => {
   const texts = [];
   while (Date.now() - t0 < waitMs) {
     const pops = [...document.querySelectorAll('.slHudPopup,.slHudPopupWin')].filter(vis);
+    if (!pops.length && texts.length) break;
+    let closed = false;
     for (const p of pops) {
-      texts.push((p.innerText || '').replace(/\\n/g, ' | ').slice(0, 300));
-      const b = [...p.querySelectorAll('button')].find((x) => /FECHAR/i.test(x.innerText));
-      if (b) { b.click(); await sl(400); }
+      const text = (p.innerText || '').replace(/\\n/g, ' | ').slice(0, 300);
+      if (!texts.includes(text)) texts.push(text);
+      const b = [...p.querySelectorAll('button')].find((x) => /FECHAR|^\\s*ENTENDI\\s*$/i.test(x.innerText));
+      if (b) { b.click(); closed = true; await sl(400); }
     }
-    if (pops.length) break;
+    if (pops.length && !closed) break;
     await sl(300);
   }
   return {ok: true, detail: texts};

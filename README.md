@@ -629,8 +629,9 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     keeper saía e entrava de novo a cada chave: 28 s por chave na vaga 4 para uma luta de 11 s.
     Para no meio (chave desligada, hora da mina) pelo "Parar automático" do jogo, e a luta em
     andamento termina; o "Sair" no fim da luta travava a entrada seguinte. A janela de resultado do
-    jogo diz por que a série acabou: derrota, ou alguém que saiu ou parou pela tela, desliga a
-    chave; o resto (chaves daquela dificuldade no fim, queda) entra de novo com o que sobrou.
+    jogo diz por que a série acabou: derrota, alguém que saiu ou parou pela tela, ou luta não
+    vencida sem o motivo na tela, desliga a chave; o resto (chaves daquela dificuldade no fim,
+    queda) entra de novo com o que sobrou. A série que o dono começou à mão vira a viagem da rotina.
   - "Pular o Portal Vermelho nas chaves" (opção do jogo, 30/12): é do personagem, guardada no
     servidor do jogo, com dois botões que mexem na mesma coisa: Auto-Helper → Configurar → Farm, e a
     tela da masmorra de chave, em cima de "Entrar na masmorra". O keeper liga pela tela da masmorra

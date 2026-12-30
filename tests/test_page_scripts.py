@@ -883,11 +883,37 @@ def test_a_key_boss_is_entered_with_the_portal_skipped(tmp_path: Path) -> None:
     out = enter("")
     assert out["log"] == ["aba:dungeons", "no:Matriarca Tumular", "pular", "entrar"]
     assert (out["r"]["ok"], out["r"]["why"], out["r"]["note"]) == (True, "chefe", "pular_portal")
+    # Recusada pelo servidor, a caixa continua marcada e o jogo mostra o aviso vermelho: não diz que
+    # ligou (e o aviso não vira recusa da entrada).
+    out = enter("skip.click = () => { log.push('pular'); skip.checked = true; "
+                "toasts.push({innerText: 'Erro desconhecido.'}); };")  # fmt: skip
+    assert out["r"]["ok"] and out["r"]["note"] == "" and out["log"][-1] == "entrar"
     # Já ligada: não mexe (o clique desligaria). Cliente sem o botão, ou clique que não pegou: entra.
     for setup, log in (("skip.checked = true;", []), ("state.old = true;", []),
                        ("state.jammed = true;", ["pular"])):  # fmt: skip
         out = enter(setup)
         assert out["log"][2:] == [*log, "entrar"] and out["r"]["ok"] and out["r"]["note"] == ""
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_result_behind_the_death_report_is_read(tmp_path: Path) -> None:
+    # O jogo abre uma janela por vez; a da morte só tem "Entendi" (30/12).
+    dom = """
+    const log = [];
+    const pop = (text, button) => ({innerText: text, getBoundingClientRect: () => ({width: 300}),
+      querySelectorAll: () => [{innerText: '\u2715'}, {innerText: button, click: () => {
+        log.push(button); shown = []; setTimeout(() => { shown = queue.splice(0, 1); }, 350); }}]});
+    const queue = [pop('RESULTADO DO CHEFE\\nTerminou com uma derrota.', 'FECHAR')];
+    let shown = [pop('SEU CA\u00c7ADOR MORREU', 'Entendi')];
+    globalThis.document = {querySelectorAll: () => shown};
+    """
+    out = _run(tmp_path, dom, f"() => ({dungeon_ui.POPUPS_JS})(5000)")
+    assert out["log"] == ["Entendi", "FECHAR"]
+    assert out["r"]["detail"][1] == "RESULTADO DO CHEFE | Terminou com uma derrota."
+    # O presente não se fecha por aqui, e não prende a rotina.
+    gift = dom.replace("'Entendi'", "'Abrir presente'")
+    out = _run(tmp_path, gift, f"() => ({dungeon_ui.POPUPS_JS})(5000)")
+    assert out["log"] == [] and len(out["r"]["detail"]) == 1
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")

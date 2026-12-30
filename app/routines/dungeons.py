@@ -145,6 +145,16 @@ NEXT_FIGHT_S = 20.0
 # Chefe morto e o jogo não levou o herói para a cidade (a conta do HUD é de uns 5 s): a rotina sai.
 STAYED_S = 30.0
 # Como a janela "Resultado das lutas automáticas" diz que a série acabou (textos do jogo).
+# Só o que está em GOES_ON (ou a última luta vencida) deixa a rotina entrar de novo: sem o motivo na
+# tela, uma derrota viraria uma chave perdida por entrada, até a bolsa acabar.
+RESULT = re.compile(r"Resultado d(?:o chefe|as lutas automáticas)", re.IGNORECASE)
+GOES_ON = re.compile(
+    r"Acabaram as chaves|conexão caiu|sessão foi interrompida|servidor reiniciou"
+    r"|Todas as lutas pedidas|não pôde começar",
+    re.IGNORECASE,
+)
+# O jogo não abre a janela de resultado com o herói morto, e ele fica 10 s assim.
+DEAD_WAIT_MS = 12_000
 LEFT_BY_HAND = re.compile(r"Você (saiu da dungeon|parou as lutas)", re.IGNORECASE)
 DEFEATED = re.compile(r"Terminou com uma derrota", re.IGNORECASE)
 # A chave do painel desliga sozinha no fim (30/11), então qualquer chave vale para sair da caçada:
@@ -473,6 +483,8 @@ class DungeonRunner:
             self._fresh_start()  # entrou, afinal
             kind = "grupo" if GROUP_HUD in hud.hud else "chefe"
             await self._set("rodando", "acompanhando a masmorra em andamento")
+            if kind == "chefe":
+                await self._take_over()
             await self._follow(self._target or self.state.current or "?", kind, None)
             return 1.0
         if hud.in_hunt:
@@ -529,6 +541,20 @@ class DungeonRunner:
             )
         await self._follow(target.name, entered.why or "chefe", target.keys)
         return 1.0
+
+    async def _take_over(self) -> None:
+        """A série de chefe que já estava em andamento (o dono começou pela tela e ligou a chave)
+        vira a viagem da rotina: ela a para e volta para a caçada como se tivesse entrado. O nome
+        vem do painel: é por ele que o fim da série confere as chaves."""
+        if self._spot is None:
+            self._spent_from_town = True
+        if self._target:
+            return
+        async with self._ui_lock:
+            opened, nodes = await self._ui.open_dungeons()
+            await self._ui.close_panel()
+        if opened.ok:
+            self._target = next((n.name for n in nodes if n.state == "live"), "")
 
     async def _cannot_enter(self, target: Node, why: str) -> float:
         """O herói não entrou. Tenta de novo até `MAX_ENTER_FAILS`; aí recarrega o jogo uma vez e,
@@ -704,11 +730,16 @@ class DungeonRunner:
         hud = await self._hud()
         if hud.afk or hud.modals or hud.in_mine or (hud.in_arena and not hud.in_dungeon):
             return None
-        # Com uma chave só a luta não tem contador: quem sabe que é ela é a rotina.
-        fighting, self._fighting = self._fighting, False
+        # Com uma chave só, ou depois do "Parar automático", a luta não tem contador: quem sabe que
+        # é ela é a rotina, e o mapa confirma (a caçada do dono está nele; a luta de chefe, não).
+        fighting = self._fighting
+        if fighting and hud.in_hunt and not hud.in_dungeon:
+            _, spot = await self._ui.hunt_spot()
+            await self._ui.close_panel()
+            fighting = spot is None
         if hud.in_hunt and not hud.in_dungeon and not fighting:
             # Já numa caçada (o dono levou o herói): a volta não é mais nossa.
-            self._spent_from_town = False
+            self._spent_from_town = self._fighting = False
             await self._save_spot(None)
             return None
         self.active = True
@@ -726,6 +757,7 @@ class DungeonRunner:
                     await self._set("erro", f"{label}: não consegui sair da masmorra: "
                                     + explain(left.why or "na masmorra"))  # fmt: skip
                     return GATE_CHECK_S
+            self._fighting = False
             await self._event(f"Masmorras: {cause}; saí da masmorra")
         return await self._go_back(self._spot, cause)
 
@@ -789,7 +821,7 @@ class DungeonRunner:
         self._fighting = kind != "grupo"
         try:
             if await self._watch(name, kind, keys_before):
-                self._fighting = False
+                self._fighting, self._target = False, ""
         finally:
             self._hands_off = False
 
@@ -906,10 +938,11 @@ class DungeonRunner:
     ) -> None:  # fmt: skip
         """A série de lutas de chefe acabou e o herói está na cidade. O jogo diz por quê na janela
         de resultado: fim das chaves (ou das chaves daquela dificuldade), queda, reinício: a rotina
-        segue com o que houver na bolsa. Derrota, ou alguém que saiu ou parou a série pela tela:
-        desliga a rotina. `stopped` = quem parou a série foi a própria rotina."""
+        segue com o que houver na bolsa. Derrota, alguém que saiu ou parou a série pela tela, ou uma
+        luta não vencida sem o jogo dizer o motivo: desliga a rotina. `stopped` =
+        quem parou a série foi a própria rotina."""
         async with self._ui_lock:
-            loot = await self._ui.close_popups()
+            loot = await self._ui.close_popups(2500 if won else DEAD_WAIT_MS)
             opened, nodes = await self._ui.open_dungeons()
             await self._ui.close_panel()
         left = next((n.keys for n in nodes if n.name == name), 0) if opened.ok else 0
@@ -918,15 +951,18 @@ class DungeonRunner:
         logger.info("dungeons: %s series over, %s keys left (%s)", name, left, said[:160])
         if left <= 0 or stopped:
             return
-        by_hand = LEFT_BY_HAND.search(said) or (not said and self._slot.viewers > 0)
-        if by_hand or DEFEATED.search(said):
+        told = RESULT.search(said) is not None
+        by_hand = LEFT_BY_HAND.search(said) or (not told and self._slot.viewers > 0)
+        if by_hand or DEFEATED.search(said) or not (won or GOES_ON.search(said)):
             await self._flags.set(dungeons=False)
             self.active = False
-            await self._set("parado", f"saíram de {name} com {left} chaves sobrando" if by_hand
-                            else f"o herói perdeu a luta de {name}")  # fmt: skip
-            what = f"alguém saiu de {name}" if by_hand else f"o herói perdeu a luta de {name}"
-            await self._event(f"Masmorras: {what} com {left} chaves sobrando; "
-                              "rotina de masmorras desligada")  # fmt: skip
+            if by_hand:
+                what = f"alguém saiu de {name}"
+            elif DEFEATED.search(said):
+                what = f"o herói perdeu a luta de {name}"
+            else:
+                what = f"a luta de {name} acabou sem vitória, e o jogo não disse por quê"
+            await self._set("parado", f"{what}, com {left} chaves sobrando; rotina desligada")
 
     async def _outside(self, name: str, seconds: float, stones_before: int | None) -> None:
         """Fora da masmorra em grupo sem a rotina ter saído: acabou a chave (o normal) ou alguém
