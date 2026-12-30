@@ -1527,14 +1527,20 @@ SELL_ITEM_JS = (
     hits = all.filter((b) => label(b) === name);
     if (!hits.length) empty += 1;
   }
-  if (hits.length > 1) return fail('item_ambiguo', hits.slice(0, 6).map(told));
   if (!hits.length && Date.now() > until) return fail('prazo');
-  if (!hits.length || hits[0].disabled) {
+  // O mesmo item em mais de uma pilha (30/12: 226 pedras em duas, e a venda parou sem escolher): a
+  // tela lista pilha por pilha, e o anúncio sai de uma só. Fica a maior das que podem ser anunciadas.
+  const size = (b) => {
+    const m = /\\u00d7\\s*([\\d.]+)/.exec(told(b).slice(label(b).length));
+    return m ? Number(m[1].replace(/\\./g, '')) : 1;
+  };
+  const pile = hits.filter((b) => !b.disabled).sort((a, b) => size(b) - size(a))[0];
+  if (!pile) {
     // O que havia na tela vai para o evento (para achar a diferença na próxima vez).
     const seen = hits.length ? [hits[0].title] : tiles().slice(0, 6).map(told);
     return fail('sem_item', seen.length ? seen : ['nenhum item na lista']);
   }
-  hits[0].click();
+  pile.click();
   for (let i = 0; i < 10 && raw(md.querySelector('.mkEscolhido b')) !== name; i += 1) await sl(200);
   if (raw(md.querySelector('.mkEscolhido b')) !== name) return fail('sem_item', ['o item não ficou escolhido']);
   // Cada clique redesenha os botões: o "ligado" se lê de novo, não no botão clicado (04/12).
@@ -1551,6 +1557,13 @@ SELL_ITEM_JS = (
   await sl(300);
   const qtyIn = () => md.querySelector('.mkForm .mkQtdLinha input.slInput');
   if (!qtyIn()) return fail('sem_quantidade');
+  // A pilha escolhida é menor que o pedido: sai a pilha, e o resto fica para a próxima olhada. Em 💎
+  // não: o líquido conferido no RESUMO é o da quantidade pedida.
+  const most = Number(qtyIn().max);
+  if (quantity && most > 0 && most < quantity) {
+    if (receive !== null && receive !== undefined) return fail('pilha_menor', hits.slice(0, 6).map(told));
+    quantity = most;
+  }
   if (quantity) {
     setV(qtyIn(), quantity);
   } else {

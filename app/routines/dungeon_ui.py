@@ -305,8 +305,20 @@ ENTER_JS = (
   if (!enter) return {ok: false, why: 'sem_entrar'};
   if (enter.disabled) return {ok: false, why: 'entrar_desligado', detail: [enter.innerText.trim()]};
   const label = enter.innerText.trim();
+  // O jogo recusa por um aviso vermelho e deixa o painel aberto; aceita fechando o painel. 30/12: "Você
+  // já tem uma tentativa de chefe em andamento.", repetido por 6 h sem o keeper ler.
+  const errors = () => [...document.querySelectorAll('.slToast-error')];
+  const before = new Set(errors());
   enter.click();
-  await sl(1200);
+  let said = null;
+  for (let i = 0; i < 12 && !said && (i < 5 || vis(w)); i += 1) {
+    await sl(250);
+    said = errors().find((t) => !before.has(t)) || null;
+  }
+  if (said) {
+    const text = (said.innerText || '').replace(/\\s+/g, ' ').trim();
+    return {ok: false, why: 'recusado', detail: [text.slice(0, 120)]};
+  }
   const benignRe = new RegExp(benign);
   const modals = [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !benignRe.test(m.innerText))

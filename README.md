@@ -220,8 +220,12 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **Chaves e pedras** (`materials`, sub-rotina do mercado, só na vaga do dono; 20/12): chaves das
     4 masmorras de Pedra até 400 no total e a Pedra à venda, com a guarda (30% de cada entrada)
     na bolsa; chave na vitrine até 100.000 e pedido a 90.000 (ver "Chaves e pedras" abaixo). Roda com a chave Mercado ligada.
+    Pedra em mais de uma pilha na mochila: anuncia da maior que o jogo deixar (30/12).
   - **Masmorras:** "gaste todas as chaves agora": gasta as da bolsa, as de Pedra primeiro, volta o
     herói para a caçada do grupo e desliga a própria chave (30/11).
+    O jogo recusou a entrada 3 vezes seguidas (30/12: "Você já tem uma tentativa de chefe em
+    andamento", 6 h repetindo): recarrega o jogo uma vez; se ainda recusar, volta para a caçada com
+    as chaves na bolsa e desliga a chave. Com a tela remota aberta, espera em vez de recarregar.
   - **Mina vermelha** (`mine`, com a hora em `mine_hour`, 0 a 23, padrão 4; 08/12) e **Mina azul**
     (`mine_blue`; 13/12): uma viagem por dia à mina, de madrugada, com todos os bilhetes vermelhos
     e depois todos os azuis; a **Prioridade dos minérios** (`mine_prio`: os ligados em ordem, de

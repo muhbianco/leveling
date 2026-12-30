@@ -750,6 +750,7 @@ const side = {
 };
 const shownTabs = () => tabs.filter((t) => state.dimensional || t.dataset.tab !== 'dimensional');
 const panel = {
+  getBoundingClientRect: () => ({width: state.closed ? 0 : 900}),
   querySelectorAll: (sel) => {
     if (sel === '.slTab,button,[role=tab]') return shownTabs();
     if (sel === 'button.slDgNode') return nodes[state.tab];
@@ -767,6 +768,7 @@ const mkSeal = (label, value, cls) => ({
   innerText: label + '\\n' + value, classList: {contains: (c) => c === cls},
   querySelector: (sel) => (sel === '.slHudSealV' ? {innerText: value} : null),
 });
+const toasts = [];
 let seals = [mkSeal('Mineração', '141', 'mnSeal'), mkSeal('Nível', '539', '')];
 globalThis.document = {
   querySelector: (sel) => {
@@ -776,6 +778,7 @@ globalThis.document = {
   querySelectorAll: (sel) => {
     if (sel === '.slModal') return [];
     if (sel === '.slHudSeal') return seals;
+    if (sel === '.slToast-error') return toasts;
     throw new Error('seletor inesperado: ' + sel);
   },
 };
@@ -844,6 +847,26 @@ def test_dimensional_dungeon_is_entered_through_its_own_tab(tmp_path: Path) -> N
     arg = json.dumps({"name": "Cripta Sem Eco", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
     out = _hunts(tmp_path, "", f"({dungeon_ui.ENTER_JS})({arg})")
     assert out["log"] == ["aba:dungeons"] and out["r"] == {"ok": False, "why": "sem_no"}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_entry_the_game_refuses_comes_back_with_its_words(tmp_path: Path) -> None:
+    # 30/12: a recusa era um aviso vermelho que ninguém lia. O aviso de antes do clique não conta.
+    arg = json.dumps({"name": "Matriarca Tumular", "tab": "dungeons", "benign": "CHAVE LIBERADA"})
+    said = "Você já tem uma tentativa de chefe em andamento."
+    late = f"""
+      toasts.push({{innerText: 'Conexão perdida.'}});
+      enter.click = () => {{ log.push('entrar'); setTimeout(() => toasts.push({{innerText: '{said}'}}), 1800); }};
+    """
+    out = _hunts(tmp_path, late, f"({dungeon_ui.ENTER_JS})({arg})")
+    assert out["r"] == {"ok": False, "why": "recusado", "detail": [said]}
+    # Aceita: o painel fecha, e o aviso de antes não vira recusa.
+    gone = """
+      toasts.push({innerText: 'Conexão perdida.'});
+      enter.click = () => { log.push('entrar'); state.closed = true; };
+    """
+    out = _hunts(tmp_path, gone, f"({dungeon_ui.ENTER_JS})({arg})")
+    assert out["r"]["ok"] is True and out["r"]["why"] == "grupo"
 
 
 # O atlas das abas Caçadas (`hunts`) e Fenda (`rift`), como no bundle de 17/12: só a aba aberta
@@ -1423,7 +1446,10 @@ const open = btn('.mkCriarBt', 'Vender', () => {
   const label = pick.replace.bind(pick);
   pick.replace = (...tiles) => {
     const shown = state.bag.filter(([n]) => n.includes(find.value));
-    tiles.forEach((t, k) => t.append(el('span.mkTileNome', shown[k][0]), el('em.mkTileQtd', X + shown[k][1])));
+    tiles.forEach((t, k) => {
+      t.append(el('span.mkTileNome', shown[k][0]), el('em.mkTileQtd', X + br(shown[k][1])));
+      t.disabled = shown[k][2] === 'travada';
+    });
     label(...tiles);
   };
   price.oninput = draw;
@@ -1477,9 +1503,27 @@ def test_a_listing_form_never_stays_open_and_a_refusal_is_told(tmp_path: Path) -
     # Sem resposta, o anúncio pode ter saído: quem decide é o protocolo.
     out = _sell(tmp_path, "state.error = 'O servidor não respondeu a tempo.';")
     assert out["r"]["ok"] is True and out["open"] == 0
-    # Duas pilhas iguais, e um formulário que não é o de anunciar.
-    out = _sell(tmp_path, "state.bag.push(['Pedra de Encantamento', 12]);")
-    assert out["r"]["why"] == "item_ambiguo" and out["open"] == 0
+    # Um formulário que não é o de anunciar.
     out = _sell(tmp_path, "state.title = 'Vender para a loja';", until=START_MS + 3000)
     assert out["r"] == {"ok": False, "why": "sem_modal", "detail": ["Vender para a loja"]}
     assert out["log"] == ["fundo"] and out["open"] == 0
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_stones_in_two_piles_are_listed_from_the_biggest_one(tmp_path: Path) -> None:
+    # 30/12: 226 pedras em duas pilhas, e a venda parou por horas em "o keeper não escolheu".
+    gold = {"price": 100, "quote": "100", "currency": "Ouro", "receive": None, "deposit": False}
+    big = "state.bag.push(['Pedra de Encantamento', 1200]);"
+    out = _sell(tmp_path, big, quantity=90, **gold)
+    assert out["r"]["ok"] and out["log"][-1] == "anunciou:90x100:Ouro:2 dias"
+    # A maior está travada pelo jogo (cadeado ou espera): vai a outra, até onde ela dá.
+    out = _sell(tmp_path, big.replace("1200", "1200, 'travada'"), quantity=90, **gold)
+    assert out["r"]["ok"] and out["log"][-1] == "anunciou:85x100:Ouro:2 dias"
+    # Em 💎 o líquido foi calculado para a quantidade toda: sem pilha que chegue, não anuncia.
+    out = _sell(
+        tmp_path, "state.bag.push(['Pedra de Encantamento', 12]);", quantity=90, receive="81"
+    )
+    assert out["r"]["why"] == "pilha_menor" and out["log"][-1] == "cancelar" and out["open"] == 0
+    # Todas travadas: não há o que anunciar.
+    out = _sell(tmp_path, "state.bag[1].push('travada');")
+    assert out["r"]["why"] == "sem_item" and out["open"] == 0

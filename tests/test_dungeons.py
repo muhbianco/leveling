@@ -31,6 +31,9 @@ from app.state import StateStore
 COLISEUM = "DE VOLTA DO COLISEU Sua caçada não parou Enquanto você lutav"
 
 
+IN_PROGRESS = "Você já tem uma tentativa de chefe em andamento."
+
+
 @dataclass
 class Clock:
     now: float = 1_800_000_000.0
@@ -102,6 +105,10 @@ class Game:
     sair_vanishes: bool = False
     # A saída que não confirma: o herói fica na caçada.
     leave_refused: bool = False
+    # 30/12: o servidor ficou com uma tentativa de chefe em andamento e recusa cada entrada.
+    stuck: bool = False
+    # O clique em Entrar que não leva a lugar nenhum e não explica nada.
+    silent: bool = False
 
     def hud(self) -> tuple[bool, str]:
         if self.current is None:
@@ -174,6 +181,12 @@ class Game:
             return {"ok": True, "nodes": nodes, "hero": self.hero}
         if script == dui.ENTER_JS:
             name = arg["name"]
+            if self.stuck:
+                self.calls.append("recusou")
+                return {"ok": False, "why": "recusado", "detail": [IN_PROGRESS]}
+            if self.silent:
+                self.calls.append("nada")
+                return {"ok": True, "why": "chefe", "detail": ["Entrar", "1"]}
             self.calls.append(f"enter:{name}")
             self.entered.append(name)
             self.entered_tabs.append(arg["tab"])
@@ -1046,3 +1059,79 @@ async def test_a_failed_exit_keeps_the_way_back_already_saved(make: Any) -> None
     await w.runner.tick()
     assert w.runner.state.state == "erro" and "não consegui sair" in w.runner.state.reason
     assert saved_way_back(w) == FENDA
+
+
+# --- a entrada que o jogo recusa (30/12) ----------------------------------------------------------
+
+
+def reloading(w: World, cures: bool) -> list[float]:
+    """Liga a recarga de mentira na rotina; `cures` = recarregar destrava o jogo."""
+    at: list[float] = []
+
+    async def reload() -> None:
+        at.append(w.clock.now)
+        if cures:
+            w.game.stuck = w.game.silent = False
+
+    w.runner._reload = reload
+    return at
+
+
+@pytest.mark.parametrize("how", ["stuck", "silent"])
+async def test_an_entry_refused_three_times_reloads_the_game_and_goes_on(
+    make: Any, how: str
+) -> None:
+    w = make({"Colosso Glacial": 2}, hunting="gate-9", **{how: True})
+    reloads = reloading(w, cures=True)
+    await run_until_idle(w)
+    assert len(reloads) == 1 and w.game.calls.count("recusou" if how == "stuck" else "nada") == 3
+    assert w.game.entered == ["Colosso Glacial"] * 2 and w.game.keys == {"Colosso Glacial": 0}
+    assert w.game.hunting == "gate-9"  # e volta para a caçada, como sempre
+    said = events(w)
+    assert any("recarrego o jogo" in e for e in said)
+    if how == "stuck":
+        assert any(IN_PROGRESS in e for e in said)
+
+
+async def test_still_refused_after_the_reload_the_hero_goes_back_to_the_hunt(make: Any) -> None:
+    w = make({"Colosso Glacial": 178}, hunting="gate-9", stuck=True)
+    reloads = reloading(w, cures=False)
+    await run_until_idle(w)
+    assert len(reloads) == 1 and w.game.calls.count("recusou") == 6
+    assert w.game.hunting == "gate-9" and w.flags.flags.dungeons is False
+    assert w.runner.state.state == "caçando" and saved_way_back(w) is None
+    assert any("178 chaves" in e and "volto para a caçada" in e for e in events(w))
+    # Ligada de novo pelo dono, com o jogo já bom: começa do zero.
+    w.game.stuck = False
+    await w.flags.set(dungeons=True)
+    w.game.keys = {"Colosso Glacial": 1}
+    await run_until_idle(w)
+    assert w.game.entered == ["Colosso Glacial"] and len(reloads) == 1
+
+
+async def test_giving_up_never_takes_the_hero_out_of_the_hunt_again(make: Any) -> None:
+    # A volta que não confirmou a tempo: no passo seguinte o herói já está caçando, com chave na
+    # bolsa. Não sai de novo para gastar.
+    w = make({"Colosso Glacial": 5}, hunting="gate-9", stuck=True, return_ok=False)
+    reloading(w, cures=False)
+    for _ in range(60):
+        await w.runner.tick()
+        if w.runner._giving_up:
+            break
+    w.game.hunting = "gate-9"
+    leaves = w.game.calls.count("leave-hunt")
+    await w.runner.tick()
+    assert w.game.calls.count("leave-hunt") == leaves and w.flags.flags.dungeons is False
+
+
+async def test_with_someone_on_the_remote_screen_the_game_is_not_reloaded(make: Any) -> None:
+    w = make({"Colosso Glacial": 5}, stuck=True)
+    reloads = reloading(w, cures=True)
+    w.runner._slot.viewers = 1
+    for _ in range(12):
+        await w.runner.tick()
+    assert reloads == [] and w.runner.state.state == "esperando" and w.runner.pause_reason() is None
+    assert sum("não entrei em" in e for e in events(w)) == 3  # não enche os eventos
+    w.runner._slot.viewers = 0
+    await run_until_idle(w)
+    assert len(reloads) == 1 and w.game.keys == {"Colosso Glacial": 0}

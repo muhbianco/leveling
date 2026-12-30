@@ -134,7 +134,7 @@ TEXTS: dict[str, str] = {
     "nao_achei": "o anúncio não estava na lista",
     "ambigua": "havia mais de um anúncio igual, e o keeper não escolheu",
     "ambiguo": "havia mais de um item igual, e o keeper não escolheu",
-    "item_ambiguo": "havia mais de um item igual na mochila, e o keeper não escolheu",
+    "pilha_menor": "o item está em várias pilhas na mochila, e nenhuma tem a quantidade toda",
     "sem_cancelar": "o botão Cancelar não apareceu",
     "sem_trocar": "o botão Trocar não estava disponível",
     "sem_busca": "a busca não apareceu",

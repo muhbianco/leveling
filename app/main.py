@@ -161,7 +161,8 @@ def runtime_factory(
                                      blocked_by=lambda: turn.blocked_by(slot_id),
                                      listed_hunter=has_market,
                                      busy_with=lambda: (mine.busy_reason()
-                                                        or cards.busy_reason()))  # fmt: skip
+                                                        or cards.busy_reason()),
+                                     reload=supervisor.request_reload)  # fmt: skip
             # Cartas (20/12): em toda vaga; usam a tela, não o herói. A chave começa o processo e
             # desliga sozinha no fim; ligar com o herói na mina (ou na hora dela) ou numa masmorra
             # é recusado, e o herói entrando numa delas no meio para o processo. Enquanto ele
