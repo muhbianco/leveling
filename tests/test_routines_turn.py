@@ -619,6 +619,9 @@ class FakeThrone:
     def status(self) -> dict[str, Any]:
         return {"state": "esperando", "reason": ""}
 
+    def pause_reason(self) -> str | None:
+        return "pausado: o herói está no Trono da Tormenta" if self.active else None
+
     def wake(self, switched_on: bool = False) -> None:
         self.woke += 1
         self.restarts += switched_on

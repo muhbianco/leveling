@@ -1551,8 +1551,12 @@ class MarketRunner:
             return
         self._keys_mailed += event.quantity
         name = order.name or order.def_id
-        await self._event(f"Mercado: pedido atendido: +{event.quantity} {name} "
-                          f"({order.remaining} ainda por chegar)")  # fmt: skip
+        if event.quantity > 0:
+            await self._event(f"Mercado: pedido atendido: +{event.quantity} {name} "
+                              f"({order.remaining} ainda por chegar)")  # fmt: skip
+        else:
+            # O pedido que vence (48 h) ou é cancelado também avisa, com zero ("atendido: +0").
+            await self._event(f"Mercado: o pedido de {name} acabou sem trazer mais nenhuma")
         if order.remaining <= 0:
             await asyncio.to_thread(self.ledger.close_good, GOOD_REQUEST, order.id,
                                     OrderStatus.SOLD, at)  # fmt: skip

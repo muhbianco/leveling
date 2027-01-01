@@ -521,6 +521,12 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     pedido à página), solta as teclas. O toque que não chega ao desenho (um botão na frente) ou não
     tira o herói do lugar vai pela entrada de toque do próprio jogo. Com o chat deixado escolhido pela
     tela remota o jogo ignora as teclas: o script tira o foco antes.
+  - **A hel1 não é o PC do dono:** de lá são ~220 ms até o jogo (7 no PC) e a tela roda a ~3 quadros
+    por segundo (01/01, container no teto da CPU). O motor anda no máximo 0,1 s por quadro: a luta
+    corria a um quarto da velocidade, e as mecânicas estouravam o tempo. Na luta o script desenha 2
+    vezes por segundo e calcula todos os quadros (`headlessStep`, 0,6 ms cada), conta os golpes pelo
+    relógio de parede e desconta o ping que o próprio jogo mostra. O registro da luta traz o ping e o
+    tempo de quadro medidos.
   - **Mecânicas do Abyron** (as sete, todas certas no jogo em 01/01): Maré Alta, Pérola do Abismo,
     Válvulas do Salão, Último Fôlego, Tentáculos do Salão, Selo da Tormenta e Disparo de Interrupção.
     As dos outros três chefes (`throne_js/others.js`) vêm do cliente do jogo e só foram provadas no
@@ -549,9 +555,14 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   - **As peças** são o que não pode dar errado: a lista (lugar, nome com o refino, raridade e Poder)
     vai para `/data/slots/<n>/throne.json` **antes** de a primeira sair, e cada uma só sai da lista
     conferida de volta no corpo. Queda do jogo, reinício do keeper ou chave desligada no meio: a
-    primeira coisa na volta é vestir. Faltou peça de combate: o herói fica na cidade e o painel diz
-    qual. Faltou acessório: volta para a caçada e tenta de novo a cada 10 min. Nunca usa "Equipar e
-    transferir" (destrói a peça).
+    primeira coisa na volta é vestir. Faltou peça de combate: o herói fica na cidade, a mina, as
+    masmorras e as cartas esperam, e o painel diz qual; com ela de volta, ele volta para a caçada.
+    Faltou acessório: volta para a caçada e tenta de novo a cada 10 min. Nunca usa "Equipar e
+    transferir" (destrói a peça). Um script de peças derruba o anterior: o que estourou o prazo do
+    keeper segue na página, e um "Desequipar" atrasado tiraria a peça já conferida.
+  - **A viagem só acaba na caçada:** um pedido que estoura na volta é retomado (até 3 vezes). Desligar
+    a chave no meio deixa a luta terminar, sem outra tentativa. O Trono não entra no meio de uma viagem
+    das masmorras (`DungeonRunner.busy_reason`), nem elas no meio da dele.
 - **Mercado (`MARKET_MODE=live`):**
   - **Lê pelo protocolo, age pela tela.** Os quadros do WebSocket que o cliente já recebe são
     decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope

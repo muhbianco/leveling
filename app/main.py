@@ -186,9 +186,7 @@ def runtime_factory(
                                   account=lambda: (accounts.load(slot_id).active
                                                    or SERVER_ACCOUNT_ID),
                                   busy_with=lambda: (mine.busy_reason() or cards.busy_reason()
-                                                     or ("masmorras gastando chaves"
-                                                         if dungeons.active
-                                                         else None)))  # fmt: skip
+                                                     or dungeons.busy_reason()))  # fmt: skip
             mine.wait_for(lambda: "masmorras gastando chaves" if dungeons.active
                           else cards.busy_reason() or throne.busy_reason())  # fmt: skip
             market: MarketRunner | None = None

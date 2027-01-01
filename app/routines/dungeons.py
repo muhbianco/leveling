@@ -345,6 +345,17 @@ class DungeonRunner:
             return None
         return "pausado: a rotina de masmorras está gastando chaves"
 
+    def busy_reason(self) -> str | None:
+        """Para o Trono (01/01): a viagem inteira, também na cidade entre duas masmorras e no
+        instante em que um pedido estourou (o `active` cai, e a volta segue guardada). Entrar no
+        meio dela punha as duas rotinas no mesmo herói, e a volta das masmorras o levava sem as
+        peças."""
+        if self.active or self._spot is not None or self._spent_from_town or self._fighting:
+            return "masmorras gastando chaves"
+        if not self._spot_loaded and self._spot_path is not None and self._base_gate() is None:
+            return "masmorras lendo a viagem guardada"
+        return None
+
     async def run(self) -> None:
         while True:
             delay = await self.tick()
@@ -445,6 +456,8 @@ class DungeonRunner:
         # estar no meio de uma olhada (a chave ligada agora, ou a olhada que começou durante o
         # auto-masmorra), e o `_hud` fecharia pelo Esc um modal dele.
         async with self._ui_lock:
+            if self._busy_with() is not None:
+                return 1.0  # outra rotina pegou o herói enquanto esta esperava a tela
             hud = await self._hud()
         if hud.afk:
             self.active = False
@@ -500,6 +513,8 @@ class DungeonRunner:
                 return 1.0
             await self._ui.stop_auto()
         async with self._ui_lock:
+            if self._busy_with() is not None:
+                return 1.0
             opened, nodes = await self._ui.open_dungeons()
             if not opened.ok:
                 await self._ui.close_panel()
@@ -629,6 +644,8 @@ class DungeonRunner:
         """Caçada que não é masmorra (comum, Fenda, qualquer uma). Com chave bastante: guarda de
         onde saiu, sai e gasta (a volta é em `_go_back`); com pouca, segue caçando."""
         async with self._ui_lock:
+            if self._busy_with() is not None:
+                return 1.0
             opened, nodes = await self._ui.open_dungeons()
             if not opened.ok:
                 await self._ui.close_panel()

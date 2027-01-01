@@ -15,7 +15,7 @@ from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
 from app.policy import Phase
 from app.routines import dungeon_ui as dui
-from app.routines.dungeon_ui import Node
+from app.routines.dungeon_ui import HuntSpot, Node
 from app.routines.dungeons import (
     IN_FLIGHT,
     IN_FLIGHT_MAX_S,
@@ -1639,3 +1639,28 @@ async def test_the_panel_shows_the_bag_going_down(make: Any) -> None:
     await turned_off(w, look)
     assert seen and all(shown == real for shown, real in seen)
     assert "chaves na bolsa" not in w.runner.state.reason  # acabou: o motivo é o da volta
+
+
+async def test_the_whole_trip_keeps_the_throne_waiting(make: Any) -> None:
+    # 01/01: entre duas masmorras, ou com um pedido que estourou, o `active` cai, e o Trono entrava
+    # no meio da viagem delas: a volta das masmorras levava o herói sem as peças.
+    w = make({"Ogro Tirano": 2})
+    assert w.runner.busy_reason() is not None  # a viagem guardada ainda não foi lida
+    await w.runner._load_spot()
+    assert w.runner.busy_reason() is None
+    w.runner._spot = HuntSpot("op-7", "d3", "Arauto")
+    assert not w.runner.active and w.runner.busy_reason() == "masmorras gastando chaves"
+
+
+async def test_the_hero_taken_while_waiting_for_the_screen(make: Any) -> None:
+    busy: list[str] = []
+    w = make({"Ogro Tirano": 2}, runner_opts={"busy_with": lambda: busy[0] if busy else None})
+    lock = w.runner._ui_lock
+    await lock.acquire()
+    step = asyncio.ensure_future(w.runner.tick())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    busy.append("o herói está no Trono da Tormenta")
+    lock.release()
+    assert await step == 1.0
+    assert not w.runner.active and w.runner.busy_reason() is None

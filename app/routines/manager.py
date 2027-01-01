@@ -240,7 +240,7 @@ class Routines:
         # como na masmorra enquanto o herói está lá.
         mining = self.mine is not None and self.mine.active
         # No Trono (01/01) o desvio é de décimos de segundo: o mesmo.
-        mining = mining or (self.throne is not None and self.throne.active)
+        mining = mining or (self.throne is not None and self.throne.pause_reason() is not None)
         if self.market is not None:
             return "rotina" if flags.market or turn or mining else None
         return "masmorra" if turn or mining else None

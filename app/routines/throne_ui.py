@@ -204,13 +204,14 @@ START_JS = (
     "async ({boss, ours}) => {"
     + _PANEL
     + r"""
+  // `note`: de quem é o grupo de agora ('nosso': o keeper criou, e sai dele no fim da viagem). Sem
+  // o painel não dá para saber, e quem chama fica com o que já sabia.
   const why = await openPanel();
   if (why) { closePanel(); return {ok: false, why}; }
-  // `note`: o grupo de agora foi o keeper que criou (ele sai dele no fim da viagem).
   let made = !!ours;
   const no = (code, detail) => {
     closePanel();
-    return {ok: false, why: code, detail, note: made ? 'nosso' : ''};
+    return {ok: false, why: code, detail, note: made ? 'nosso' : 'alheio'};
   };
   const card = () => [...panel().querySelectorAll('.tnCard')].find((c) => text(c).includes(boss));
   if (!card()) return no('sem_chefe');
@@ -246,7 +247,7 @@ START_JS = (
     go().click();
     for (let i = 0; i < 10 && !counting(); i += 1) await sl(200);
   }
-  if (counting()) return {ok: true, detail: [stage], note: made ? 'nosso' : ''};
+  if (counting()) return {ok: true, detail: [stage], note: made ? 'nosso' : 'alheio'};
   const said = [...document.querySelectorAll('.slToast-error')].find((t) => !old.has(t));
   if (said) return no('recusado', [text(said).slice(0, 120)]);
   return no('sem_contagem');
@@ -337,6 +338,15 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   T.pull = null;
   T.tail = null;
   T.fight = 0;
+  T.lag = 0;
+  T.lagAt = -1e9;
+  T.due = new WeakMap();
+  T.floorOf = null;
+  T.fat = false;
+  T.ping = T.ping || 0;
+  T.frame = 17;
+  T.relWas = undefined;
+  T.relAt = 0;
   T.at = performance.now();
   if (!T.game) {
     const known = window.__lvlMine && window.__lvlMine.game;
@@ -373,6 +383,39 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     if (T.log.length > 160) T.log.shift();
   };
   T.say = say;
+  // --- o desenho, em conta-gotas
+  // Na hel1 o jogo é desenhado por software: 2,7 quadros por segundo numa vaga, com o container no
+  // teto da CPU (medido em 01/01). O jogo anda no máximo 0,1 s por quadro, então a luta corria a um
+  // quarto da velocidade, e as mecânicas estouravam o tempo. A conta do jogo é leve; o que pesa é a
+  // imagem. O próprio motor tem um passo sem desenho (`headlessStep`): durante a luta ele desenha 2
+  // vezes por segundo, para a tela remota, e calcula todos os quadros.
+  const DRAW_EVERY = 500;
+  const thrift = () => {
+    const loop = T.game.loop;
+    if (T.draw || !loop || typeof loop.callback !== 'function'
+        || typeof T.game.headlessStep !== 'function') return;
+    const draw = (T.draw = loop.callback);
+    let last = 0;
+    T.frames = 0;
+    loop.callback = (time, delta) => {
+      const now = performance.now();
+      T.frames += 1;
+      if (now - last < DRAW_EVERY && !T.fat) {
+        // Um erro aqui pararia o laço do jogo: volta a desenhar tudo, como antes.
+        try { T.game.headlessStep(time, delta); return; } catch (e) {
+          T.fat = true;
+          T.err = 'passo sem desenho: ' + String(e && e.message).slice(0, 120);
+        }
+      }
+      last = now;
+      draw(time, delta);
+    };
+  };
+  // A imagem volta ao normal no fim da luta, ou sem o keeper olhando.
+  T.undraw = () => {
+    if (T.draw) { T.game.loop.callback = T.draw; T.draw = null; }
+  };
+
   const million = (n) => (n / 1e6).toFixed(1);
   const world = () => T.game.scene.getScene('world');
   const css = () => document.documentElement.classList;
@@ -389,16 +432,30 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     {key: k, code: KEYS[k] || 'Digit' + k, bubbles: true, cancelable: true}));
   const tap = (k) => { key('keydown', k); setTimeout(() => key('keyup', k), 40); };
   T.keys = new Set();
+  // O jogo joga fora a tecla apertada no automático (a troca de modo só vale quando o servidor
+  // responde) ou com uma janela aberta, e solta as que estavam presas: vale o que ele tem na mão,
+  // não o que já foi mandado. Sem isso o herói ficava parado no começo da fuga (01/01).
+  const controls = () => {
+    const pad = world() && world().input2;
+    return pad && pad.held && typeof pad.held.has === 'function' ? pad : null;
+  };
   const press = (dirs) => {
     const want = new Set(dirs);
+    const pad = controls();
     for (const k of [...T.keys]) if (!want.has(k)) { key('keyup', k); T.keys.delete(k); }
-    for (const k of want) if (!T.keys.has(k)) { key('keydown', k); T.keys.add(k); }
+    for (const k of want) {
+      if (T.keys.has(k) && (!pad || pad.held.has(KEYS[k]))) continue;
+      key('keydown', k);
+      T.keys.add(k);
+    }
   };
   const stop = () => { if (T.keys.size) press([]); };
   T.stop = stop;
   // Do mapa para a tela: a câmera do próprio jogo.
   const client = (x, y) => {
     const cam = world().cameras.main;
+    // A conta da câmera é feita no desenho: sem ele, aqui.
+    if (T.draw && typeof cam.preRender === 'function') cam.preRender();
     const r = T.game.canvas.getBoundingClientRect();
     return {x: r.x + (x - cam.worldView.x) * cam.zoom * r.width / cam.width,
       y: r.y + (y - cam.worldView.y) * cam.zoom * r.height / cam.height};
@@ -605,11 +662,19 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
       T.m = {ref: m, t: {}, c: m.c, known};
       say('mecanica ' + m.c + (known ? '' : ' (desconhecida)'));
     }
-    if (m.f === 'fim' && !T.m.end) {
-      T.m.end = true;
+    if (m.f === 'fim') {
+      // `r` é a conta da página (2 = perfeita); a do servidor (`g`) chega depois, e é a que vale.
       const g = m.g || {};
-      T.mecs.push({c: m.c, ok: !!(g.ok || m.r), perf: !!g.perf, certos: m.certos, erros: m.erros});
-      say('fim ' + m.c + ' ' + (g.ok || m.r ? 'certa' : 'errada') + (g.perf ? ' perfeita' : ''));
+      const ok = g.ok === undefined ? !!m.r : !!g.ok;
+      const perf = ok && (!!g.perf || m.r === 2);
+      if (!T.m.end) {
+        T.m.end = {c: m.c, ok, perf, certos: m.certos, erros: m.erros};
+        T.mecs.push(T.m.end);
+        say('fim ' + m.c + ' ' + (ok ? 'certa' : 'errada') + (perf ? ' perfeita' : ''));
+      } else if (T.m.end.ok !== ok || T.m.end.perf !== perf) {
+        Object.assign(T.m.end, {ok, perf});
+        say('o jogo disse: ' + m.c + ' ' + (ok ? 'certa' : 'errada') + (perf ? ' perfeita' : ''));
+      }
     }
     if (m.f !== 'joga' || !T.m.known) return;
     if (!MEC[m.c]) {
@@ -622,8 +687,27 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   };
 
   // --- desviar dos golpes marcados no chão
-  // Medido na luta (01/01): as medidas do golpe valem `k` (2) vezes o número dele, e o servidor
+  // Medido na luta (01/01): as medidas do golpe valem `FX.K` (2) vezes o número dele, e o servidor
   // cobra o golpe ~0,2 s antes da hora da marca (`EARLY`). Quem está rolando não leva.
+  // Isso foi medido no PC do dono, a 7 ms do jogo e a 60 quadros. Da hel1 são ~220 ms de ida e
+  // volta (01/01), com a tela mais lenta: `T.lag` é o que há a mais, lido a cada 2 s no "ping" do
+  // jogo, com o tempo de um quadro. Sem ele o herói saía de cada golpe um quarto de segundo tarde.
+  const LAG_MAX = 600;
+  const readLag = (mo) => {
+    const now = performance.now();
+    if (mo.rel !== T.relWas) {
+      if (T.relWas !== undefined && now - T.relAt < 1000) {
+        T.frame = T.frame * 0.9 + (now - T.relAt) * 0.1;
+      }
+      T.relWas = mo.rel; T.relAt = now;
+    }
+    if (now - T.lagAt < 2000) return;
+    T.lagAt = now;
+    const shown = document.querySelector('.slHudPingText');
+    const ping = parseInt((shown && shown.textContent) || '', 10);
+    if (ping >= 0) T.ping = ping;
+    T.lag = Math.min(LAG_MAX, Math.max(0, T.ping - 7) + Math.max(0, T.frame - 17));
+  };
   const R = 24, SPEED = 165, EARLY = 230;
   // Quanto falta para sair do golpe (0 = fora dele): dentro de um golpe grande, o caminho mais
   // curto para fora vale mais, mesmo quando não dá para sair a tempo.
@@ -670,16 +754,25 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   // marca). Na bancada, sair do alcance logo no começo dela foi melhor que esperar a hora certa.
   const TAIL_LATE = 130, TAIL_ROLL = 20, TAIL_LASTS = 760;
   const threats = (mo, bo) => {
-    const k = mo.k || 2;
-    const rel = mo.rel;
+    const k = mo.FX.K || 2;  // a das marcas; `mo.k` é a do desenho do chefe (1,84 na Zefira)
     const out = [];
+    const wall = performance.now();
+    // Quanto falta, no relógio do servidor. O do motor (`mo.rel`) anda no máximo 0,1 s por quadro:
+    // em tela lenta ele fica para trás, e a marca ainda mostra 0,3 s quando o golpe já caiu. Vale
+    // a hora vista quando a marca nasceu. E o que a tela mostra já passou lá, e o passo de agora
+    // chega depois (`lag`).
+    const until = (ref, at) => {
+      const due = Math.min(T.due.get(ref) ?? Infinity, wall + at - mo.rel);
+      T.due.set(ref, due);
+      return due - wall - T.lag;
+    };
     const mark = (a, dt, roll, end) => out.push({dt: Math.max(0, dt), end: Math.max(0, end), roll,
       deep: (x, y, pad) => depth(a, x, y, pad, k)});
     const now = mo.b && mo.b.sk;
     const live = mo.GO.M && typeof mo.GO.M.estado === 'function' ? mo.GO.M.estado() : {};
     T.pull = null;
     for (const a of mo.FX.avisos || []) {
-      const left = a.tImp - rel;
+      const left = until(a, a.tImp);
       if (left <= -150) continue;
       if (now && now.a === a && now.c === 'redemoinho') {
         const c = a.centros[0];
@@ -687,7 +780,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
         const last = left + 1900;
         mark({f: {tipo: 'circulo', raio: 62}, centros: [c]}, last - EARLY, last - 100, last + LATE);
       } else if (now && now.a === a && now.c === 'cauda') {
-        T.tail = {a, until: rel + left + TAIL_LASTS};
+        T.tail = {a, until: wall + left + TAIL_LASTS};
         mark(a, left + TAIL_LATE, left + 200 - TAIL_ROLL, left + TAIL_LASTS);
       } else {
         // O golpe do meio do redemoinho cobra até 0,1 s depois da marca: rolar mais perto dela.
@@ -698,15 +791,16 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     // A marca some quando a cauda começa a volta, e é aí que ela pega.
     const tail = T.tail;
     if (tail && !(mo.FX.avisos || []).includes(tail.a)) {
-      if (rel < tail.until && now && now.a === tail.a) mark(tail.a, 0, 0, tail.until - rel);
+      if (wall < tail.until && now && now.a === tail.a) mark(tail.a, 0, 0, tail.until - wall);
       else T.tail = null;
     }
     const pool = live.giro;
-    if (pool && pool.ate > rel) T.pull = {x: pool.x, y: pool.y, from: 0, R: 332};
+    if (pool && until(pool, pool.ate) > 0) T.pull = {x: pool.x, y: pool.y, from: 0, R: 332};
     const jet = live.jorro;
-    if (jet && jet.ate > rel) {
+    const flows = jet ? until(jet, jet.ate) : 0;
+    if (flows > 0) {
       const f = {tipo: 'linha', raio: jet.R, ang: jet.ang, largura: 86};
-      mark({f, centros: [bo]}, 0, 0, jet.ate - rel);
+      mark({f, centros: [bo]}, 0, 0, flows);
     }
     for (const o of live.ondas || []) {
       const left = (o.R || 600) + 80 - Math.hypot(o.x - o.x0, o.y - o.y0);
@@ -759,6 +853,15 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
       }
       return ok;
     });
+    // O tamanho dela sai do mapa: a oval de cada chefe fica num lugar.
+    const spots = T.floor.flatMap((ok, y) => Object.keys(ok).map((x) => [Number(x), y]));
+    if (spots.length) {
+      const edges = [0, 1].map((i) => spots.reduce(([lo, hi], c) => [Math.min(lo, c[i]),
+        Math.max(hi, c[i] + 1)], [1e9, -1e9]).map((n) => n * 32));
+      const [[x0, x1], [y0, y1]] = edges;
+      Object.assign(ARENA, {x: (x0 + x1) / 2, y: (y0 + y1) / 2, rx: (x1 - x0) / 2,
+        ry: (y1 - y0) / 2});
+    }
     return T.floor;
   };
   const free = (mo, x, y) => {
@@ -875,9 +978,12 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     });
     T.dir = best.i;
     press(keysOf(DIRS[best.i]));
+    // (O jogo rola para onde o herói ia no último quadro. Esperar o próximo para acertar o lado
+    // atrasava, e quem protege é o Rolamento, não o lado.)
     tap(' ');
   };
   const dodge = (me, bo, mo, away) => {
+    if (mode() === 'auto') { stop(); return; }  // o jogo ainda anda sozinho, e não ouve as teclas
     [NEAR, FAR] = reach(away);
     const list = threats(mo, bo);
     const {best, here} = choose(me, bo, mo, list);
@@ -955,7 +1061,8 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     const at = performance.now();
     if (T.tickAt && at - T.tickAt < 1000) T.gap = T.gap * 0.8 + (at - T.tickAt) * 0.2;
     T.tickAt = at;
-    if (Date.now() - T.beat > BEAT || !css().contains('slTrono')) { stop(); return; }
+    if (Date.now() - T.beat > BEAT || !css().contains('slTrono')) { stop(); T.undraw(); return; }
+    thrift();
     freeKeys();
     const w = world();
     const mo = motor();
@@ -963,6 +1070,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     if (!w || !mo || !me) { stop(); return; }
     const bo = actorOf(w.torreFx.boss);
     const mm = mecMotor();
+    readLag(mo);
     const playing = !!(mm && mm.ME.ativo && mm.ME.ativo());
     if (me.hp <= 0 && !T.down) { T.down = true; T.stats.downs += 1; say('caiu'); }
     if (me.hp > 0) T.down = false;
@@ -1119,19 +1227,32 @@ WATCH_JS = r"""() => {
   T.beat = Date.now();
   const b = T.boss || {};
   return {ok: true, phase: T.phase, why: T.why || '', err: T.err || '', hp: Number(b.hp || 0),
-    max: Number(b.max || 0), bare: !!T.bare, mecs: T.mecs, stats: T.stats, log: T.log.slice(-60)};
+    max: Number(b.max || 0), bare: !!T.bare, mecs: T.mecs, log: T.log.slice(-60),
+    stats: {...T.stats, ping: T.ping || 0, frame: Math.round(T.frame || 0)}};
 }"""
 
 STOP_JS = r"""() => {
   const T = window.__lvlThrone;
-  if (T) { T.beat = 0; if (T.stop) T.stop(); if (T.iv) clearInterval(T.iv); T.iv = 0; T.v = 0; }
+  if (T) {
+    T.beat = 0;
+    if (T.stop) T.stop();
+    if (T.undraw) T.undraw();
+    if (T.iv) clearInterval(T.iv);
+    T.iv = 0; T.v = 0;
+  }
   return {ok: true};
 }"""
 
 # A bolsa. O detalhe da peça clicada diz o nome com o refino ("Coroa da Ruína +11"), a raridade e,
 # nas de combate, o Poder; é por eles que a peça é conferida na volta.
 _GEAR = r"""
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Um por vez: o script que estourou o prazo do keeper continua na página, e um "Desequipar"
+  // atrasado tiraria a peça que a volta já conferiu. O seguinte derruba o anterior no passo dele.
+  const mine = (globalThis.__lvlGear = (globalThis.__lvlGear || 0) + 1);
+  const sl = (ms) => new Promise((ok, stop) => setTimeout(() => {
+    if (globalThis.__lvlGear === mine) ok(); else stop(new Error('outro pedido tomou a bolsa'));
+  }, ms));
+  const clock = () => performance.now();
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const text = (e) => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
   const panel = () => document.querySelector('.slWin.slPanel-inventory');
@@ -1145,7 +1266,7 @@ _GEAR = r"""
       }
     }
     const doll = () => panel() && panel().querySelector('.slInvEq');
-    for (let i = 0; i < 40 && !doll(); i += 1) await sl(100);
+    for (const t = clock(); !doll() && clock() - t < 8000;) await sl(100);
     if (!panel()) return false;
     const seg = [...panel().querySelectorAll('.slInvHxSegBtn')]
       .find((b) => /^Equipamento$/i.test(text(b)));
@@ -1179,7 +1300,7 @@ _GEAR = r"""
     const el = get();
     if (!el) return null;
     el.click();
-    for (let i = 0; i < 25; i += 1) {
+    for (const t = clock(); clock() - t < 4000;) {
       await sl(60);
       const r = read();
       if (r.name && !/^Nenhum item/i.test(r.name)) return r;
@@ -1189,7 +1310,7 @@ _GEAR = r"""
   const act = (re) => detail() && [...detail().querySelectorAll('button')].filter(vis)
     .find((b) => re.test(text(b)) && !b.disabled);
   const wait = async (cond, ms) => {
-    for (let t = 0; t < ms; t += 60) { if (cond()) return true; await sl(60); }
+    for (const t = clock(); clock() - t < ms;) { if (cond()) return true; await sl(60); }
     return !!cond();
   };
 """
@@ -1216,14 +1337,17 @@ GEAR_OFF_JS = (
     + _GEAR
     + r"""
   if (!(await open())) return {ok: false, why: 'sem_bolsa'};
+  const t0 = clock();
   for (const label of slots().filter((x) => x.full).map((x) => x.label)) {
     for (let k = 0; k < 2 && (at(label) || {}).full; k += 1) {
       const r = await pick(() => (at(label) || {}).s);
       const b = r && r.worn && act(/^Desequipar$/i);
       if (!b) continue;
       b.click();
-      await wait(() => !(at(label) || {}).full, 2500);
+      await wait(() => !(at(label) || {}).full, 4000);
     }
+    // Recusada (a bolsa encheu): as outras também seriam.
+    if ((at(label) || {}).full || clock() - t0 > 80000) break;
   }
   const left = slots().filter((x) => x.full).map((x) => x.label);
   close();
@@ -1266,38 +1390,73 @@ GEAR_PIECE_JS = (
   if (!(await open())) return {ok: false, why: 'sem_bolsa'};
   const p = piece;
   const same = (r) => !!r && r.name === p.name && r.rank === p.rank;
-  const worn = async () => !!(at(p.slot) || {}).full
-    && same(await pick(() => (at(p.slot) || {}).s));
-  if (await worn()) { close(); return {ok: true, why: 'ja_estava'}; }
+  const now = async () => ((at(p.slot) || {}).full ? pick(() => (at(p.slot) || {}).s) : null);
+  const on = await now();
+  // A de mesmo nome e outro Poder pode ser a gêmea: procura a certa na bolsa, e sem ela serve.
+  if (same(on) && on.power === p.power) { close(); return {ok: true, why: 'ja_estava'}; }
+  // O jogo espera 0,3 s depois da última letra, e só então pede a página ao servidor (da hel1, mais
+  // 0,2 s): olhar a grade antes disso via as peças de antes, e a certa "sumia" (revisão de 01/01).
+  const settled = async () => {
+    await sl(400);
+    let calm = 0;
+    for (const t = clock(); clock() - t < 15000 && calm < 3;) {
+      const grid = panel() && panel().querySelector('.slInvGrid');
+      calm = grid && !grid.classList.contains('slInvGridBusy') ? calm + 1 : 0;
+      await sl(100);
+    }
+  };
   const search = async (q) => {
     const i = panel() && panel().querySelector('.slInvSearch');
     if (!i) return;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, q);
     i.dispatchEvent(new Event('input', {bubbles: true}));
-    await sl(450);
+    await settled();
   };
-  await search(p.name.replace(/\s*\+\d+$/, ''));
   const cells = () => [...panel().querySelectorAll('.slInvCell.slSlotFull')];
   // Com duas peças iguais na bolsa, a de mesmo Poder.
-  const found = [];
-  for (let i = 0; i < Math.min(cells().length, 24); i += 1) {
-    const r = await pick(() => cells()[i]);
-    if (same(r) && !r.worn) found.push({i, power: r.power});
-    if (same(r) && !r.worn && r.power === p.power) break;
+  const look = async () => {
+    let found = null;
+    for (let again = 0; again < 2; again += 1) {
+      let moved = false;
+      for (const cell of cells().slice(0, 60)) {
+        if (!cell.isConnected) { moved = true; break; }
+        const r = await pick(() => cell);
+        if (!same(r) || r.worn) continue;
+        if (r.power === p.power) return cell;
+        found = found || cell;
+      }
+      if (!moved) break;
+    }
+    return found && found.isConnected ? found : null;
+  };
+  // O nome do catálogo: sem o refino e sem as estrelas ("Coroa da Ruína +11 ★2").
+  await search(p.name.replace(/\s*(\+\d+)?(\s*★\s*\d+)?\s*$/, ''));
+  let hit = await look();
+  if (!hit && !same(on)) {
+    // A peça com nome dado pelo jogador não aparece na busca: todas as do lugar dela (o clique no
+    // lugar vazio do corpo filtra a bolsa).
+    await search('');
+    const spot = at(p.slot);
+    if (spot && !spot.full) { spot.s.click(); await settled(); }
+    hit = await look();
   }
-  const hit = found.find((f) => f.power === p.power) || found[0];
   let why = hit ? 'peca_nao_vestiu' : 'peca_sumiu';
   if (hit) {
-    const r = await pick(() => cells()[hit.i]);
+    const r = await pick(() => hit);
     // Nunca o "Equipar e transferir": ele destrói a peça de onde sai o refino.
     const b = same(r) && (act(/^Equipar normalmente$/i) || act(/^Equipar$/i));
     if (b) {
       b.click();
-      await sl(700);
-      if (await worn()) why = '';
+      // O servidor responde, e só então o lugar do corpo muda.
+      for (const t = clock(); why && clock() - t < 8000;) {
+        await sl(300);
+        const r2 = await now();
+        if (same(r2) && (r2.power === p.power || r.power !== p.power)) why = '';
+      }
     }
-  }
-  await search('');
+  } else if (same(on)) why = '';
+  const clear = panel().querySelector('.slInvClearAll');
+  if (clear) { clear.click(); await settled(); } else await search('');
   close();
   return {ok: !why, why, detail: [p.name]};
 }"""

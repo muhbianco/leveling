@@ -156,6 +156,7 @@ def test_the_windows_on_top_close_and_afk_is_left_alone(tmp_path: Path) -> None:
 # relógio virtual anda sozinho.
 _BAG = """
 globalThis.asWritten = true;
+Object.defineProperty(globalThis, 'performance', {value: {now: () => clock}});
 const mk = (name, rank, power) => ({name, rank, power});
 const body0 = {CAPACETE: mk('Coroa da Ruína +11', 'MONARCA', '5.306'),
   ANEL: mk('Anel da Pedra Rubra', 'INCOMUM', '')};
@@ -181,6 +182,7 @@ const show = (it, slot) => {
   if (it.power) lines.push('PODER ' + it.power);
   const full = Object.keys(body0).length > 1 || !slot;
   const acts = slot ? [btn('.a', 'Desequipar', () => {
+    if (globalThis.FULL) { log.push('recusada'); return; }
     log.push('tira ' + it.name); bag.push(it); delete body0[slot]; empty[slot] = 1; draw();
   })] : [btn('.a', 'Equipar e transferir', () => log.push('DESTRUIU ' + it.name)),
     btn('.a', full ? 'Equipar normalmente' : 'Equipar', () => {
@@ -194,7 +196,18 @@ const show = (it, slot) => {
 };
 const doll = el('div.slInvDoll'), grid = el('div.slInvGrid');
 const search = el('input.slInput.slInvSearch');
-search.oninput = draw;
+// Como no cliente: 0,3 s depois da última letra ele pede a página, e a grade fica com a de antes
+// (`slInvGridBusy`) até o servidor responder.
+globalThis.LAG = 30;
+let asked = 0;
+search.oninput = () => {
+  const turn = (asked += 1);
+  setTimeout(() => {
+    if (turn !== asked) return;
+    grid.set.add('slInvGridBusy');
+    setTimeout(() => { draw(); grid.set.delete('slInvGridBusy'); }, LAG);
+  }, 300);
+};
 draw();
 body.append(el('div.slWin.slPanel-inventory', el('button.slWinClose', '✕'), doll, search, grid,
   detail));
@@ -231,6 +244,64 @@ def test_the_right_piece_goes_back(tmp_path: Path) -> None:
     wrong = "body0.CAPACETE = mk('Elmo Comum', 'RARO', '900'); draw();\n"
     out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, items, more=wrong)
     assert out["r"]["ok"] and out["log"] == ["veste Coroa da Ruína +11 5.306"]
+
+
+@pytest.mark.parametrize("lag", [200, 800, 3000])
+def test_the_bag_is_read_only_after_the_server_answers(tmp_path: Path, lag: int) -> None:
+    # Da hel1 a resposta leva 0,2 s ou mais: lida antes, a grade é a de antes, e a peça "sumia".
+    items = [["Elmo Comum", "RARO", str(n)] for n in range(5)] + [["Coroa da Ruína +11", "MONARCA",
+             "5.306"]]  # fmt: skip
+    gone = f"delete body0.CAPACETE; empty.CAPACETE = 1; LAG = {lag}; draw();\n"
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, items, more=gone)
+    assert out["r"]["ok"] and out["log"] == ["veste Coroa da Ruína +11 5.306"]
+
+
+def test_a_starred_or_renamed_piece_is_found(tmp_path: Path) -> None:
+    gone = "delete body0.CAPACETE; empty.CAPACETE = 1; draw();\n"
+    star = {**CROWN, "name": "Coroa da Ruína +11 ★2"}
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": star},
+              [["Coroa da Ruína +11 ★2", "MONARCA", "5.306"]], more=gone)  # fmt: skip
+    assert out["r"]["ok"] and len(out["log"]) == 1
+    # Com nome dado pelo jogador a busca do jogo (pelo nome do catálogo) não traz nada.
+    mine = {**CROWN, "name": "Minha Coroa +11"}
+    blind = gone + "const real = draw; search.oninput = () => { real(); if (search.value) "
+    blind += "grid.replace(); };\n"
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": mine},
+              [["Elmo Comum", "RARO", "1"], ["Minha Coroa +11", "MONARCA", "5.306"]],
+              more=blind)  # fmt: skip
+    assert out["r"]["ok"] and out["log"] == ["veste Minha Coroa +11 5.306"]
+
+
+def test_the_twin_with_another_power_is_swapped(tmp_path: Path) -> None:
+    twin = "body0.CAPACETE = mk('Coroa da Ruína +11', 'MONARCA', '4.900'); draw();\n"
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN},
+              [["Coroa da Ruína +11", "MONARCA", "5.306"]], more=twin)  # fmt: skip
+    assert out["r"]["ok"] and out["log"] == ["veste Coroa da Ruína +11 5.306"]
+    # Sem a outra na bolsa, a do corpo serve (o Poder pode ter mudado).
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, [], more=twin)
+    assert out["r"]["ok"] and out["log"] == []
+
+
+def test_a_late_undress_never_touches_the_pieces_again(tmp_path: Path) -> None:
+    # O pedido de tirar que estourou o prazo do keeper segue na página, com a volta já começada.
+    both = f"""async (arg) => {{
+      const late = ({tui.GEAR_OFF_JS})().then(() => '', (e) => e.message);
+      await new Promise((r) => setTimeout(r, 100));
+      const r = await ({tui.GEAR_READ_JS})();
+      const said = await late;
+      await new Promise((r) => setTimeout(r, 20000));
+      return {{ok: r.ok, pieces: r.pieces.length, said}};
+    }}"""
+    out = bag(tmp_path, both, {}, [])
+    # Só a primeira saiu, antes de a volta começar; o anel segue no corpo para sempre.
+    assert out["r"] == {"ok": True, "pieces": 1, "said": "outro pedido tomou a bolsa"}
+    assert out["log"] == ["tira Coroa da Ruína +11"] and out["more"] == ["ANEL"]
+
+
+def test_a_full_bag_stops_at_the_first_refusal(tmp_path: Path) -> None:
+    out = bag(tmp_path, tui.GEAR_OFF_JS, {}, [], more="globalThis.FULL = true;\n")
+    assert out["r"]["why"] == "sobrou_peca" and len(out["r"]["detail"]) == 2
+    assert out["log"] == ["recusada", "recusada"]  # duas vezes a primeira, nenhuma a outra
 
 
 def test_the_piece_already_on_is_left_alone(tmp_path: Path) -> None:
@@ -458,6 +529,116 @@ def test_it_dodges_in_circles(tmp_path: Path) -> None:
     """)  # fmt: skip
     # Longe da parede vale mais que a volta sempre para o mesmo lado (encurralado, ele caía).
     assert out["worst"] < 0.9 and out["turns"] <= 7
+
+
+def test_the_fight_is_computed_without_drawing(tmp_path: Path) -> None:
+    # Na hel1 o desenho é por software (2,7 quadros por segundo): desenha 2 vezes por segundo, e
+    # calcula todos os quadros.
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi';
+      let drawn = 0, bare = 0;
+      const draw = () => { drawn += 1; };
+      const game = T.game;
+      game.loop = {callback: draw};
+      game.headlessStep = () => { bare += 1; };
+      await go(3000, () => game.loop.callback(now, 30));
+      const during = [drawn, bare];
+      cls.delete('slTrono');
+      await go(60);
+      const back = game.loop.callback === draw;
+      // Um erro no passo sem desenho não pode parar o laço do jogo.
+      cls.add('slTrono');
+      game.headlessStep = () => { throw new Error('sem renderer'); };
+      drawn = 0;
+      await go(600, () => game.loop.callback(now, 30));
+      const err = T.err;
+      T.err = '';
+      console.log(JSON.stringify({during, back, drawn, err}));
+    """)  # fmt: skip
+    assert 5 <= out["during"][0] <= 8 and out["during"][1] >= 90
+    assert out["back"] is True and out["drawn"] >= 18 and "sem renderer" in out["err"]
+
+
+def test_keys_the_game_dropped_are_pressed_again(tmp_path: Path) -> None:
+    # No automático (a troca só vale quando o servidor responde) o jogo joga a tecla fora.
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi'; hero.y = 900;
+      const real = new Set();
+      world.input2 = {held: real, vector: {x: 0, y: 0}};
+      await go(90);
+      const before = keys.length;
+      await go(90);
+      const again = keys.length - before;
+      for (const k of held) real.add({w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD'}[k]);
+      const quiet = keys.length;
+      await go(30);
+      modeNow = 'auto';
+      document.querySelector = ((was) => (s) => (/slFsItem|slFsChip/.test(s) ? null : was(s)))(
+        document.querySelector);
+      await go(60);
+      console.log(JSON.stringify({again, extra: keys.length - quiet, auto: held.size}));
+    """)  # fmt: skip
+    assert out["again"] >= 2 and out["extra"] <= 1 and out["auto"] == 0
+
+
+def test_a_slow_screen_does_not_hide_the_time_of_the_strike(tmp_path: Path) -> None:
+    # O relógio do motor anda no máximo 0,1 s por quadro: a 3 quadros por segundo, um terço do real.
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; hero.x = 700; hero.y = 850; boss.x = 1060; boss.y = 850;
+      const a = {f: {tipo: 'circulo', raio: 60}, centros: [{x: 700, y: 850}], tImp: 1400};
+      motor.FX.avisos = [a];
+      // `go` anda o motor junto com o relógio: devolve dois terços de cada passo.
+      await go(1380, () => { motor.rel -= 20; });
+      console.log(JSON.stringify({out: !T.inside(a, hero.x, hero.y, 0, 2),
+        shown: 1400 - motor.rel}));
+    """)  # fmt: skip
+    assert out["shown"] > 800 and out["out"] is True
+
+
+def test_the_answer_of_the_server_settles_the_mechanic(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      mec = {c: 'mare', f: 'fim', r: 2, j: {foi: [], o: [], p: []}, certos: 3, erros: 0};
+      await go(60);
+      const first = {...T.mecs[0]};
+      mec.g = {ok: false};
+      await go(60);
+      console.log(JSON.stringify({first, then: T.mecs[0], n: T.mecs.length}));
+    """)  # fmt: skip
+    assert out["first"]["ok"] and out["first"]["perf"]
+    assert out["n"] == 1 and out["then"]["ok"] is False and out["then"]["perf"] is False
+
+
+def test_each_arena_is_measured_on_its_map(tmp_path: Path) -> None:
+    # A do Tauron fica mais acima: com a oval do Abyron, a metade de cima dela contava como borda.
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi'; hero.x = 560; hero.y = 560; boss.x = 860; boss.y = 560;
+      motor.B.mapa.grid = Array.from({length: 48}, (_, r) => Array.from({length: 57},
+        (_, c) => (r >= 9 && r < 27 && c >= 6 && c < 48 ? '0' : '1')).join(''));
+      await go(4000);
+      console.log(JSON.stringify({x: hero.x, y: hero.y}));
+    """)  # fmt: skip
+    assert 9 * 32 < out["y"] < 27 * 32 and abs(out["y"] - 576) < 200
+
+
+def test_the_servers_distance_is_discounted(tmp_path: Path) -> None:
+    # Da hel1 são ~220 ms até o jogo (7 no PC onde o desvio foi medido): sai um tanto antes.
+    def left_at(ping: str) -> float:
+        out = fight(tmp_path, "normal", _REAL_MAP + f"""
+          modeNow = 'semi'; hero.x = 700; hero.y = 850; boss.x = 1060; boss.y = 850;
+          pages = (s) => (s === '.slHudPingText' ? {{textContent: '{ping}'}} : null);
+          const a = {{f: {{tipo: 'circulo', raio: 50}}, centros: [{{x: 700, y: 850}}], tImp: 1300}};
+          let out = 0;
+          motor.FX.avisos = [a];
+          await go(1290, () => {{
+            if (!out && !T.inside(a, hero.x, hero.y, 0, 2)) out = motor.rel;
+          }});
+          console.log(JSON.stringify({{out, lag: T.lag}}));
+        """)  # fmt: skip
+        assert out["out"] > 0
+        return float(out["lag"])
+
+    assert left_at("7ms") < 30
+    assert 200 <= left_at("222ms") < 260
 
 
 def test_the_keys_are_released_when_the_keeper_goes_away(tmp_path: Path) -> None:

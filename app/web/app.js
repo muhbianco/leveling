@@ -968,13 +968,14 @@ function renderThrone(t, flags) {
   $("throne-reason").textContent = `${t.reason || (off ? "chave Trono da Tormenta desligada" : "")}${back}`;
   const missing = (t.missing || []).join(", ");
   $("throne-missing").textContent = missing ? `Falta vestir: ${missing}. Está na bolsa; o keeper tenta de novo.` : "";
-  $("throne-missing").hidden = !missing;
+  // No meio da luta elas estão fora de propósito.
+  $("throne-missing").hidden = !missing || t.active;
   for (const m of t.active ? t.mecs || [] : []) {
     const li = el("li", `tk${m.ok ? "" : " off"}`);
     li.append(el("span", "tk-name", m.name), el("span", "tk-count", m.perf ? "perfeita" : m.ok ? "certa" : "errada"));
     list.append(li);
   }
-  $("throne-today").textContent = t.done_today ? "prêmio ganho" : "prêmio pendente";
+  $("throne-today").textContent = t.today || "—";
   const life = t.max_hp ? ` · ${fmtInt(Math.round((t.hp / t.max_hp) * 100))}% da vida` : "";
   $("throne-now").textContent = t.active ? `${t.boss || "—"}${t.stage ? ` · ${t.stage}` : ""}${life}` : "—";
   const last = t.last || {};
