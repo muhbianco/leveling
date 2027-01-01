@@ -4,7 +4,7 @@ Mantém a sessão do [Leveling Idle](https://levelingidle2d.com.br/jogar) aberta
 navegador do jogador não pode ficar aberto. O painel fica em `https://leveling.muhbianco.com.br`, só
 para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores liberados).
 
-- **Uma instância por jogador, no máximo 4 (`MAX_SLOTS`).** O jogador entra com o Google, informa
+- **Uma instância por jogador, no máximo 3 (`MAX_SLOTS`, desde 01/01/2027; eram 4).** O jogador entra com o Google, informa
   caçador e senha do jogo e ganha a própria instância (Chromium, tela e tela remota próprios).
   Cada conta Google só vê e controla a própria.
 - **Slots e IPs.** O jogo derruba todas as contas acima de 2 pelo mesmo IP: 2 vagas por IP, e o
@@ -12,22 +12,24 @@ para os e-mails Google de `ADMIN_EMAILS` (dono) e `PLAYER_EMAILS` (jogadores lib
   `levelingidle2d.com.br:443` pela Cloudflare e o endereço direto antigo
   `game.levelingidle2d.com.br:8443`, que saiu do DNS por volta de meados de dezembro) por um
   proxy SOCKS5 nosso (`app/egress.py`) preso a um IP: as vagas 1 e 2 pelo `egress-main` (IP
-  principal), as 3 e 4 pelo `egress` (floating IP da Hetzner). Nenhuma sai direto: a saída
+  principal), a 3 pelo `egress` (floating IP da Hetzner; cabe mais uma nele). Nenhuma sai direto: a saída
   padrão dos containers é o 1º endereço da `eth0` (em 19/12, o floating IP), e até essa data as
   4 vagas apareciam para o jogo com o mesmo IP. Isso vale para **pessoas diferentes, sem troca de
   itens ou gold entre as contas**: foi o que o dev do jogo (Jumpy, Discord, 06/11/2026) disse que
   não é multi-conta; o limite deles é de 2 contas por pessoa e eles verificam comportamento (passar
-  ouro para uma conta só). Por isso só o dono tem uma 2ª conta (a conta extra, abaixo), e o keeper
-  nunca passa nada de uma conta para outra. O IP sai do **número da vaga**, nunca de quem é o dono:
+  ouro para uma conta só). Por isso só o dono pode ter uma 2ª conta (a conta extra, abaixo), e o
+  keeper nunca passa nada de uma conta para outra. O IP sai do **número da vaga**, nunca de quem é o dono:
   a conta extra entra na regra de 2 por IP como qualquer vaga.
 - **Várias contas do jogo por instância.** O jogador cadastra até 20 contas (caçador + senha) e
   escolhe qual a instância usa. Trocar de conta fecha o Chromium e apaga o perfil da instância
   (o token da conta anterior mora nele), então a próxima abertura entra com a conta nova. A chave
   liga/desliga não muda na troca. Salvar um caçador que já está na lista só troca a senha dele.
-- **2ª conta do dono no mesmo login (`OWNER_SLOTS=2`, desde 21/12).** O dono não precisa entrar com
-  dois e-mails para cuidar de duas contas: o painel mostra abas "Conta 1 · Conta 2" e
+- **2ª conta do dono no mesmo login (`OWNER_SLOTS=2`): desligada desde 01/01/2027**, quando o dono
+  desativou a 2ª conta dele (funcionou de 21/12 a 31/12). Para voltar: `OWNER_SLOTS: "2"`,
+  `MAX_SLOTS: "4"` e mais 1 núcleo e 1 GB no `infra/docker-stack.yml`. Como funciona: o dono não
+  precisa entrar com dois e-mails para cuidar de duas contas: o painel mostra abas "Conta 1 · Conta 2" e
   "+ Adicionar 2ª conta" (caçador e senha da outra conta do jogo). A 2ª conta ocupa uma vaga como
-  qualquer outra (hoje a 4, pelo floating IP com a 3) e tem chave, rotinas (masmorras, minas,
+  qualquer outra (foi a 4, pelo floating IP com a 3) e tem chave, rotinas (masmorras, minas,
   cartas), tela remota, eventos e "assumido" próprios. **Não tem** mercado, Chaves e pedras,
   cérebro nem a conta do arquivo de segredos (essas ficam só na principal, a vaga 1). A aba
   escolhida fica na URL (`?vaga=4`) e vai em toda chamada no cabeçalho `X-Keeper-Slot`; o servidor
@@ -831,5 +833,5 @@ wsl -e docker build -t leveling-keeper:local .
 | Liberar a vaga da 2ª conta do dono | o dono, na aba da 2ª conta, "Apagar esta 2ª conta" |
 | Rollback | `infra/deploy.sh <sha12 anterior>` (com `PORTAINER_STACK_UPDATE` apontando para o script). Uma imagem de antes da 2ª conta (antes de 21/12) deixa a vaga extra parada e ocupada (e-mail `extra:` fora da lista); para liberar a vaga, apagar a 2ª conta antes do rollback. Uma imagem de antes das ordens em parte (antes de 29/12) dá por inteira a ordem de câmbio que já trocou uma parte: antes do rollback, com o mercado ligado, cancelar no jogo as ordens do robô que mostram "Vendido: x de N", esperar o evento de cada uma no painel (a versão nova fecha a parte certa no livro) e só então desligar o mercado e trocar a imagem. Para antes do acesso compartilhado: **primeiro** deixar só o dono em `ADMIN_EMAILS` (a imagem antiga dá a conta do arquivo de segredos a todo admin), depois trocar a imagem |
 | Desligar tudo | `docker service scale leveling_keeper=0` (religar com `=1`) |
-| Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 5,5 CPU / 7 GB desde 19/12, com a 4ª vaga (`infra/docker-stack.yml`) |
+| Medir consumo | `docker stats $(docker ps -q -f name=leveling_keeper)`. uma vaga leva o teto inteiro (WebGL em software sem limite de quadros) e ~750 MB; limite 4,5 CPU / 6 GB desde 01/01/2027, para 3 vagas (com a 4ª eram 5,5 / 7; `infra/docker-stack.yml`) |
 | Logs | `docker service logs leveling_keeper`. Nunca contêm senha; o login loga só o tipo do erro |

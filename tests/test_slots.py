@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import stat
 import sys
 from pathlib import Path
@@ -357,3 +358,17 @@ async def test_runtime_stop_closes_browser_and_keeps_switch(tmp_path: Path) -> N
     assert task.cancelled()
     assert driver.calls == ["close"]
     assert store.power.desired_on is True
+
+
+def test_the_stack_asks_for_slots_the_config_accepts() -> None:
+    """O container não sobe se as vagas do `infra/docker-stack.yml` passarem de 2 por IP."""
+    stack = (Path(__file__).parents[1] / "infra" / "docker-stack.yml").read_text(encoding="utf-8")
+    env = dict(re.findall(r'^      (MAX_SLOTS|DIRECT_SLOTS|OWNER_SLOTS): "(\d)"$', stack, re.M))
+    s = Settings(
+        max_slots=int(env["MAX_SLOTS"]),
+        direct_slots=int(env["DIRECT_SLOTS"]),
+        owner_slots=int(env["OWNER_SLOTS"]),
+        egress_proxy="socks5://172.17.0.1:1080",
+        egress_proxy_main="socks5://172.17.0.1:1081",
+    )
+    assert (s.max_slots, s.owner_slots) == (3, 1)

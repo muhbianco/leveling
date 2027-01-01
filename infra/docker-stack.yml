@@ -5,7 +5,7 @@
 # Painel: https://leveling.muhbianco.com.br (login Google; só /healthz e a tela de login abertos).
 #
 # Um container com até MAX_SLOTS instâncias (uma por jogador liberado): cada uma com Chromium com
-# janela num Xvfb próprio (:99 a :102) e VNC só em 127.0.0.1 (5900 a 5903); a tela remota passa
+# janela num Xvfb próprio (a partir de :99) e VNC só em 127.0.0.1 (a partir de 5900); a tela remota passa
 # pela ponte autenticada do painel, e cada conta Google só alcança a própria instância. Mantém a
 # sessão do Leveling Idle aberta quando a chave do slot está ligada; o cliente do jogo roda sem
 # modificação. O jogo derruba todas as contas acima de 2 pelo mesmo IP: 2 vagas por IP.
@@ -22,7 +22,7 @@
 #   MARKET_MODE        off (padrão) | shadow | live — rotinas de mercado e masmorras
 #   MARKET_EMAILS      slots com mercado (o e-mail Google do dono)
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
-#   EGRESS_BIND        floating IP da hel1: origem do proxy `egress` (vagas 3-4)
+#   EGRESS_BIND        floating IP da hel1: origem do proxy `egress` (vaga 3)
 #   EGRESS_BIND_MAIN   IP principal da hel1: origem do proxy `egress-main` (vagas 1-2)
 #   MARKET_BASE_DIAMONDS, MARKET_BASE_GOLD  opcionais (padrão 0): cristal e ouro que o robô
 #                      nunca põe no giro. Sem base desde 03/12: a carteira inteira é giro
@@ -78,16 +78,18 @@ services:
       # 200 chaves. Um valor no Env da stack volta a guardar esse tanto.
       MARKET_BASE_DIAMONDS: ${MARKET_BASE_DIAMONDS:-0}
       MARKET_BASE_GOLD: ${MARKET_BASE_GOLD:-0}
-      # 4 pessoas (a 4ª desde 19/12), 2 por IP: o jogo derruba todas acima de 2 contas pelo mesmo
-      # IP. As vagas 1-2 mandam o jogo pelo `egress-main` (IP principal) e as 3-4 pelo `egress`
-      # (floating IP). Nenhuma sai direto: a saída padrão dos containers é o 1º endereço da eth0
-      # (hoje o floating IP), que muda com a ordem dos endereços. Uma 5ª vaga pede um terceiro IP
-      # (o config recusa mais de 2 por IP).
-      MAX_SLOTS: "4"
+      # 3 vagas desde 01/01/2027 (o dono desativou a 2ª conta dele, a vaga 4), no máximo 2 por IP:
+      # o jogo derruba todas acima de 2 contas pelo mesmo IP. As vagas 1-2 mandam o jogo pelo
+      # `egress-main` (IP principal) e a 3 pelo `egress` (floating IP). Nenhuma sai direto: a saída
+      # padrão dos containers é o 1º endereço da eth0 (hoje o floating IP), que muda com a ordem dos
+      # endereços. Uma 4ª cabe no floating IP (com mais CPU e memória, abaixo); uma 5ª pede um
+      # terceiro IP (o config recusa mais de 2 por IP).
+      MAX_SLOTS: "3"
       DIRECT_SLOTS: "2"
-      # O dono no mesmo login com 2 contas do jogo (dono, 21/12): a 2ª ocupa uma vaga como as outras
-      # (o IP sai do número da vaga), sem mercado, cérebro nem a conta do arquivo de segredos.
-      OWNER_SLOTS: "2"
+      # Uma conta por login. Com "2", o dono tem uma 2ª conta do jogo no mesmo login (21/12 a
+      # 01/01/2027): ela ocupa uma vaga como as outras, sem mercado, cérebro nem a conta do arquivo
+      # de segredos.
+      OWNER_SLOTS: "1"
       EGRESS_PROXY_MAIN: socks5://172.17.0.1:1081
       EGRESS_PROXY: socks5://172.17.0.1:1080
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID obrigatorio}
@@ -138,9 +140,13 @@ services:
         # no dia com o teto em 4,5: a hel1 46 % ociosa na média e 37 % no pior momento (~2,9
         # núcleos livres); com o núcleo a mais sobram ~1,9 no pior momento. Memória: ~7,5 GB
         # disponíveis no host e 4,6 GB de swap já usados por outras stacks, por isso 7 e não 8.
+        # 01/01/2027: 4,5 / 6 GB de novo, com a saída da 4ª vaga (o dono: "libera a CPU dela de
+        # volta pra maquina", "as outras vagas continuam com os recursos que já tem"). São 1,5
+        # núcleo e 2 GB por vaga com as três ligadas, contra 1,37 e 1,75 com quatro. Medido no dia:
+        # só as vagas 2 e 3 ligadas levavam os 5,5 inteiros, com a hel1 em carga 11 a 13 (8 núcleos).
         limits:
-          cpus: "5.5"
-          memory: 7168M
+          cpus: "4.5"
+          memory: 6144M
         reservations:
           cpus: "0.25"
           memory: 512M
