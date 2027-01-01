@@ -809,6 +809,7 @@ async def test_others_in_the_owners_group_never_take_the_hero_from_the_hunt(make
         w.clock.now += RETRY_S
     assert w.game.hunting == "op-7" and set(w.game.calls) == {"panel"}
     assert "saia dele na tela do Trono" in w.runner.state.reason and w.flags.flags.throne
+    assert w.runner.status()["next"]["when"] == "quando você sair do grupo do Trono"
     w.game.group, w.game.members = "", 0
     await w.runner.tick()
     assert any("venci" in e for e in events(w))
@@ -851,6 +852,35 @@ async def test_a_day_already_done_reads_the_progress_once(make: Any) -> None:
         await again.runner.tick()
     assert w.game.calls.count("panel") == 2 and again.runner.status()["next"] != {}
     assert sum("o prêmio de hoje já foi" in e for e in events(again)) <= 1
+
+
+async def test_with_the_prize_won_a_closed_screen_is_not_hammered(make: Any) -> None:
+    w = make(done_today=True)
+    await w.runner.tick()
+    for entry in w.runner._days.values():
+        entry["road"] = {}
+    w.runner._crowd_at = 0.0
+    w.game.slow[tui.READ_PANEL_JS] = 99
+    for _ in range(20):
+        await w.runner.tick()
+    assert w.game.slow[tui.READ_PANEL_JS] == 98
+
+
+async def test_a_boss_found_on_a_second_look_is_a_day_of_fighting(make: Any) -> None:
+    # No grupo de outro jogador o jogo fecha os chefes, e o dia parecia feito.
+    w = make(done_today=True, group="alheio", members=3, results=[True])
+    await w.runner.tick()
+    w.game.group, w.game.members, w.game.done_today = "", 0, False
+    w.game.vanish = True
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    assert w.game.calls.count("start") == 1
+    assert "tento de novo às" in (await settled(w))  # e não "o prêmio de hoje já foi"
+    w.game.vanish = False
+    w.clock.now += RETRY_S
+    await w.runner.tick()
+    await w.runner.tick()
+    assert w.runner.status()["next"]["stage"] == "Normal, Desafio 3"
 
 
 async def test_people_in_the_open_group_are_told_before_midnight(make: Any) -> None:

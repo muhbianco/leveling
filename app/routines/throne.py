@@ -388,7 +388,7 @@ class ThroneRunner:
         day = self._day()
         if day["done"]:
             crowd = day["road"].get("members", 0)
-            if not day["road"] or (crowd and self._clock() >= self._crowd_at):
+            if (crowd or not day["road"]) and self._clock() >= self._crowd_at:
                 return None  # só para ler a tela de novo
             why = f"{day.get('why') or 'o prêmio de hoje já foi'}; renova à meia-noite"
             return f"{why}. {crowd_text(crowd)}" if crowd else why
@@ -424,18 +424,21 @@ class ThroneRunner:
             # Viagens que nem chegaram ao fim (o jogo caindo no meio de todas).
             await self._give_up("a viagem não terminou", self._day())
             return 1.0
+        # Marcada antes de tentar: com o prêmio já ganho, uma tela que não abre não é reaberta a
+        # cada 30 s até a meia-noite.
+        self._crowd_at = self._clock() + CROWD_CHECK_S
         # Antes de tirar o herói da caçada: o jogo diz se ainda há prêmio hoje.
         async with self._ui_lock:
             opened, cards, stage, members = await self._ui.read_panel()
         if not opened.ok:
-            await self._set("erro", f"tela do Trono: {explain(opened.why)}")
+            if not self._day()["done"]:
+                await self._set("erro", f"tela do Trono: {explain(opened.why)}")
             return GATE_CHECK_S
         day = self._day()
         crowd = members if members > 1 and not self._our_group else 0
         day["road"] = {"day": day["day"], "at": utcnow_iso(), "members": crowd, "bosses": [
             {"name": c.name, "stage": c.stage, "won": c.won, "total": c.total, "done": c.done,
              "dark": c.dark} for c in cards]}  # fmt: skip
-        self._crowd_at = self._clock() + CROWD_CHECK_S
         boss, why = next_boss(cards, day["skip"])
         if boss is None:
             self._now_until = None
@@ -446,6 +449,10 @@ class ThroneRunner:
                 await self._event(f"Trono: {why}")
             await self._set("esperando", self._wait_reason() or why)
             return GATE_CHECK_S
+        if day["done"]:
+            # A releitura achou prêmio (num grupo alheio o jogo fecha os outros chefes): é dia de
+            # luta.
+            day.update(done=False, why="")
         if crowd:
             # O grupo é do dono (ou ficou aberto de uma luta dele, e entrou gente): sem tirar o
             # herói da caçada à toa, nem contar como tentativa.
@@ -1123,6 +1130,8 @@ class ThroneRunner:
             when = "com a chave ligada"
         elif now is None:
             when = "depois da meia-noite"
+        elif fresh and road.get("members"):
+            when = "quando você sair do grupo do Trono"
         elif self._clock() < day.get("next_at", 0.0):
             when = f"às {brt_now(day['next_at']):%H:%M}"
         else:
