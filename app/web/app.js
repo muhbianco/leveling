@@ -723,6 +723,7 @@ const ROUTINE_SWITCHES = [
   "routine-mine-blue",
   "routine-mine-gold",
   "routine-cards",
+  "routine-throne",
   "routine-brain",
   "routine-brain-auto",
 ];
@@ -771,6 +772,12 @@ const ROUTINE_ANCHORS = {
   mine_prio: "mine-prio",
   cards: "routine-cards",
   cards_target: "cards-target",
+  throne: "routine-throne",
+  throne_trick: "throne-trick",
+  throne_talent: "throne-talent",
+  hunt_talent: "throne-hunt-talent",
+  status_slot: "throne-status",
+  throne_now: "throne-fight",
   gold_profit: "routine-gold",
   brain: "routine-brain",
   brain_auto: "routine-brain-auto",
@@ -924,6 +931,79 @@ function renderCards(c, flags) {
   $("cards-next").textContent = !off && c.next_at ? c.next_at : "—";
   $("cards-done").textContent = `${fmtInt(c.fusions || 0)} (${fmtInt(c.ups || 0)} subiram)`;
   $("cards-last").textContent = c.last || "—";
+}
+// Trono da Tormenta (01/01): a luta do dia, as mecânicas dela e a peça que não voltou.
+const THRONE_BUILDS = [
+  ["throne-talent", "throne_talent", "árvore"],
+  ["throne-hunt-talent", "hunt_talent", "árvore"],
+  ["throne-status", "status_slot", "Status"],
+];
+function setThroneBuilds(routines) {
+  for (const [id, key, noun] of THRONE_BUILDS) {
+    const sel = $(id);
+    if (!sel.options.length) {
+      for (const n of [1, 2]) sel.append(new Option(`${noun} ${n}`, String(n)));
+      sel.append(new Option("não trocar", "0"));
+    }
+    if (document.activeElement !== sel) sel.value = String(routines[key] ?? 0);
+  }
+}
+function renderThrone(t, flags) {
+  const badge = $("throne-state");
+  const list = $("throne-mecs");
+  list.textContent = "";
+  $("throne-fight").disabled = !t || !!t.now_refusal;
+  $("throne-fight").title = (t && t.now_refusal) || "Sai para a luta do dia já";
+  if (!t) {
+    badge.textContent = "—";
+    badge.className = "badge off";
+    $("throne-reason").textContent = "";
+    return;
+  }
+  const [label, tone] = MARKET_STATES[t.state] || [t.state, "off"];
+  badge.textContent = label;
+  badge.className = `badge ${tone}`;
+  const back = t.return_to ? ` · volta para a ${t.return_to}` : "";
+  const off = !(flags && flags.throne);
+  $("throne-reason").textContent = `${t.reason || (off ? "chave Trono da Tormenta desligada" : "")}${back}`;
+  const missing = (t.missing || []).join(", ");
+  $("throne-missing").textContent = missing ? `Falta vestir: ${missing}. Está na bolsa; o keeper tenta de novo.` : "";
+  $("throne-missing").hidden = !missing;
+  for (const m of t.active ? t.mecs || [] : []) {
+    const li = el("li", `tk${m.ok ? "" : " off"}`);
+    li.append(el("span", "tk-name", m.name), el("span", "tk-count", m.perf ? "perfeita" : m.ok ? "certa" : "errada"));
+    list.append(li);
+  }
+  $("throne-today").textContent = t.done_today ? "prêmio ganho" : "prêmio pendente";
+  const life = t.max_hp ? ` · ${fmtInt(Math.round((t.hp / t.max_hp) * 100))}% da vida` : "";
+  $("throne-now").textContent = t.active ? `${t.boss || "—"}${t.stage ? ` · ${t.stage}` : ""}${life}` : "—";
+  const last = t.last || {};
+  const when = last.at ? new Date(last.at).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) : "";
+  $("throne-last").textContent = last.at
+    ? `${when}: ${last.won ? "venceu" : "perdeu"} ${last.boss}${last.stage ? ` (${last.stage})` : ""} · ${last.summary}`
+    : "—";
+}
+async function throneNow() {
+  showError("routines-error", "");
+  const res = await send("/api/throne/now", "POST");
+  if (!res) return;
+  if (!res.ok) {
+    let body = {};
+    try {
+      body = await res.json();
+    } catch {
+      body = {};
+    }
+    if (body.detail === "trono_agora_recusado" && body.reason) {
+      showRoutineError("throne_now", `Não deu para lutar agora: ${body.reason}.`);
+    } else if (body.detail === "keeper_desligado") {
+      showRoutineError("throne_now", "Ligue o keeper primeiro: com ele desligado não há luta.");
+    } else {
+      showRoutineError("throne_now", "Não foi possível pedir a luta agora. Tente de novo.");
+    }
+  }
+  marketSig = "";
+  await refreshMarket();
 }
 // Mina (08/12): a hora da viagem (0 a 23, Brasília) e o que a rotina está fazendo.
 const RARE_NAMES = { "pedra-rubra": "rubra", "lagrima-lunar": "lunar", "ambar-profundo": "âmbar" };
@@ -1378,6 +1458,9 @@ async function refreshMarket() {
     setToggle("mine-hostile", !!current.routines.mine_hostile);
     setToggle("mine-boss", !!current.routines.mine_boss);
     setToggle("routine-cards", !!current.routines.cards);
+    setToggle("routine-throne", !!current.routines.throne);
+    setToggle("throne-trick", !!current.routines.throne_trick);
+    setThroneBuilds(current.routines);
     setMineGold(current.routines);
     setMineHour(current.routines.mine_hour);
     renderMinePrio();
@@ -1403,6 +1486,7 @@ async function refreshMarket() {
     if (m.dungeons) renderDungeons(m.dungeons);
     if (m.mine) renderMine(m.mine);
     renderCards(m.cards || null, current.routines);
+    renderThrone(m.throne || null, current.routines);
     if (m.brain) renderBrain(m.brain);
     else $("brain").hidden = true;
     const [label, tone] = MARKET_STATES[m.state] || [m.state, "off"];
@@ -1655,6 +1739,19 @@ document.addEventListener("DOMContentLoaded", () => {
   $("cards-target").addEventListener("change", (event) => {
     setRoutine("cards_target", event.target.value);
   });
+  $("routine-throne").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.throne);
+    setRoutine("throne", on);
+  });
+  // O truque e os talentos são escolhas (01/01): valem com o keeper desligado.
+  $("throne-trick").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.throne_trick);
+    setRoutine("throne_trick", on);
+  });
+  for (const [id, key] of THRONE_BUILDS) {
+    $(id).addEventListener("change", (event) => setRoutine(key, Number(event.target.value)));
+  }
+  $("throne-fight").addEventListener("click", throneNow);
   $("routine-dungeons").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.dungeons);
     setRoutine("dungeons", on);
@@ -1832,6 +1929,7 @@ document.addEventListener("DOMContentLoaded", () => {
     dungeon:["....aaa....","..aaccaaa..",".acwwcwcca.",".awcbbbcwa.","accbpppbcca","acbpwpcpbca","aabpcbpabaa","acbppccpbca","acbbpppbbca","aawccccccaa","bccaaaaaccb"],
     mine:["...sss.....","..swwss..g.","....swwsgd.",".....swss..",".....gdws..","....gd.sws.","...gd...ss.","..gd....s..",".gd...s....","gd...sssss."],
     cards:["...aaaaaa..","...awwwwacd","..saaaaaacd",".swnnnnnacd","swnnnwnnacd","swnnwwwnacd","swnnnwnnacd",".snnnnnnacd","..swwwwwa.d","...aaaaaa.."],
+    throne:["g...g...g","gg.ggg.gg","ggggggggg","gwgwgwgwg","ggggggggg",".ddddddd.","..nnnnn..",".nhnhnhn.","nnnnnnnnn"],
     diamonds:["..nnnnn..",".nwwhwwn.","nhwhhhnhn",".nhhhnhn.","..nnhnn..","...nhn...","....n...."],
     gold:["..ggggg..",".gwwwwwg.","gwwgggggd","gwggwgggd","gwggwgggd",".ggggggd.","..ddddd.."],
     "pedra-encantamento":["....c....","...cwc...","..cwcca..",".cwcccaa.","cwccccaaa",".ccaaaaa.","..aaaaa.."],
@@ -1963,7 +2061,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const routines = [
     ["dungeon", "Masmorras", "dungeon-now"],
     ["mine", "Mina", "mine-now"],
-    ["cards", "Cartas", "cards-target-now"]
+    ["cards", "Cartas", "cards-target-now"],
+    ["throne", "Trono", "throne-now"]
   ];
   for (const [key, name, metric] of routines) {
     const row = button("", () => { choose(key); go("rotinas"); }, "ux-row");
@@ -2064,7 +2163,8 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const item of Array.from(controls.children)) {
     const id = item.id || item.htmlFor || "";
     const key = id.includes("brain") ? "brain" : item.matches(".market-only") ? "market"
-      : id.includes("dungeon") ? "dungeon" : id.includes("cards") ? "cards" : "mine";
+      : id.includes("dungeon") ? "dungeon" : id.includes("cards") ? "cards"
+        : id.includes("throne") ? "throne" : "mine";
     actions[key].append(item);
   }
   controls.replaceWith(tabs);
@@ -2174,6 +2274,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (source.id === "dungeon-now") value = "Na sessão: " + $("dungeon-done").textContent;
         if (source.id === "mine-now") value = nextTrip($("mine-next").textContent);
         if (source.id === "cards-target-now") value = "Fusões: " + $("cards-done").textContent;
+        if (source.id === "throne-now") value = "Hoje: " + $("throne-today").textContent;
         if (cls === "ux-age") value = "";
       }
       if (dest.textContent !== value) dest.textContent = value;
@@ -2187,7 +2288,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   // Conta, abas e pedidos aparecem no perfil do menu.
   for (const id of ["incoming","accounts","slot-switch"]) observer.observe($(id), {childList:true});
-  for (const metric of ["dungeon-done","mine-next","cards-done"]) {
+  for (const metric of ["dungeon-done","mine-next","cards-done","throne-today"]) {
     observer.observe($(metric),{childList:true,subtree:true,characterData:true});
   }
   for (const [node] of mirrors) {

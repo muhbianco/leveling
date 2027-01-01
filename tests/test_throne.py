@@ -1,0 +1,579 @@
+"""O Trono da Tormenta (01/01): a viagem inteira com um jogo de mentira, e o que não pode dar
+errado, as peças do herói, em cada jeito de a luta acabar."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from playwright.async_api import Error as PlaywrightError
+
+from app.config import Settings
+from app.market.feed import MarketFeed
+from app.policy import Phase
+from app.routines import dungeon_ui as dui
+from app.routines import throne_ui as tui
+from app.routines.flags import FlagStore
+from app.routines.throne import (
+    AFK,
+    MAX_TRIES,
+    MAX_TRIPS,
+    RETRY_S,
+    ThroneRefused,
+    ThroneRunner,
+    day_of,
+    next_boss,
+)
+from app.routines.throne_ui import BossCard, can_trick
+from app.state import StateStore
+
+# 01/01/2027 20:00 em Brasília = 23:00 UTC.
+EVENING = datetime(2027, 1, 1, 23, 0, tzinfo=UTC).timestamp()
+ARCHER = ["Tiro Preciso", "Disparo Duplo", "Chuva de Flechas", "Foco do Caçador",
+          "Sentença do Julgamento", "Rolamento"]  # fmt: skip
+GEAR = {
+    "CAPACETE": ("Coroa da Ruína +11", "MONARCA", "5.306"),
+    "PEITORAL": ("Armadura do Dente Real (Arqueiro) +6", "MONARCA", "15.084"),
+    "ARMA": ("Arco da Corte Congelada (Arqueiro) +15", "ABSOLUTO", "30.522"),
+    "LUVAS": ("Luvas de Arqueiro +14", "ABSOLUTO", "10.674"),
+    "COLAR": ("Colar do Âmbar Profundo", "INCOMUM", ""),
+    "ANEL": ("Anel da Pedra Rubra", "INCOMUM", ""),
+}
+COMBAT = {"CAPACETE", "PEITORAL", "ARMA", "LUVAS"}
+
+
+@dataclass
+class Clock:
+    now: float = EVENING
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class FakeSlot:
+    viewers: int = 0
+    phase: Phase = Phase.JOGANDO
+
+
+@dataclass
+class Game:
+    """O jogo de mentira: cada luta dura `fight_s` e acaba como `results` manda (ganha, no fim da
+    lista). As peças saem do corpo, e o script da luta veste as de combate no meio dela."""
+
+    clock: Clock
+    hunting: str | None = "op-7"
+    party_hunt: str | None = None
+    afk: bool = False
+    done_today: bool = False
+    dark: bool = False
+    results: list[bool] = field(default_factory=list)
+    fight_s: float = 45.0
+    skills: list[str] = field(default_factory=lambda: list(ARCHER))
+    worn: dict[str, tuple[str, str, str]] = field(default_factory=lambda: dict(GEAR))
+    bag: list[tuple[str, str, str]] = field(default_factory=list)
+    lost: set[str] = field(default_factory=set)  # peças que o jogo não deixa vestir
+    talents: int = 1
+    status: int = 2
+    seoul: bool = True
+    start_why: str = ""
+    off_why: str = ""
+    dress_in_fight: bool = True
+    veil: str = ""  # a janela que o jogo abriu por cima
+    crash_at: float | None = None  # a tela quebra neste instante da luta
+    vanish: bool = False  # a luta some da tela sem o fim
+    started_at: float | None = None
+    ended: bool = False
+    won: bool = False
+    plans: list[str] = field(default_factory=list)
+    worn_at_start: list[int] = field(default_factory=list)
+    talents_at_start: list[int] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+
+    def fighting(self) -> bool:
+        if self.started_at is None:
+            return False
+        if self.clock.now - self.started_at >= self.fight_s and not self.ended:
+            if self.vanish:
+                self.started_at, self.hunting = None, None
+                return False
+            self.ended = True
+            self.won = self.results.pop(0) if self.results else True
+            if self.won:
+                self.done_today = True
+        return True
+
+    def wear(self, slot: str, item: tuple[str, str, str]) -> None:
+        if slot in self.worn:
+            self.bag.append(self.worn[slot])
+        self.bag.remove(item)
+        self.worn[slot] = item
+
+    async def evaluate(self, script: str, arg: Any = None) -> Any:
+        inside = self.fighting()
+        if script == dui.STATE_JS:
+            return {"afk": self.afk, "modals": [], "hud": "", "arena": False, "inDg": False,
+                    "inMine": False, "inHunt": self.hunting is not None and not inside}  # fmt: skip
+        if script == dui.HUNT_SPOT_JS:
+            return {"ok": True, "op": self.hunting, "dif": "d3", "name": "Arauto", "tab": "hunts"}
+        if script == dui.CLOSE_PANEL_JS:
+            return {"ok": True}
+        if script == dui.CLOSE_MODALS_JS:
+            return {"ok": True, "detail": []}
+        if script == tui.CLEAR_JS:
+            closed, self.veil = ([self.veil] if self.veil else []), ""
+            return {"ok": True, "detail": closed}
+        if script == dui.LEAVE_JS:
+            self.calls.append("leave-hunt")
+            self.hunting = None
+            return {"ok": True}
+        if script == dui.GROUP_HUNT_JS:
+            if self.party_hunt is None:
+                return {"ok": False, "why": "sem_botao_do_grupo"}
+            self.hunting = self.party_hunt
+            return {"ok": True}
+        if script == dui.RETURN_HUNT_JS:
+            # O que não pode acontecer: o herói na caçada sem as peças de combate.
+            self.calls.append(f"return:{arg['op']}:{len(COMBAT & set(self.worn))}")
+            self.hunting = arg["op"]
+            return {"ok": True}
+        if script == tui.STATE_JS:
+            return {"inThrone": inside, "afk": self.afk, "ended": self.ended, "won": self.won,
+                    "text": "VITÓRIA NO TRONO 1 Pedra da Maré" if self.ended else "",
+                    "skills": self.skills}  # fmt: skip
+        if script == tui.READ_PANEL_JS:
+            self.calls.append("panel")
+            text = "1 Abyron Normal, Desafio 2" + (" Vencido hoje" if self.done_today else "")
+            cards = [{"text": text, "done": self.done_today, "dark": self.dark},
+                     {"text": "2 ??? Chega em 3 dias", "done": False, "dark": True}]  # fmt: skip
+            return {"ok": True, "stage": "Normal, Desafio 2", "count": 0, "cards": cards}
+        if script == tui.START_JS:
+            assert arg == {"boss": "Abyron"}
+            if self.start_why:
+                return {"ok": False, "why": self.start_why}
+            self.calls.append("start")
+            self.started_at, self.ended = self.clock.now, False
+            self.worn_at_start.append(len(self.worn))
+            self.talents_at_start.append(self.talents)
+            return {"ok": True, "detail": ["Normal, Desafio 2"]}
+        if script == tui.BRAIN_JS:
+            self.plans.append(arg["plan"])
+            return {"ok": True}
+        if script == tui.WATCH_JS:
+            took = 0.0 if self.started_at is None else self.clock.now - self.started_at
+            if self.crash_at is not None and took >= self.crash_at:
+                self.crash_at = None
+                raise PlaywrightError("Target closed")
+            bare = bool(self.plans) and self.plans[-1] in ("truque", "vestir")
+            if bare and self.dress_in_fight and took > 20:
+                for slot in COMBAT - set(self.worn):
+                    self.wear(slot, GEAR[slot])
+                bare = False
+            return {"ok": True, "phase": "espera" if bare else "normal", "hp": 50, "max": 100,
+                    "bare": bare, "mecs": [{"c": "mare", "ok": True, "perf": False}],
+                    "stats": {"downs": 1}, "log": ["0 mecanica mare"]}  # fmt: skip
+        if script == tui.STOP_JS:
+            return {"ok": True}
+        if script == tui.CLOSE_END_JS:
+            self.started_at, self.ended = None, False
+            return {"ok": True}
+        if script == tui.GEAR_READ_JS:
+            return {"ok": True, "pieces": [{"slot": s, "name": n, "rank": r, "power": p}
+                                           for s, (n, r, p) in self.worn.items()]}  # fmt: skip
+        if script == tui.GEAR_OFF_JS:
+            if self.off_why:
+                # A bolsa encheu no meio: uma saiu, as outras não.
+                slot, item = self.worn.popitem()
+                self.bag.append(item)
+                return {"ok": False, "why": self.off_why, "detail": [slot]}
+            self.calls.append("undress")
+            self.bag += self.worn.values()
+            self.worn = {}
+            return {"ok": True, "detail": []}
+        if script in (tui.GEAR_BEST_JS, tui.GEAR_PIECE_JS) and self.veil:
+            return {"ok": False, "why": "sem_bolsa"}
+        if script == tui.GEAR_BEST_JS:
+            self.calls.append("best")
+            for slot in COMBAT - set(self.worn) - self.lost:
+                self.wear(slot, GEAR[slot])
+            return {"ok": True}
+        if script == tui.GEAR_PIECE_JS:
+            piece = arg["piece"]
+            item = (piece["name"], piece["rank"], piece["power"])
+            if self.worn.get(piece["slot"]) == item:
+                return {"ok": True, "why": "ja_estava"}
+            if piece["slot"] in self.lost:
+                return {"ok": False, "why": "peca_nao_vestiu", "detail": [piece["name"]]}
+            self.wear(piece["slot"], item)
+            return {"ok": True}
+        if script == tui.SLOT_JS:
+            if not self.seoul:
+                return {"ok": False, "why": "slot_nao_trocou", "detail": ["Só em Seul."]}
+            name = "talents" if arg["kind"] == tui.SLOT_TALENTS else "status"
+            was = getattr(self, name)
+            setattr(self, name, arg["want"])
+            self.calls.append(f"{name}:{arg['want']}")
+            return {"ok": True, "why": "ja_estava" if was == arg["want"] else "trocou"}
+        raise AssertionError("script inesperado")
+
+
+@dataclass
+class World:
+    runner: ThroneRunner
+    game: Game
+    flags: FlagStore
+    store: StateStore
+    clock: Clock
+    slot: FakeSlot
+    dir: Path
+    busy: list[str | None]
+
+
+def build(
+    path: Path,
+    flags: str = '{"throne": true}',
+    account: Callable[[], str] | None = None,
+    game: Game | None = None,
+    **more: Any,
+) -> World:
+    settings = Settings(
+        market_emails="mear.mind@gmail.com", market_game_users="Mear", market_mode="live",
+        data_dir=path,
+    )  # fmt: skip
+    clock = game.clock if game else Clock()
+    feed = MarketFeed(clock)
+    feed.view.hunter = "mear"
+    slot = FakeSlot()
+    g = game or Game(clock, **more)
+    path.mkdir(parents=True, exist_ok=True)
+    store = StateStore(path / "state.json")
+    (path / "routines.json").write_text(flags, encoding="utf-8")
+    store_flags = FlagStore(path / "routines.json")
+    store_flags.load()
+    busy: list[str | None] = [None]
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    runner = ThroneRunner(settings, g, slot, store, feed, store_flags, asyncio.Lock(),
+                          clock=clock, sleep=sleep, path=path / "throne.json", account=account,
+                          busy_with=lambda: busy[0])  # fmt: skip
+    return World(runner, g, store_flags, store, clock, slot, path, busy)
+
+
+@pytest.fixture
+def make(tmp_path: Path) -> Iterator[Any]:
+    count = [0]
+
+    def _make(**kwargs: Any) -> World:
+        count[0] += 1
+        return build(tmp_path / str(count[0]), **kwargs)
+
+    yield _make
+
+
+def events(w: World) -> list[str]:
+    return [e.message for e in w.store.events(100)]
+
+
+def saved(w: World) -> dict[str, Any]:
+    raw: dict[str, Any] = json.loads((w.dir / "throne.json").read_text(encoding="utf-8"))
+    return raw
+
+
+def test_the_prize_day_turns_at_midnight_with_some_slack() -> None:
+    midnight = datetime(2027, 1, 2, 3, 0, tzinfo=UTC).timestamp()
+    assert day_of(midnight - 1) == "2027-01-01"
+    assert day_of(midnight + 60) == "2027-01-01"  # a tela do jogo pode demorar a virar
+    assert day_of(midnight + 301) == "2027-01-02"
+
+
+def test_only_the_boss_it_knows() -> None:
+    abyron = BossCard("1 Abyron Normal, Desafio 2")
+    assert next_boss([abyron, BossCard("2 Outro Normal, Desafio 1")])[0] == "Abyron"
+    assert next_boss([BossCard("1 Abyron Vencido hoje", done=True)]) == (
+        None, "o prêmio de hoje já foi",
+    )  # fmt: skip
+    assert next_boss([BossCard("2 Outro")])[1] == "nenhum chefe que eu conheça na tela"
+
+
+def test_the_trick_needs_the_archer_skills() -> None:
+    assert can_trick(ARCHER)
+    assert not can_trick(["Bola de Fogo", "Foco do Caçador"])
+
+
+async def test_the_trick_fight_from_the_hunt_and_back(make: Any) -> None:
+    w = make()
+    await w.runner.tick()
+    g = w.game
+    assert g.plans == ["truque"] and g.worn_at_start == [0]
+    # Dono: "pra hunt uso talento tree 1. pra esse boss, vamos usar talento tree 2. status é
+    # sempre o 2".
+    assert g.talents_at_start == [2] and g.talents == 1 and g.status == 2
+    assert g.worn == GEAR and g.bag == []
+    assert g.calls[-1] == "return:op-7:4" and g.hunting == "op-7"
+    assert not w.runner.active and w.runner.busy_reason() is None
+    assert saved(w)["pieces"] == [] and saved(w)["trip_account"] is None
+    won = next(e for e in events(w) if "venci" in e)
+    assert "Abyron (Normal, Desafio 2)" in won and "1 de 1 mecânicas certas" in won
+    assert "1 Pedra da Maré" in won
+    # A próxima olhada lê "Vencido hoje" na tela e para até a virada.
+    await w.runner.tick()
+    await w.runner.tick()
+    assert g.calls.count("start") == 1 and g.calls.count("panel") == 2
+    assert w.runner.status()["done_today"] is True
+    assert "renova à meia-noite" in w.runner.state.reason
+
+
+async def test_the_next_day_fights_again(make: Any) -> None:
+    w = make()
+    await w.runner.tick()
+    await w.runner.tick()
+    w.clock.now += 5 * 3600
+    w.game.done_today = False
+    await w.runner.tick()
+    assert w.game.calls.count("start") == 2
+
+
+async def test_flag_off_or_prize_done_never_moves_the_hero(make: Any) -> None:
+    w = make(flags="{}")
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.state == "parado"
+    w = make(done_today=True)
+    await w.runner.tick()
+    assert w.game.calls == ["panel"] and w.game.hunting == "op-7"
+
+
+async def test_waits_for_the_mine_the_dungeons_and_the_cards(make: Any) -> None:
+    w = make()
+    w.busy[0] = "hora da mina"
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.reason == "hora da mina; o Trono espera"
+    assert w.runner.busy_reason() is None  # esperando, não segura ninguém
+
+
+async def test_losing_costs_nothing_and_the_last_try_is_naked(make: Any) -> None:
+    # Dono, 01/01: "é melhor bater sem item? kkkk coloca isso como fallback do keeper".
+    w = make(results=[False, False])
+    await w.runner.tick()
+    g = w.game
+    assert g.plans == ["truque", "truque", "pelado"] and g.worn_at_start == [0, 0, 0]
+    assert g.worn == GEAR and g.hunting == "op-7"
+    assert sum("perdi" in e for e in events(w)) == 2
+    assert w.flags.flags.throne  # ganhou: a chave fica
+
+
+async def test_after_every_try_lost_it_gives_up_and_switches_itself_off(make: Any) -> None:
+    # Dono, 01/01: "se fizer algumas tentivas e nao conseguir, o keeper precisa desistir. volta pra
+    # hunt e toogle desliga auto".
+    w = make(results=[False] * 9)
+    await w.runner.tick()
+    g = w.game
+    assert g.calls.count("start") == MAX_TRIES == 3
+    assert not w.flags.flags.throne
+    assert g.worn == GEAR and g.talents == 1 and g.hunting == "op-7"
+    gave_up = next(e for e in events(w) if "desisti" in e)
+    assert "3 lutas sem ganhar" in gave_up and "Desliguei a chave" in gave_up
+    await w.runner.tick()
+    assert g.calls.count("start") == MAX_TRIES and w.runner.state.state == "parado"
+    assert w.runner.state.reason.startswith("desisti")
+    assert sum("desisti" in e for e in events(w)) == 1
+    # Ligada de novo pelo dono, as tentativas recomeçam.
+    g.results = []
+    await w.flags.set(throne=True)
+    w.runner.wake(switched_on=True)
+    await w.runner.tick()
+    assert g.plans[-1] == "truque" and any("venci" in e for e in events(w))
+
+
+async def test_trips_that_never_end_also_give_up(make: Any) -> None:
+    # O jogo caindo no meio de toda luta: sem derrota para contar, mas não fica nisso o dia todo.
+    w = make()
+    for _ in range(40):
+        w.game.crash_at = 5.0
+        await w.runner.tick()
+        w.game.started_at = None
+        await w.runner.tick()
+        w.clock.now += RETRY_S
+        if not w.flags.flags.throne:
+            break
+    assert not w.flags.flags.throne and w.game.calls.count("start") == MAX_TRIPS
+    assert w.game.worn == GEAR and w.game.hunting == "op-7"
+
+
+async def test_without_the_trick_it_fights_dressed(make: Any) -> None:
+    w = make(flags='{"throne": true, "throne_trick": false}')
+    await w.runner.tick()
+    assert w.game.plans == ["normal"] and w.game.worn_at_start == [len(GEAR)]
+    assert "undress" not in w.game.calls
+    w = make(skills=["Bola de Fogo"])
+    await w.runner.tick()
+    assert w.game.plans == ["normal"] and any("golpes do Arqueiro" in e for e in events(w))
+
+
+async def test_a_full_bag_means_fighting_dressed(make: Any) -> None:
+    # Uma peça saiu e a bolsa encheu: ela volta antes da luta.
+    w = make(off_why="sobrou_peca")
+    await w.runner.tick()
+    assert w.game.worn_at_start == [len(GEAR)] and w.game.plans == ["normal"]
+    assert w.game.worn == GEAR
+
+
+async def test_the_pieces_are_on_file_before_they_come_off(make: Any) -> None:
+    w = make()
+    real = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None) -> Any:
+        if script == tui.GEAR_OFF_JS:
+            assert {p["slot"] for p in saved(w)["pieces"]} == set(GEAR)
+            assert saved(w)["trip_account"] is not None
+        if script == tui.SLOT_JS and arg == {"kind": tui.SLOT_TALENTS, "want": 2}:
+            assert saved(w)["talents_out"] is True
+        return await real(script, arg)
+
+    w.game.evaluate = spy
+    await w.runner.tick()
+    assert w.game.worn == GEAR
+
+
+async def test_a_crash_mid_fight_dresses_the_hero_before_anything(make: Any) -> None:
+    w = make(crash_at=5.0)
+    await w.runner.tick()
+    assert w.runner.state.state == "erro" and w.game.worn == {}
+    assert w.runner.busy_reason() is not None  # ninguém leva o herói sem as peças
+    # O keeper reiniciou com o jogo na cidade: a luta se perdeu. O jogo recarregado abre o aviso do
+    # evento por cima, e com ele a bolsa não abre (visto em 01/01).
+    w.game.started_at, w.game.veil = None, "A ESTÁTUA DE DEUS"
+    again = build(w.dir, flags="{}", game=w.game)
+    assert again.runner.busy_reason() is None  # ainda sem ler o arquivo
+    await again.runner.tick()
+    # Com a chave desligada também: primeiro as peças, os talentos e a caçada.
+    assert w.game.worn == GEAR and w.game.talents == 1 and w.game.hunting == "op-7"
+    await again.runner.tick()
+    assert again.runner.state.state == "parado" and w.game.calls.count("start") == 1
+
+
+async def test_a_restart_inside_the_arena_goes_on_with_the_fight(make: Any) -> None:
+    w = make(crash_at=5.0, fight_s=200.0)
+    await w.runner.tick()
+    again = build(w.dir, game=w.game)
+    await again.runner.tick()
+    assert w.game.plans == ["truque", "vestir"] and w.game.calls.count("start") == 1
+    assert w.game.worn == GEAR and any("venci" in e for e in events(again))
+
+
+async def test_the_fight_gone_from_the_screen(make: Any) -> None:
+    w = make(vanish=True, dress_in_fight=False)
+    await w.runner.tick()
+    assert w.game.calls.count("start") == 1 and w.game.worn == GEAR
+    assert w.game.hunting == "op-7"
+
+
+async def test_a_lost_accessory_warns_and_keeps_trying(make: Any) -> None:
+    w = make(lost={"ANEL"})
+    await w.runner.tick()
+    assert set(w.game.worn) == set(GEAR) - {"ANEL"}
+    # Sem o anel o herói caça; a peça segue na lista e no painel.
+    assert w.game.hunting == "op-7"
+    assert w.runner.status()["missing"] == ["Anel da Pedra Rubra"]
+    assert any("ATENÇÃO" in e and "Anel da Pedra Rubra" in e for e in events(w))
+    w.game.lost = set()
+    await w.runner.tick()
+    assert w.game.worn == GEAR and w.runner.status()["missing"] == []
+
+
+async def test_without_the_bow_the_hero_stays_in_town(make: Any) -> None:
+    w = make(lost={"ARMA"}, dress_in_fight=False)
+    await w.runner.tick()
+    assert w.game.hunting is None and w.runner.state.state == "erro"
+    assert "Arco da Corte Congelada" in w.runner.state.reason
+    # As outras todas voltaram.
+    assert set(w.game.worn) == set(GEAR) - {"ARMA"}
+
+
+async def test_afk_is_never_answered(make: Any) -> None:
+    w = make(afk=True)
+    await w.runner.tick()
+    assert w.game.calls == [] and w.runner.state.reason == AFK
+    w = make(crash_at=5.0)
+    await w.runner.tick()
+    w.game.started_at, w.game.afk = None, True
+    await w.runner.tick()
+    assert w.game.worn == {} and w.runner.state.reason == AFK
+    w.game.afk = False
+    await w.runner.tick()
+    assert w.game.worn == GEAR
+
+
+async def test_outside_the_first_town_it_fights_with_the_current_tree(make: Any) -> None:
+    w = make(seoul=False)
+    await w.runner.tick()
+    assert w.game.talents_at_start == [1] and w.game.hunting == "op-7"
+    assert any("não troquei para a árvore de talentos 2" in e for e in events(w))
+
+
+async def test_choices_of_zero_never_touch_the_trees(make: Any) -> None:
+    w = make(flags='{"throne": true, "throne_talent": 0, "hunt_talent": 0, "status_slot": 0}')
+    await w.runner.tick()
+    assert not [c for c in w.game.calls if c.startswith(("talents", "status"))]
+
+
+async def test_from_the_town_it_stays_in_the_town(make: Any) -> None:
+    w = make(hunting=None)
+    await w.runner.tick()
+    assert w.game.hunting is None and "leave-hunt" not in w.game.calls
+    assert "como estava" in w.runner.state.reason
+
+
+async def test_a_refused_entry_says_why(make: Any) -> None:
+    w = make(start_why="grupo_com_outros")
+    await w.runner.tick()
+    assert w.game.worn == GEAR and w.game.hunting == "op-7"
+    assert any("só luta sozinho" in e for e in events(w))
+
+
+async def test_fight_now(make: Any) -> None:
+    w = make(vanish=True)
+    await w.runner.tick()
+    assert "tento de novo às" in (await settled(w))
+    w.game.vanish = False
+    await w.runner.request_now()  # não espera os 10 minutos
+    await w.runner.tick()
+    assert w.game.calls.count("start") == 2
+    await w.runner.tick()
+    with pytest.raises(ThroneRefused) as refused:
+        await w.runner.request_now()
+    assert refused.value.reason == "o prêmio de hoje já foi; renova à meia-noite"
+    w = make(flags="{}")
+    with pytest.raises(ThroneRefused) as refused:
+        await w.runner.request_now()
+    assert refused.value.reason == "ligue a chave Trono da Tormenta primeiro"
+
+
+async def settled(w: World) -> str:
+    await w.runner.tick()
+    return w.runner.state.reason
+
+
+async def test_each_account_has_its_own_day_and_pieces(make: Any) -> None:
+    who = ["mear"]
+    w = make(account=lambda: who[0], crash_at=5.0)
+    await w.runner.tick()
+    assert w.game.worn == {}
+    # Trocou a conta da vaga com as peças da mear na bolsa dela: a lista espera por ela.
+    other = Game(w.clock, done_today=True)
+    who[0] = "margot"
+    again = build(w.dir, game=other, account=lambda: who[0])
+    await again.runner.tick()
+    assert "best" not in other.calls and other.worn == GEAR
+    who[0] = "mear"
+    w.game.started_at = None
+    back = build(w.dir, game=w.game, account=lambda: who[0])
+    await back.runner.tick()
+    assert w.game.worn == GEAR

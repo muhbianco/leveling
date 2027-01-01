@@ -48,6 +48,7 @@ from app.auth import (
 from app.config import Settings
 from app.routines.manager import CardsBusy, KeeperOff, RoutineUnavailable
 from app.routines.mine import MineLeaveAsk, MineRefused
+from app.routines.throne import ThroneRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
     ACCOUNT_ID_PATTERN,
@@ -162,6 +163,13 @@ class RoutinesIn(BaseModel):
     cards_target: str | None = Field(default=None, max_length=60)
     # Chaves e pedras (20/12): sub-rotina do mercado, só na vaga dele.
     materials: bool | None = None
+    # Trono da Tormenta (01/01): a chave e o truque das peças; a árvore de talentos no Trono e na
+    # caçada e o Status (1, 2 ou 0 = não trocar).
+    throne: bool | None = None
+    throne_trick: bool | None = None
+    throne_talent: int | None = Field(default=None, ge=0, le=2)
+    hunt_talent: int | None = Field(default=None, ge=0, le=2)
+    status_slot: int | None = Field(default=None, ge=0, le=2)
     # Desligar a chave do bilhete em andamento tira o herói da mina e perde o resto do bilhete
     # (19/12): sem esta confirmação, 409 `mina_em_andamento` com os minutos que se perdem.
     confirm_leave: bool = False
@@ -522,7 +530,12 @@ def build_router(settings: Settings) -> APIRouter:
                                            confirm_leave=body.confirm_leave,
                                            cards=body.cards,
                                            cards_target=body.cards_target,
-                                           materials=body.materials)  # fmt: skip
+                                           materials=body.materials,
+                                           throne=body.throne,
+                                           throne_trick=body.throne_trick,
+                                           throne_talent=body.throne_talent,
+                                           hunt_talent=body.hunt_talent,
+                                           status_slot=body.status_slot)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:
@@ -566,6 +579,29 @@ def build_router(settings: Settings) -> APIRouter:
         except MineRefused as exc:
             return JSONResponse(
                 {"detail": "mina_agora_recusada", "reason": exc.reason},
+                status_code=status.HTTP_409_CONFLICT,
+                headers={"Cache-Control": "no-store"},
+            )
+        payload = runtime.market.status()
+        payload.update(await asyncio.to_thread(runtime.market.ledger_report))
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/throne/now")
+    async def throne_now(svc: Svc, sess: WriteSession, slot: SlotHeader = None) -> JSONResponse:
+        """'Lutar agora' do Trono da Tormenta. Recusado: 409 `trono_agora_recusado` com o motivo,
+        ou `keeper_desligado`; vaga sem a rotina: 404."""
+        runtime = _runtime(svc, sess, slot)
+        if runtime.market is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_trono")
+        try:
+            await runtime.market.throne_now()
+        except RoutineUnavailable:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_trono") from None
+        except KeeperOff:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="keeper_desligado") from None
+        except ThroneRefused as exc:
+            return JSONResponse(
+                {"detail": "trono_agora_recusado", "reason": exc.reason},
                 status_code=status.HTTP_409_CONFLICT,
                 headers={"Cache-Control": "no-store"},
             )

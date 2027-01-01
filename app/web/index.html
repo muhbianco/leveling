@@ -192,6 +192,28 @@
           <label class="hour" for="cards-target">subir
             <select id="cards-target" aria-label="Qual sombra tem a carta que sobe"></select>
           </label>
+          <!-- Trono da Tormenta (01/01, dono: "é ele quem vai fazer esse boss"). O truque e os talentos
+               são escolhas, não rotinas: valem com o keeper desligado. -->
+          <button type="button" id="routine-throne" class="toggle" aria-pressed="false"
+                  title="Uma vez por dia, a luta com prêmio do Trono da Tormenta, sozinho: sai da caçada, luta, e volta. Perder não gasta nada">
+            <span class="knob"></span><span class="label">Trono da Tormenta</span>
+          </button>
+          <button type="button" id="throne-trick" class="toggle" aria-pressed="false"
+                  title="Ligado (o padrão): entra na luta sem as peças, e o chefe nasce com pouca vida; acerta a primeira mecânica, veste tudo de volta e gasta os golpes. Desligado: luta comum, vestido do começo ao fim">
+            <span class="knob"></span><span class="label">Entrar sem as peças</span>
+          </button>
+          <!-- Dono, 01/01: "pra hunt uso talento tree 1. pra esse boss, vamos usar talento tree 2. status é
+               sempre o 2". -->
+          <label class="hour" for="throne-talent">Talentos no Trono
+            <select id="throne-talent" aria-label="Árvore de talentos no Trono"></select>
+          </label>
+          <label class="hour" for="throne-hunt-talent">na caçada
+            <select id="throne-hunt-talent" aria-label="Árvore de talentos na caçada"></select>
+          </label>
+          <label class="hour" for="throne-status">Status
+            <select id="throne-status" aria-label="Slot de Status"></select>
+          </label>
+          <button type="button" id="throne-fight" class="button">Lutar agora</button>
           <!-- Não é rotina, é a moeda do lucro: a seta aponta para ela (dono, 02/12). -->
           <button type="button" id="routine-gold" class="toggle direction market-only">
             <span class="label">Lucro em</span>
@@ -291,6 +313,34 @@
             keeper lê ao abrir o painel, quando há carta livre daquela raridade, e a cada fusão. As
             tentativas do keeper contam as dele em cada sombra, na raridade de agora. A lista das sombras aparece depois da
             primeira vez. Com alguém na tela remota, o processo espera; três esperas ou erros seguidos o param.</p>
+        </details>
+        <h2 class="section">Trono da Tormenta <span class="badge" id="throne-state">…</span></h2>
+        <p class="reason" id="throne-reason"></p>
+        <p class="error" id="throne-missing" hidden></p>
+        <ul class="tickets-day" id="throne-mecs"></ul>
+        <dl>
+          <div><dt>Hoje</dt><dd id="throne-today">—</dd></div>
+          <div><dt>Agora</dt><dd id="throne-now">—</dd></div>
+          <div class="wide"><dt>Última luta</dt><dd id="throne-last">—</dd></div>
+        </dl>
+        <details class="how">
+          <summary>Como o Trono funciona</summary>
+          <p class="hint">Cada chefe dá um prêmio por dia (renova à meia-noite), e cada vitória com prêmio
+            sobe um Desafio. Com a chave ligada, o keeper olha a tela do Trono; com prêmio pendente e o
+            herói livre (a mina, as masmorras e as cartas têm a vez), sai da caçada, deixa o Status e os
+            talentos do Trono, luta sozinho, volta os talentos da caçada e volta para ela. Ele acerta as
+            sete mecânicas do Abyron e desvia dos golpes marcados no chão. Os outros chefes, que ainda vão
+            chegar, ele não conhece e não enfrenta.
+            Com "Entrar sem as peças", anota as peças, tira todas e entra: o chefe nasce com a vida de quem
+            está sem nada. Depois das primeiras mecânicas, com a vida dele já pequena, espera os golpes
+            saírem da recarga, veste tudo no meio da luta e gasta os golpes. Se não bastar, segue a luta
+            comum, já vestido. Precisa dos golpes do Arqueiro na barra (Foco do Caçador, Disparo Duplo, Tiro
+            Preciso, Chuva de Flechas e Sentença do Julgamento); sem eles, a luta é a comum. No fim cada
+            peça é conferida, com o refino, e a que faltar aparece aqui em cima.
+            Perder não gasta nada. São três tentativas: duas assim e a última sem as peças até o fim. Se
+            perder as três, ele desiste, volta para a caçada e desliga esta chave; ligar de novo recomeça.
+            A troca de talentos e de Status só vale na cidade inicial (Seul); fora dela a luta sai com os de
+            agora, e o evento avisa. Nunca gasta diamante nem Cartão da Tormenta.</p>
         </details>
         <p class="hint" id="dungeon-hint" hidden>Só com o keeper jogando. A rotina de masmorras
           gasta todas as chaves da bolsa (as de pedra primeiro), sai assim que o boss morre e

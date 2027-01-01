@@ -31,6 +31,7 @@ from app.oidc import OidcClient
 from app.policy import BlockKind, Observation, Screen
 from app.routines.manager import CardsBusy, KeeperOff, RoutineUnavailable
 from app.routines.mine import MineLeaveAsk, MineRefused
+from app.routines.throne import ThroneRefused
 from app.routines.turn import DungeonBusy
 from app.slots import (
     AccountStore,
@@ -911,6 +912,8 @@ class FakeMarket:
     keeper_off: bool = False  # keeper desligado: rotina não liga (02/12)
     mine_refusal: str | None = None  # motivo do "Minerar agora" recusado
     mined_now: int = 0
+    throne_refusal: str | None = None  # motivo do "Lutar agora" recusado
+    fought_now: int = 0
     # A chave do bilhete que o herói está jogando (19/12): desligá-la pede a confirmação.
     mine_live: str | None = None
     leave_confirmed: int = 0
@@ -947,6 +950,11 @@ class FakeMarket:
         cards: bool | None = None,
         cards_target: str | None = None,
         materials: bool | None = None,
+        throne: bool | None = None,
+        throne_trick: bool | None = None,
+        throne_talent: int | None = None,
+        hunt_talent: int | None = None,
+        status_slot: int | None = None,
     ) -> None:
         if cards is True and self.cards_refusal is not None:
             raise CardsBusy(self.cards_refusal)
@@ -966,7 +974,10 @@ class FakeMarket:
         for key, value in (("mine_gold", mine_gold), ("mine_gold_count", mine_gold_count),
                            ("mine_gold_portal", mine_gold_portal),
                            ("mine_hostile", mine_hostile), ("mine_boss", mine_boss),
-                           ("cards", cards), ("cards_target", cards_target)):  # fmt: skip
+                           ("cards", cards), ("cards_target", cards_target),
+                           ("throne", throne), ("throne_trick", throne_trick),
+                           ("throne_talent", throne_talent), ("hunt_talent", hunt_talent),
+                           ("status_slot", status_slot)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
@@ -989,6 +1000,13 @@ class FakeMarket:
         if self.mine_refusal is not None:
             raise MineRefused(self.mine_refusal)
         self.mined_now += 1
+
+    async def throne_now(self) -> None:
+        if self.keeper_off:
+            raise KeeperOff
+        if self.throne_refusal is not None:
+            raise ThroneRefused(self.throne_refusal)
+        self.fought_now += 1
 
     async def stop(self) -> None:
         self.stopped = True
@@ -1396,3 +1414,33 @@ def test_vnc_socket_rejects_foreign_origin(client: TestClient, google: FakeGoogl
     ):
         pass
     assert exc.value.code == 1008
+
+
+def test_the_throne_switches_and_the_fight_now(
+    client: TestClient, google: FakeGoogle, world: World
+) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    assert client.post("/api/throne/now", headers=write(csrf)).status_code == 404
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = FakeMarket()
+    runtime.market = market
+    body = {"throne": True, "throne_trick": False, "throne_talent": 2, "hunt_talent": 1,
+            "status_slot": 0}  # fmt: skip
+    res = client.post("/api/routines", json=body, headers=write(csrf))
+    assert res.status_code == 200
+    assert {k: market.flags[k] for k in body} == body
+    # Só 1, 2 ou 0 (não trocar).
+    bad = client.post("/api/routines", json={"throne_talent": 3}, headers=write(csrf))
+    assert bad.status_code == 422
+    assert client.post("/api/throne/now").status_code in (401, 403)
+    assert client.post("/api/throne/now", headers=write(csrf)).status_code == 200
+    assert market.fought_now == 1
+    market.throne_refusal = "o prêmio de hoje já foi; renova à meia-noite"
+    res = client.post("/api/throne/now", headers=write(csrf))
+    assert res.status_code == 409
+    assert res.json() == {"detail": "trono_agora_recusado", "reason": market.throne_refusal}
+    market.keeper_off = True
+    res = client.post("/api/throne/now", headers=write(csrf))
+    assert res.status_code == 409 and res.json()["detail"] == "keeper_desligado"

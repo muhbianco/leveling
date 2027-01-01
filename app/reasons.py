@@ -10,8 +10,8 @@ para o desenvolvedor achar (o teste `test_reasons` cobre os que os scripts devol
 from __future__ import annotations
 
 PORTALS = {"vermelho": "vermelho", "azul": "azul", "dourado": "dourado"}
-# O gancho do keeper na mina (o jogo atualizado costuma mudar a página).
-NO_HOOK = "o keeper não conseguiu se ligar à mina na tela (o jogo pode ter atualizado)"
+# O gancho do keeper na mina e no Trono (o jogo atualizado costuma mudar a página).
+NO_HOOK = "o keeper não conseguiu se ligar ao jogo na tela (o jogo pode ter atualizado)"
 
 TEXTS: dict[str, str] = {
     # A tela em geral (masmorras, mina e mercado).
@@ -47,6 +47,29 @@ TEXTS: dict[str, str] = {
     "não entrou": "o herói não entrou",
     "continua nela": "o herói continuou na caçada",
     "na masmorra": "o herói continuou na masmorra",
+    # O Trono da Tormenta.
+    "sem_trono": "o botão Trono da Tormenta não apareceu no menu Eventos",
+    "sem_chefes": "os chefes do Trono não apareceram",
+    "sem_chefe": "o chefe do Trono não apareceu",
+    "grupo_com_outros": "o grupo do Trono tem outros jogadores, e o keeper só luta sozinho",
+    "sem_comecar": "o botão Começar a luta não apareceu",
+    "sem_contagem": "o jogo não começou a contagem da luta",
+    "comecar_desligado": "o jogo deixou o botão Começar a luta desligado",
+    "sem_fechar": "o botão Fechar do fim da luta não apareceu",
+    "ainda_no_trono": "o herói continuou no Trono depois da luta",
+    "sem_bolsa": "a bolsa não abriu",
+    "peca_nao_lida": "uma peça do herói não mostrou o detalhe",
+    "sobrou_peca": "uma peça não saiu do corpo (a bolsa pode estar cheia)",
+    "sem_equipar_melhores": "o botão Equipar melhores não apareceu",
+    "sem_pergunta_melhores": "a pergunta do Equipar melhores não abriu",
+    "peca_sumiu": "a peça não apareceu na bolsa",
+    "peca_nao_vestiu": "o jogo não vestiu a peça",
+    "nao_vestiu": "as peças não voltaram no meio da luta",
+    "sem_estouro": "a vida do chefe não deu o passo esperado",
+    "sobrou_vida": "sobrou vida depois dos golpes",
+    "sem_slot": "o slot pedido não apareceu",
+    "slot_vazio": "o slot pedido está vazio ou bloqueado",
+    "slot_nao_trocou": "o jogo não trocou (a troca só vale na cidade inicial, Seul)",
     # A mina.
     "sem_phaser": NO_HOOK,
     "import_falhou": NO_HOOK,

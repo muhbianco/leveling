@@ -1,0 +1,679 @@
+"""Os scripts do Trono no node: a tela do Trono, os slots de talentos e a bolsa numa página de
+mentira, e o cérebro da luta com um motor de mentira (as medidas são as da tela, 01/01)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.routines import throne_ui as tui
+from tests.mini_dom import on_screen
+
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node não instalado")
+
+_THRONE = """
+Object.assign(document, {documentElement: el('html')});
+let started = false;
+let deaf = 0;  // cliques no Começar que o jogo ignora
+const start = btn('.slBtn.tnStart', 'Criar grupo', () => {
+  log.push(start.textContent);
+  if (start.textContent === 'Criar grupo') {
+    start.replace('Começar a luta');
+    count.replace('1/5');
+  } else if (deaf > 0) { deaf -= 1; } else { started = true; start.replace('Cancelar'); }
+});
+const count = el('span.tnCount', '');
+const card = (cls, ...t) => el('button.tnCard' + cls, ...t);
+const panel = el('div.slWin.slPanel-trono-tormenta',
+  el('button.slWinClose', '✕'), el('button.slTab.slTabOn', 'Lutar'),
+  card('.on' + CARD, '1 Abyron Normal, Desafio 2 ' + DONE),
+  card('.is-dark', '2 ??? Chega em 3 dias'),
+  el('div.tnStep', el('button.tnArrow', '<'), el('b', 'Normal, Desafio 2')),
+  el('button.tnDot.is-won', '1'), el('button.tnDot.on.is-next', '2'), count, start);
+body.append(panel);
+"""
+
+
+def throne(tmp_path: Path, script: str, arg: dict[str, object], done: bool = False,
+           more: str = "") -> dict[str, Any]:  # fmt: skip
+    dom = f"const CARD = {json.dumps('.is-done' if done else '')};\n"
+    dom += f"const DONE = {json.dumps('Vencido hoje' if done else '')};\n" + _THRONE + more
+    return on_screen(tmp_path, dom, script, arg, "started")
+
+
+def test_the_panel_says_who_was_beaten_today(tmp_path: Path) -> None:
+    out = throne(tmp_path, tui.READ_PANEL_JS, {})["r"]
+    assert out["ok"] and out["stage"].lower() == "normal, desafio 2"
+    assert [(c["done"], c["dark"]) for c in out["cards"]] == [(False, False), (False, True)]
+    out = throne(tmp_path, tui.READ_PANEL_JS, {}, done=True)["r"]
+    assert out["cards"][0]["done"] is True
+
+
+def test_start_creates_the_group_and_fights_alone(tmp_path: Path) -> None:
+    out = throne(tmp_path, tui.START_JS.replace("includes(boss)", "includes(boss.toUpperCase())"),
+                 {"boss": "Abyron"})  # fmt: skip
+    assert out["r"]["ok"] and out["log"] == ["Criar grupo", "Começar a luta"] and out["more"]
+
+
+@pytest.mark.parametrize(("deaf", "why"), [(1, ""), (9, "sem_contagem")])
+def test_start_clicks_again_until_the_countdown(tmp_path: Path, deaf: int, why: str) -> None:
+    script = tui.START_JS.replace("includes(boss)", "includes(boss.toUpperCase())")
+    out = throne(tmp_path, script, {"boss": "Abyron"}, more=f"deaf = {deaf};\n")
+    assert out["r"].get("why", "") == why and out["more"] is (not why)
+
+
+def test_start_refuses_a_group_with_other_players(tmp_path: Path) -> None:
+    more = "start.replace('Começar a luta'); count.replace('3/5');\n"
+    script = tui.START_JS.replace("includes(boss)", "includes(boss.toUpperCase())")
+    out = throne(tmp_path, script, {"boss": "Abyron"}, more=more)
+    assert out["r"]["why"] == "grupo_com_outros" and out["log"] == [] and not out["more"]
+
+
+_TREES = """
+const tree = (n, label, more = '') => {
+  const b = btn('.slTalSlot' + more, label, () => {
+    log.push(label);
+    if (REFUSE) return;
+    for (const x of trees) x.attrs['aria-pressed'] = String(x === b);
+  });
+  b.attrs['aria-pressed'] = String(n === 1);
+  return b;
+};
+const trees = [tree(1, 'Árvore 1 Ativa'), tree(2, 'Árvore 2 ' + POINTS),
+  tree(3, 'Dungeon Grátis · 571 pontos')];
+body.append(el('div.slWin.slPanel-talents', el('button.slWinClose', '✕'), ...trees));
+"""
+
+
+@pytest.mark.parametrize(
+    ("want", "points", "refuse", "why", "clicked"),
+    [
+        (1, "815 pontos", False, "ja_estava", []),
+        (2, "815 pontos", False, "trocou", ["Árvore 2 815 pontos"]),
+        (2, "0 pontos", False, "slot_vazio", []),
+        (2, "Bloqueado", False, "slot_vazio", []),
+        (2, "815 pontos", True, "slot_nao_trocou", ["Árvore 2 815 pontos"]),
+    ],
+)
+def test_the_talent_tree_by_its_number(
+    tmp_path: Path, want: int, points: str, refuse: bool, why: str, clicked: list[str]
+) -> None:
+    dom = f"const POINTS = {json.dumps(points)}, REFUSE = {json.dumps(refuse)};\n" + _TREES
+    out = on_screen(tmp_path, dom, tui.SLOT_JS, {"kind": "talents", "want": want})
+    assert out["r"]["why"] == why and out["log"] == clicked
+    assert out["r"]["ok"] is (why in ("ja_estava", "trocou"))
+
+
+def test_the_windows_on_top_close_and_afk_is_left_alone(tmp_path: Path) -> None:
+    dom = """
+      const layer = el('div.slLayer.slLayer-modal');
+      const veil = el('div.evbVeil', el('h2', 'A Estátua de Deus'),
+        btn('.evbGo', 'Abrir o evento', () => log.push('ABRIU')),
+        btn('.x', '✕', () => { log.push('fechou'); veil.remove(); }));
+      const afk = btn('.y', 'Fechar', () => log.push('AFK'));
+      layer.append(el('div.twAfk', 'Você ainda está aí?', afk), veil);
+      body.append(layer);
+    """
+    out = on_screen(tmp_path, dom, tui.CLEAR_JS, {})
+    assert out["log"] == ["fechou"] and len(out["r"]["detail"]) == 1
+
+
+# A bolsa: os lugares do corpo, as células e o detalhe da peça clicada, com os botões dela. O
+# relógio virtual anda sozinho.
+_BAG = """
+globalThis.asWritten = true;
+const mk = (name, rank, power) => ({name, rank, power});
+const body0 = {CAPACETE: mk('Coroa da Ruína +11', 'MONARCA', '5.306'),
+  ANEL: mk('Anel da Pedra Rubra', 'INCOMUM', '')};
+const bag = BAG.map((x) => mk(...x));
+let sel = null;
+const detail = el('div.slInvDetail', 'Nenhum item selecionado');
+const draw = () => {
+  doll.replace(...Object.keys({...body0, ...empty}).map((slot) => {
+    const it = body0[slot];
+    return el('div.slInvEq', Object.assign(el('div.slSlot' + (it ? '.slSlotFull' : '.slSlotEmpty')),
+      {onclick: () => show(it, slot)}), el('small.slInvEqName', slot));
+  }));
+  const q = (search.value || '').toLowerCase();
+  grid.replace(...bag.filter((x) => x.name.toLowerCase().includes(q)).map((it) => Object.assign(
+    el('button.slSlot.slInvCell.slSlotFull'), {onclick: () => show(it, null)})));
+};
+const empty = {};
+const show = (it, slot) => {
+  sel = it;
+  if (!it) { detail.replace('Nenhum item selecionado'); return; }
+  const lines = [it.name, it.rank];
+  if (slot) lines.push('Equipada pelo caçador');
+  if (it.power) lines.push('PODER ' + it.power);
+  const full = Object.keys(body0).length > 1 || !slot;
+  const acts = slot ? [btn('.a', 'Desequipar', () => {
+    log.push('tira ' + it.name); bag.push(it); delete body0[slot]; empty[slot] = 1; draw();
+  })] : [btn('.a', 'Equipar e transferir', () => log.push('DESTRUIU ' + it.name)),
+    btn('.a', full ? 'Equipar normalmente' : 'Equipar', () => {
+      log.push('veste ' + it.name + ' ' + it.power);
+      bag.splice(bag.indexOf(it), 1);
+      const at = it.rank === 'INCOMUM' ? 'ANEL' : 'CAPACETE';
+      if (body0[at]) bag.push(body0[at]);
+      body0[at] = it; draw();
+    })];
+  detail.replace(lines.join('\\n') + '\\n', ...acts);
+};
+const doll = el('div.slInvDoll'), grid = el('div.slInvGrid');
+const search = el('input.slInput.slInvSearch');
+search.oninput = draw;
+draw();
+body.append(el('div.slWin.slPanel-inventory', el('button.slWinClose', '✕'), doll, search, grid,
+  detail));
+"""
+
+
+def bag(tmp_path: Path, script: str, arg: dict[str, object], items: list[list[str]],
+        more: str = "") -> dict[str, Any]:  # fmt: skip
+    dom = f"const BAG = {json.dumps(items)};\n" + _BAG + more
+    return on_screen(tmp_path, dom, script, arg, "Object.keys(body0)")
+
+
+def test_the_gear_is_read_slot_by_slot(tmp_path: Path) -> None:
+    out = bag(tmp_path, tui.GEAR_READ_JS, {}, [])["r"]
+    assert out["pieces"] == [
+        {"slot": "CAPACETE", "name": "Coroa da Ruína +11", "rank": "MONARCA", "power": "5.306"},
+        {"slot": "ANEL", "name": "Anel da Pedra Rubra", "rank": "INCOMUM", "power": ""},
+    ]
+
+
+def test_the_gear_comes_off(tmp_path: Path) -> None:
+    out = bag(tmp_path, tui.GEAR_OFF_JS, {}, [])
+    assert out["r"]["ok"] and out["more"] == []
+    assert out["log"] == ["tira Coroa da Ruína +11", "tira Anel da Pedra Rubra"]
+
+
+CROWN = {"slot": "CAPACETE", "name": "Coroa da Ruína +11", "rank": "MONARCA", "power": "5.306"}
+
+
+def test_the_right_piece_goes_back(tmp_path: Path) -> None:
+    # A bolsa tem uma coroa +6, uma +11 pior e a dele; o corpo veste outra no lugar.
+    items = [["Coroa da Ruína +6", "MONARCA", "4.000"], ["Coroa da Ruína +11", "MONARCA", "4.900"],
+             ["Coroa da Ruína +11", "MONARCA", "5.306"]]  # fmt: skip
+    wrong = "body0.CAPACETE = mk('Elmo Comum', 'RARO', '900'); draw();\n"
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, items, more=wrong)
+    assert out["r"]["ok"] and out["log"] == ["veste Coroa da Ruína +11 5.306"]
+
+
+def test_the_piece_already_on_is_left_alone(tmp_path: Path) -> None:
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, [])
+    assert out["r"]["why"] == "ja_estava" and out["log"] == []
+
+
+def test_a_missing_piece_is_reported_and_nothing_else_is_worn(tmp_path: Path) -> None:
+    gone = "delete body0.CAPACETE; empty.CAPACETE = 1; draw();\n"
+    items = [["Coroa da Ruína +6", "MONARCA", "4.000"]]
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, items, more=gone)
+    assert out["r"] == {"ok": False, "why": "peca_sumiu", "detail": ["Coroa da Ruína +11"]}
+    assert out["log"] == []
+
+
+# A luta: o mundo e o motor de mentira, o relógio à mão (`go(ms)` roda o laço da página).
+_ARENA = r"""
+let now = 0;
+globalThis.performance = {now: () => now, getEntriesByType: () => []};
+Date.now = () => now;
+const timers = [];
+globalThis.setTimeout = (f, ms = 0) => { timers.push([now + ms, f]); return timers.length; };
+let loop = null;
+globalThis.setInterval = (f) => { loop = f; return 1; };
+globalThis.clearInterval = () => {};
+const flush = () => {
+  for (const t of timers.splice(0).sort((a, b) => a[0] - b[0])) {
+    if (t[0] <= now) t[1](); else timers.push(t);
+  }
+};
+const micro = () => new Promise((r) => setImmediate(r));
+const keys = [], held = new Set(), taps = [];
+globalThis.KeyboardEvent = class { constructor(type, o) { this.type = type; this.key = o.key; } };
+globalThis.MouseEvent = class {
+  constructor(type, o) { Object.assign(this, {type, x: o.clientX, y: o.clientY}); }
+};
+globalThis.PointerEvent = globalThis.MouseEvent;
+const canvas = {tagName: 'CANVAS', width: 2000, height: 1600,
+  getBoundingClientRect: () => ({x: 0, y: 0, width: 1000, height: 800}),
+  dispatchEvent: (e) => { if (e.type === 'pointerdown') taps.push([e.x * 2, e.y * 2]);
+    if (e.type === 'pointermove' && drag) drag(e); }};
+let drag = null;
+const cls = new Set(['slTrono']);
+const html = {classList: {contains: (c) => cls.has(c)}};
+let modeNow = 'auto';
+const fs = {classList: {contains: (c) => c === 'is-' + modeNow},
+  getBoundingClientRect: () => ({width: 50})};
+const skillNames = ['Tiro Preciso', 'Disparo Duplo', 'Chuva de Flechas', 'Foco do Caçador',
+  'Sentença do Julgamento'];
+const off = new Set();
+const skills = skillNames.map((n) => ({getAttribute: () => n,
+  classList: {contains: (c) => c === 'slHudSkillOff' && off.has(n)}}));
+globalThis.document = {documentElement: html, elementFromPoint: () => canvas,
+  querySelector: (s) => {
+    if (s === '.slFs') return fs;
+    const m = s.match(/^\.slFsItem\.is-(\w+)$/);
+    if (m) return {click: () => { modeNow = m[1]; }};
+    return pages(s);
+  },
+  querySelectorAll: (s) => (s === 'button.slHudSkill' ? skills : pagesAll(s))};
+let pages = () => null, pagesAll = () => [];
+globalThis.window = globalThis;
+globalThis.dispatchEvent = (e) => {
+  if (e.type === 'keydown') { keys.push(e.key); held.add(e.key); } else held.delete(e.key);
+};
+const hero = {x: 912, y: 1100, hp: 100, maxHp: 100};
+const boss = {x: 912, y: 850, hp: 1000, maxHp: 1000};
+let mec = null, phase = '', tj = 0;
+const ME = {ativo: () => !!mec, m: () => mec, tj: () => tj, J: {
+  perolas: {X: [[-194, 176], [0, 226], [194, 176]]},
+  valvulas: {ALVO: 10, meio: (v) => ({x: v.x, y: v.y - 104})},
+  tentaculos: {p: (v) => ({x: 500 + v.q * 100, y: 900})}}};
+const motor = {k: 2, rel: 0, FX: {avisos: []}, GO: {M: {estado: () => live}}, B: {mapa: {grid:
+  Array.from({length: 48}, (_, r) => Array.from({length: 57},
+    (_, c) => (r > 16 && r < 40 && c > 6 && c < 50 ? '0' : '1')).join(''))}}};
+let live = {};
+const world = {cameras: {main: {worldView: {x: 0, y: 0}, zoom: 1, width: 2000, height: 1600}},
+  entities: {own: 1, entries: new Map([[1, {actor: hero}], [2, {actor: boss}]])},
+  torreFx: {boss: 2, art: {motor, mec: {motor: {ME, pos: () => ({x: 912, y: 850})},
+    body: null}}}};
+window.__lvlThrone = {game: {canvas, scene: {getScene: () => world}}};
+const T = window.__lvlThrone;
+const go = async (ms, each) => {
+  for (let t = 0; t < ms; t += 30) {
+    now += 30; motor.rel += 30; T.beat = now;
+    if (each) each();
+    flush(); await micro(); loop();
+    // O herói anda a 165 por segundo para onde as teclas mandam.
+    const ux = (held.has('d') ? 1 : 0) - (held.has('a') ? 1 : 0);
+    const uy = (held.has('s') ? 1 : 0) - (held.has('w') ? 1 : 0);
+    const n = Math.hypot(ux, uy) || 1;
+    if (!mec) { hero.x += ux / n * 4.95; hero.y += uy / n * 4.95; }
+  }
+};
+"""
+
+
+def fight(tmp_path: Path, plan: str, body: str) -> dict[str, Any]:
+    assert NODE is not None
+    path = tmp_path / "fight.js"
+    arg = json.dumps({"plan": plan, "skills": tui.SKILLS})
+    path.write_text(
+        _ARENA + f"(async () => {{ const brain = ({tui.BRAIN_JS}); await brain({arg});\n{body}\n"
+        "if (T.err) throw new Error(T.err); })().catch((e) => { console.error(e); "
+        "process.exit(1); });\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(  # noqa: S603 - node local, arquivo do próprio teste
+        [str(NODE), str(path)], capture_output=True, text=True, timeout=60, encoding="utf-8"
+    )
+    assert result.returncode == 0, result.stderr[-1500:]
+    out: dict[str, Any] = json.loads(result.stdout.strip().splitlines()[-1])
+    return out
+
+
+@pytest.mark.parametrize(
+    ("shape", "centre"),
+    [
+        ({"tipo": "circulo", "raio": 136}, (912, 1100)),
+        ({"tipo": "cone", "raio": 172, "ang": 1.57, "arco": 1.78}, (912, 850)),
+        ({"tipo": "linha", "raio": 350, "ang": 1.57, "largura": 86}, (912, 850)),
+    ],
+)
+def test_it_walks_out_of_every_kind_of_strike(
+    tmp_path: Path, shape: dict[str, Any], centre: tuple[int, int]
+) -> None:
+    strike = {"f": shape, "centros": [{"x": centre[0], "y": centre[1]}]}
+    out = fight(tmp_path, "normal", f"""
+      modeNow = 'semi';
+      const a = {{...{json.dumps(strike)}, tImp: 2400}};
+      motor.FX.avisos = [a];
+      const before = T.inside(a, hero.x, hero.y, 0, 2);
+      await go(2100);
+      console.log(JSON.stringify({{before, after: T.inside(a, hero.x, hero.y, 0, 2)}}));
+    """)  # fmt: skip
+    # As medidas do golpe valem o dobro do número dele (visto nos golpes levados em 01/01).
+    assert out == {"before": True, "after": False}
+
+
+def test_it_rolls_when_walking_is_too_late(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi';
+      motor.FX.avisos = [{f: {tipo: 'circulo', raio: 190}, centros: [{x: 912, y: 1100}],
+        tImp: 950}];
+      await go(900);
+      console.log(JSON.stringify({rolls: T.stats.rolls, space: keys.includes(' ')}));
+    """)  # fmt: skip
+    assert out["rolls"] >= 1 and out["space"]
+
+
+def test_it_stays_inside_the_arena_and_off_the_boss(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi'; hero.x = 940; hero.y = 900;
+      await go(6000);
+      const cell = motor.B.mapa.grid[Math.floor(hero.y / 32)][Math.floor(hero.x / 32)];
+      console.log(JSON.stringify({cell, far: Math.hypot(hero.x - 912, hero.y - 850)}));
+    """)  # fmt: skip
+    assert out["cell"] == "0" and out["far"] > 280
+
+
+# A arena como ela é no jogo (01/01): oval, com colunas nas bordas e a escada do portão embaixo.
+_REAL_MAP = """
+      const wall = '1'.repeat(57);
+      const rows = {17: '111111111111111111111100000000000000111111111111111111111',
+        18: '111111111111111110011100100000001000110011111111111111111',
+        19: '111111111111111000000000000000000000000000011111111111111',
+        20: '111111111111000000000000000000000000000000000111111111111',
+        31: '111111111111001000000000000000000000000000100110111111111',
+        34: '111111111111110000000010000000000010000000011111111111111',
+        35: '111111111111111110000111000000000111000011111111111111111',
+        36: '111111111111111111110111100000001111111111111111111111111',
+        37: '111111111111111111111111100000001111111111111111111111111',
+        38: '111111111111111111111111100000001111111111111111111111111'};
+      const oval = '111111111100000000000000000000000000000000000001111111111';
+      motor.B.mapa.grid = Array.from({length: 48}, (_, r) => rows[r]
+        || (r > 20 && r < 34 ? oval : wall));
+"""
+
+
+@pytest.mark.parametrize("start", [(912, 1070), (800, 1075), (1000, 1060)])
+def test_it_never_hides_on_the_gate_stairs(tmp_path: Path, start: tuple[int, int]) -> None:
+    # Dono, 01/01: "se vc desvia pra la. nao da pra andar pro lado, pq fica preso na escada".
+    out = fight(tmp_path, "normal", _REAL_MAP + f"""
+      modeNow = 'semi'; hero.x = {start[0]}; hero.y = {start[1]}; boss.y = 900;
+      let low = 0;
+      const strike = () => {{
+        low = Math.max(low, hero.y);
+        if (!motor.FX.avisos.some((a) => a.tImp > motor.rel)) {{
+          motor.FX.avisos = [{{f: {{tipo: 'circulo', raio: 190}},
+            centros: [{{x: boss.x, y: boss.y}}], tImp: motor.rel + 1500}}];
+        }}
+      }};
+      await go(6000, strike);
+      console.log(JSON.stringify({{low, y: hero.y}}));
+    """)  # fmt: skip
+    assert out["low"] < 1125 and out["y"] < 1100  # a escada começa em 1120
+
+
+def test_from_the_stairs_it_walks_out(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; hero.x = 912; hero.y = 1210; boss.y = 760;
+      await go(1500);
+      console.log(JSON.stringify({y: hero.y}));
+    """)  # fmt: skip
+    assert out["y"] < 1120
+
+
+def test_it_dodges_in_circles(tmp_path: Path) -> None:
+    # "a arena é curcular, a tendencia é desviar em circulos": golpe atrás de golpe em cima do
+    # herói, e ele roda a arena, sem encostar na parede nem ficar indo e voltando.
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; hero.x = 1250; hero.y = 850;
+      let worst = 0, turns = 0, side = 0;
+      const strike = () => {
+        worst = Math.max(worst, Math.hypot((hero.x - 912) / 688, (hero.y - 832) / 288));
+        if (T.spin && side && T.spin !== side) turns += 1;
+        side = T.spin || side;
+        if (!motor.FX.avisos.some((a) => a.tImp > motor.rel)) {
+          motor.FX.avisos = [{f: {tipo: 'circulo', raio: 60}, centros: [{x: hero.x, y: hero.y}],
+            tImp: motor.rel + 1300}];
+        }
+      };
+      await go(15000, strike);
+      console.log(JSON.stringify({worst, turns}));
+    """)  # fmt: skip
+    assert out["worst"] < 1.0 and out["turns"] <= 4
+
+
+def test_the_keys_are_released_when_the_keeper_goes_away(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi'; hero.y = 900;
+      await go(300);
+      const during = held.size;
+      now += 9000; loop();
+      console.log(JSON.stringify({during, after: held.size}));
+    """)  # fmt: skip
+    assert out["during"] > 0 and out["after"] == 0
+
+
+def test_the_mechanics_touch_the_right_piece(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      const out = {};
+      const play = async (c, j, at, ms = 60) => {
+        mec = {c, f: 'joga', j, certos: 0, erros: 0}; tj = at; taps.length = 0;
+        await go(ms);
+        out[c] = taps.map(([x, y]) => [Math.round(x), Math.round(y)]);
+        mec = null;
+      };
+      await play('mare', {foi: [1], o: [0, 2, 1], p: [{x: 684, y: 948, s: 0},
+        {x: 792, y: 1112, s: 2}]}, 4000);
+      // `o[lugar]` é a concha; a da pérola (1) está no lugar 0.
+      await play('perolas', {f: 'escolhe', q: -1, n: 0, o: [1, 2, 0], p: 1}, 9000);
+      await play('folego', {b: {x: 679, y: 760}}, 100);
+      // O 3 segura um aliado, o 1 já foi, o 4 ainda não subiu.
+      await play('tentaculos', {v: [{q: 3, t: 0, ms: 900, al: 2, s: 1},
+        {q: 1, t: 0, ms: 900, al: 0, s: 1, r: 1}, {q: 2, t: 100, ms: 900, al: 0, s: 1},
+        {q: 4, t: 900, ms: 900, al: 0}]}, 500);
+      await play('selo', {n: [{x: 1, y: 1}, {x: 1097, y: 992}, {x: 912, y: 1184}], o: [1, 2, 0],
+        f: [1], t1: 3300}, 3400);
+      await play('selo', {n: [{x: 1, y: 1}], o: [0], f: [], t1: 3300}, 2000);
+      console.log(JSON.stringify({...out, cedo: out.selo}));
+    """)  # fmt: skip
+    assert out["mare"] == [[792, 1112]]
+    assert out["perolas"] == [[718, 956]]
+    assert out["folego"] == [[679, 760]]
+    assert out["tentaculos"] == [[700, 840]]
+    assert out["cedo"] == []  # o Selo só depois de a luz passar
+
+
+def test_the_shot_waits_until_the_hero_is_on_the_pad(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      mec = {c: 'disparo', f: 'joga', certos: 0, erros: 0,
+        j: {p: [{x: 676, y: 1052}, {x: 912, y: 1112}], a: 0}};
+      await go(300);
+      const early = keys.includes(' ');
+      const pad = taps[0];
+      hero.x = 676; hero.y = 1052;
+      await go(60);
+      console.log(JSON.stringify({early, pad, shot: keys.includes(' ')}));
+    """)  # fmt: skip
+    assert out == {"early": False, "pad": [676, 1052], "shot": True}
+
+
+def test_the_valves_turn_to_their_side(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      const v = [{x: 680, y: 970, s: 1, a: 0}, {x: 912, y: 1112, s: -1, a: 0}];
+      mec = {c: 'valvulas', f: 'joga', j: {v}, certos: 0, erros: 0};
+      let last = null;
+      drag = (e) => {
+        const now = v.find((x) => Math.abs(x.a) < 10);
+        if (!now) return;
+        const g = Math.atan2(e.y * 2 - (now.y - 104), e.x * 2 - now.x);
+        if (last !== null) {
+          let d = g - last;
+          if (d > Math.PI) d -= 2 * Math.PI;
+          if (d < -Math.PI) d += 2 * Math.PI;
+          if (Math.abs(d) < 1) now.a += d;
+        }
+        last = g;
+      };
+      await go(3000);
+      console.log(JSON.stringify(v.map((x) => Math.round(x.a))));
+    """)  # fmt: skip
+    assert out[0] >= 10 and out[1] <= -10
+
+
+def test_an_unknown_mechanic_is_left_alone(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      mec = {c: 'tourada', f: 'joga', j: {}, certos: 0, erros: 0};
+      await go(300);
+      console.log(JSON.stringify({taps: taps.length, log: T.log}));
+    """)  # fmt: skip
+    assert out["taps"] == 0 and "desconhecida" in out["log"][0]
+
+
+_TRICK = """
+      const seen = [];
+      const note = () => {
+        const s = T.phase + ':' + modeNow;
+        if (seen[seen.length - 1] !== s) seen.push(s);
+      };
+      const play = async (ok) => {
+        mec = {c: 'mare', f: 'joga', j: {foi: [1, 1, 1], o: [], p: []}, certos: 3, erros: 0};
+        await go(60, note);
+        mec = {...mec, f: 'fim', g: {ok}};
+        await go(60, note);
+        mec = null;
+      };
+      hero.maxHp = 10; hero.hp = 10;
+      await go(300, note);
+      boss.maxHp = 107e6; boss.hp = 106.5e6;
+      await go(600, note);
+      const quiet = keys.filter((k) => /[1-5]/.test(k)).length;
+      // A bolsa abre pela tecla, e o botão da pergunta nasce desligado.
+      let asked = false, open = false, born = 0;
+      const yes = {innerText: 'EQUIPAR MELHORES', get disabled() { return now - born < 60; },
+        getBoundingClientRect: () => ({width: 9}), click() {
+          if (this.disabled) { seen.push('CLIQUE PERDIDO'); return; }
+          hero.maxHp = 100; hero.hp = 100; asked = false; }};
+      const panel = {querySelector: () => ({click: () => { asked = true; born = now; }}),
+        querySelectorAll: () => (hero.maxHp > 50 ? [1, 2, 3, 4, 5, 6] : [])};
+      pages = (s) => (!keys.includes('i') ? null
+        : s === '.slPanel-inventory' ? (open === 'fechou' ? null : panel)
+          : s === '.slPanel-inventory .slWinClose' ? {click: () => { open = 'fechou'; }} : null);
+      pagesAll = (s) => (s === '.slModal button' && asked ? [yes] : []);
+"""
+
+
+@pytest.mark.parametrize(
+    "after",
+    # O jogo refaz a vida (3x), ou só tira a imunidade antes disso (visto em 01/01).
+    ["boss.maxHp *= 3; boss.hp *= 3;", "boss.hp *= 0.9;"],
+)
+def test_the_trick_from_naked_to_the_big_hit(tmp_path: Path, after: str) -> None:
+    # O roteiro de 01/01: automático até o primeiro dano, manual sem bater até a vida do chefe caber
+    # no estouro, mecânica certa, Foco, "Equipar melhores", golpes pequenos até os 50% e a Sentença
+    # só quando ele volta a sentir.
+    out = fight(tmp_path, "truque", _TRICK + f"""
+      await play(true);
+      await go(600, note);
+      const full = [T.phase, modeNow];  // a vida dele ainda cheia: espera a próxima
+      boss.maxHp = 36e6; boss.hp = 35.9e6;
+      await play(false);
+      await go(600, note);
+      const missed = [T.phase, modeNow];  // errada, sem o bônus: já cabe, então bate e espera
+      await play(true);
+      await go(600, note);
+      const before = keys.filter((k) => /[1-5]/.test(k)).join('');
+      boss.hp = 18e6;
+      await go(600, note);
+      const gate = [T.phase, keys.includes('5')];
+      keys.length = 0;
+      {after}
+      await go(600, note);
+      console.log(JSON.stringify({{seen, quiet, full, missed, before, gate, after: keys.join(''),
+        bare: T.bare}}));
+    """)  # fmt: skip
+    assert "CLIQUE PERDIDO" not in out["seen"]
+    assert out["quiet"] == 0  # sem as peças, nenhum golpe do keeper depois do primeiro dano
+    assert out["full"] == ["espera", "manual"] and out["missed"] == ["espera", "semi"]
+    # Para de bater antes de vestir: os golpes ficam prontos para o estouro.
+    assert "vestir:manual" in out["seen"] and "vestir:semi" not in out["seen"]
+    assert out["before"].startswith("4") and "5" not in out["before"]
+    assert out["gate"] == ["estouro", False]
+    assert out["after"].startswith("5") and out["after"].count("5") <= 2
+    assert out["bare"] is False and out["seen"][-1] == "final:semi"
+    assert out["seen"][0].startswith("nu")
+
+
+def test_cooked_below_half_there_is_no_gate_to_wait_for(tmp_path: Path) -> None:
+    out = fight(tmp_path, "truque", _TRICK + """
+      boss.maxHp = 100e6; boss.hp = 40e6;
+      await play(true);
+      await go(900, note);
+      console.log(JSON.stringify({seen, keys: keys.filter((k) => /[1-5]/.test(k)).join('')}));
+    """)  # fmt: skip
+    assert out["seen"][-1].startswith("final") and out["keys"].startswith("45")
+
+
+def test_it_waits_for_the_big_hit_to_recharge(tmp_path: Path) -> None:
+    out = fight(tmp_path, "truque", _TRICK + """
+      boss.maxHp = 36e6; boss.hp = 35.9e6;
+      off.add('Sentença do Julgamento');
+      await play(true);
+      await go(2000, note);
+      const waiting = T.phase;
+      off.clear();
+      await go(600, note);
+      console.log(JSON.stringify({waiting, now: T.phase}));
+    """)  # fmt: skip
+    assert out == {"waiting": "pronto", "now": "estouro"}
+
+
+def test_the_third_fall_dresses_the_hero(tmp_path: Path) -> None:
+    out = fight(tmp_path, "truque", _TRICK + """
+      T.stats.downs = 3;
+      await go(900, note);
+      console.log(JSON.stringify({phase: T.phase, bare: T.bare}));
+    """)  # fmt: skip
+    assert out["bare"] is False
+
+
+def test_the_naked_plan_never_dresses(tmp_path: Path) -> None:
+    # O plano B, como o dono fez à mão: espera a vida encolher e bate sem as peças até o fim.
+    out = fight(tmp_path, "pelado", _TRICK + """
+      await play(true);
+      await go(600, note);
+      const full = [T.phase, modeNow];
+      boss.maxHp = 17e6; boss.hp = 16.9e6;
+      await go(600, note);
+      const low = [T.phase, modeNow];
+      boss.maxHp = 51e6; boss.hp = 20e6;
+      await play(true);
+      await go(3000, note);
+      console.log(JSON.stringify({full, low, now: T.phase, bag: keys.includes('i')}));
+    """)  # fmt: skip
+    assert out["full"] == ["espera", "manual"] and out["low"] == ["cozinha", "semi"]
+    assert out["now"] == "cozinha" and out["bag"] is False
+
+
+def test_the_burst_waits_out_a_mechanic_in_the_middle(tmp_path: Path) -> None:
+    # 01/01: a vida encolheu quando a mecânica seguinte já ia começar. Não é hora de vestir; e uma
+    # mecânica no meio do estouro não o encerra.
+    out = fight(tmp_path, "truque", _TRICK + """
+      await play(true);
+      await go(5000, note);
+      boss.maxHp = 36e6; boss.hp = 35.9e6;
+      await go(600, note);
+      const late = T.phase;
+      await play(true);
+      await go(400, note);
+      const dressed = T.phase;
+      await play(true);
+      mec = {c: 'mare', f: 'joga', j: {foi: [1, 1, 1], o: [], p: []}, certos: 3, erros: 0};
+      await go(12000, note);
+      mec = null;
+      await go(300, note);
+      console.log(JSON.stringify({late, dressed, now: T.phase, why: T.why}));
+    """)  # fmt: skip
+    assert out == {"late": "espera", "dressed": "estouro", "now": "estouro", "why": ""}
+
+
+def test_back_in_the_fight_already_dressed(tmp_path: Path) -> None:
+    # O keeper reiniciou depois de as peças voltarem: uma olhada na bolsa e a luta comum.
+    out = fight(tmp_path, "vestir", """
+      modeNow = 'semi';
+      let clicks = 0;
+      const panel = {querySelector: () => ({click: () => { clicks += 1; }}),
+        querySelectorAll: () => [1, 2, 3, 4, 5, 6, 7, 8]};
+      pages = (s) => (s === '.slPanel-inventory' && keys.includes('i') ? panel : null);
+      await go(1500);
+      console.log(JSON.stringify({phase: T.phase, bare: T.bare, clicks, why: T.why}));
+    """)  # fmt: skip
+    assert out == {"phase": "normal", "bare": False, "clicks": 0, "why": ""}

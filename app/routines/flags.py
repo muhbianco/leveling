@@ -1,7 +1,7 @@
 """Chaves liga/desliga das rotinas do slot (mercado, chaves e pedras, masmorras, mina, cartas,
-lucro em ouro e o cérebro), gravadas em /data/slots/<n>/routines.json (600). Começam desligadas:
-ligar é sempre do dono, pelo painel. `resume` guarda as que o keeper desligado desligou junto, para
-religar como estavam quando ele volta (dono, 20/12)."""
+Trono da Tormenta, lucro em ouro e o cérebro), gravadas em /data/slots/<n>/routines.json (600).
+Começam desligadas: ligar é sempre do dono, pelo painel. `resume` guarda as que o keeper desligado
+desligou junto, para religar como estavam quando ele volta (dono, 20/12)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 ORES = ("rubra", "lunar", "ambar", "cristal")
 # As chaves que o keeper desligado desliga junto e que voltam como estavam quando ele religa.
 RESUMABLE = ("market", "materials", "dungeons", "mine", "mine_blue", "mine_gold", "cards",
-             "brain", "brain_auto")  # fmt: skip
+             "throne", "brain", "brain_auto")  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +77,15 @@ class Flags:
     # e venda de pedras" e "sub rotina do mercado, com toogle nova"): só na vaga do mercado, e só
     # roda com a chave Mercado ligada.
     materials: bool = False
+    # Trono da Tormenta (01/01, dono: "é ele quem vai fazer esse boss"): a luta do dia com prêmio.
+    # `throne_trick`: entra sem as peças e veste no meio (dono: "sempre com esse truque").
+    throne: bool = False
+    throne_trick: bool = True
+    # Talentos e Status (01/01, dono: "pra hunt uso talento tree 1. pra esse boss, vamos usar
+    # talento tree 2. status é sempre o 2"): 1, 2 ou 0 = não trocar.
+    throne_talent: int = 2
+    hunt_talent: int = 1
+    status_slot: int = 2
     # O que estava ligado quando o keeper desligou (dono, 20/12: "quando a gente religar a flag
     # central. é faça as flags religarem como estavam antes de desligar"): nomes de `RESUMABLE`.
     resume: tuple[str, ...] = ()
@@ -133,6 +142,13 @@ def _cards_target(value: object) -> str:
     return name if len(name) <= CARDS_TARGET_MAX else ""
 
 
+def _build_slot(value: object, default: int) -> int:
+    """Árvore ou Status 1 ou 2, 0 = não trocar; outro valor volta para o padrão."""
+    if isinstance(value, bool) or not isinstance(value, int) or value not in (0, 1, 2):
+        return default
+    return value
+
+
 def _hour(value: object) -> int:
     """Hora de 0 a 23; o resto (arquivo antigo, valor estranho) volta para as 4 da manhã."""
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 23:
@@ -178,6 +194,11 @@ class FlagStore:
                 cards=raw.get("cards") is True,
                 cards_target=_cards_target(raw.get("cards_target")),
                 materials=raw.get("materials") is True,
+                throne=raw.get("throne") is True,
+                throne_trick=raw.get("throne_trick") is not False,
+                throne_talent=_build_slot(raw.get("throne_talent"), 2),
+                hunt_talent=_build_slot(raw.get("hunt_talent"), 1),
+                status_slot=_build_slot(raw.get("status_slot"), 2),
                 resume=_resume(raw.get("resume")),
             )
 
@@ -200,6 +221,11 @@ class FlagStore:
         cards: bool | None = None,
         cards_target: str | None = None,
         materials: bool | None = None,
+        throne: bool | None = None,
+        throne_trick: bool | None = None,
+        throne_talent: int | None = None,
+        hunt_talent: int | None = None,
+        status_slot: int | None = None,
         resume: Sequence[str] | None = None,
     ) -> Flags:
         async with self._lock:
@@ -229,6 +255,17 @@ class FlagStore:
                 if cards_target is None
                 else _cards_target(cards_target),
                 materials=current.materials if materials is None else materials,
+                throne=current.throne if throne is None else throne,
+                throne_trick=current.throne_trick if throne_trick is None else throne_trick,
+                throne_talent=current.throne_talent
+                if throne_talent is None
+                else _build_slot(throne_talent, 2),
+                hunt_talent=current.hunt_talent
+                if hunt_talent is None
+                else _build_slot(hunt_talent, 1),
+                status_slot=current.status_slot
+                if status_slot is None
+                else _build_slot(status_slot, 2),
                 resume=current.resume if resume is None else _resume(resume),
             )
             if updated != current:

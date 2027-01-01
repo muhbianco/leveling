@@ -607,3 +607,71 @@ async def test_the_cards_switch_and_the_chosen_shadow(tmp_path: Path) -> None:
             await bare.set_flags(None, None, cards_target="Formiga-Soldado")
     finally:
         ledger.close()
+
+
+@dataclass
+class FakeThrone:
+    woke: int = 0
+    restarts: int = 0
+    active: bool = False
+    asked: int = 0
+
+    def status(self) -> dict[str, Any]:
+        return {"state": "esperando", "reason": ""}
+
+    def wake(self, switched_on: bool = False) -> None:
+        self.woke += 1
+        self.restarts += switched_on
+
+    async def request_now(self) -> None:
+        self.asked += 1
+
+    async def run(self) -> None:
+        return None
+
+
+async def test_the_throne_switch_and_its_choices(tmp_path: Path) -> None:
+    # 01/01: a chave é rotina (só com o keeper ligado, desliga e volta com ele); o truque, os
+    # talentos e o Status são escolhas e valem sempre.
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    ledger = Ledger.open(tmp_path / "market.db")
+    throne = FakeThrone()
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=2,
+                            ledger=ledger, throne=cast(Any, throne))  # fmt: skip
+        status = routines.status()
+        assert status["throne"]["state"] == "esperando" and status["flags"]["throne"] is False
+        assert status["flags"]["throne_trick"] is True
+        with pytest.raises(KeeperOff):
+            await routines.set_flags(None, None, throne=True)
+        with pytest.raises(KeeperOff):
+            await routines.throne_now()
+        await routines.set_flags(None, None, throne_talent=0)
+        assert store.events(1)[0].message == (
+            "Talentos: no Trono, não troco; na caçada, 1. Status: 2"
+        )
+        await routines.set_flags(None, None, throne_trick=False)
+        assert not flags.flags.throne_trick
+        await store.set_power(True)
+        await routines.set_flags(None, None, throne=True)
+        assert flags.flags.throne and throne.woke == 1 and throne.restarts == 1
+        await routines.throne_now()
+        assert throne.asked == 1
+        # Lutando, a vaga sobe na fila da CPU como na mina.
+        assert routines.cpu_tier() is None
+        throne.active = True
+        assert routines.cpu_tier() == "masmorra"
+        await store.set_power(False)
+        assert not flags.flags.throne and flags.flags.resume == ("throne",)
+        await store.set_power(True)
+        assert flags.flags.throne and throne.restarts == 1  # voltou, não foi ligada de novo
+        bare = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=3, ledger=ledger)
+        assert bare.status()["throne"] is None
+        with pytest.raises(RoutineUnavailable):
+            await bare.set_flags(None, None, throne_talent=1)
+        with pytest.raises(RoutineUnavailable):
+            await bare.throne_now()
+    finally:
+        ledger.close()

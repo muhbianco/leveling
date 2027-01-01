@@ -1,0 +1,855 @@
+"""Rotina do Trono da Tormenta: o prêmio do dia de cada chefe conhecido, sozinho.
+
+Dono, 01/01: "pega tudo que vc aprendeu e vamos criar um patch pro keeper. é ele quem vai fazer
+esse boss. vamos usar todo esses truques aprendemos aqui". A parte da página (a luta, as peças, os
+talentos) está em `throne_ui`, com o que foi medido; aqui fica a viagem:
+
+1. Com a chave ligada e o prêmio do dia pendente (o jogo renova à meia-noite; quem diz se já foi é
+   a tela do Trono), sai da caçada e guarda de onde saiu.
+2. Status e árvore de talentos do chefe (dono: "pra hunt uso talento tree 1. pra esse boss, vamos
+   usar talento tree 2. status é sempre o 2"). A troca só vale na cidade inicial.
+3. Com o truque (dono: "sempre com esse truque"), anota as peças no arquivo ANTES de tirar, tira
+   todas e entra. Sem os golpes do Arqueiro, ou com o truque desligado no painel, luta vestido.
+4. A luta é do script da página; o keeper só olha. Perder não gasta nada: tenta de novo, e a última
+   tentativa é sem as peças até o fim (dono: "coloca isso como fallback do keeper").
+5. Veste as mesmas peças, uma a uma conferidas, volta os talentos da caçada e volta para ela. Sem
+   ganhar em nenhuma tentativa, desiste e desliga a própria chave (dono: "se fizer algumas tentivas
+   e nao conseguir, o keeper precisa desistir. volta pra hunt e toogle desliga auto").
+
+As peças são o que não pode dar errado: a lista fica no arquivo até a última conferência, e
+qualquer caminho (queda do jogo, reinício do keeper, chave desligada no meio) passa por vestir de
+volta antes de mais nada. Nunca responde AFK.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from playwright.async_api import Error as PlaywrightError
+
+from app.config import Settings
+from app.market.feed import MarketFeed
+from app.policy import Phase
+from app.reasons import explain
+from app.routines.dungeon_ui import DungeonUI, HudState, HuntSpot, Result, spot_tab
+from app.routines.flags import FlagStore
+from app.routines.mine import brt_now
+from app.routines.throne_ui import (
+    KNOWN_BOSSES,
+    SLOT_STATUS,
+    SLOT_TALENTS,
+    BossCard,
+    FightView,
+    Piece,
+    ThroneUI,
+    can_trick,
+    read_piece,
+)
+from app.state import StateStore, utcnow_iso, write_json_atomic
+
+logger = logging.getLogger(__name__)
+
+FLAG_OFF = "chave Trono da Tormenta desligada"
+ASKED = "luta pedida agora no painel"
+AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
+VICTORY, DEFEAT = "vitória", "derrota"
+GEAR_MISSING = "faltou vestir uma peça"
+LOST_SIGHT = "a luta sumiu da tela"
+# Finais em que outra tentativa em seguida não muda nada.
+STOP_CAUSES = frozenset({AFK, GEAR_MISSING, LOST_SIGHT})
+GATE_CHECK_S = 30.0
+# O jogo renova o prêmio à meia-noite (Brasília); uns minutos de folga para a tela virar também.
+RENEW_SLACK_S = 5 * 60.0
+# "Lutar agora" vale por este tempo (as masmorras ou a mina podem estar terminando).
+NOW_S = 30 * 60.0
+# Uma luta por plano, nesta ordem; perdidas todas, a rotina desiste e desliga a chave. O truque que
+# não fecha já segue a luta comum, vestido, na mesma tentativa.
+PLANS = ("truque", "truque", "pelado")
+MAX_TRIES = len(PLANS)
+# A viagem que acabou sem derrota (o jogo caiu, peça que não voltou): de novo daqui a pouco, e no
+# limite também desiste.
+RETRY_S = 10 * 60.0
+MAX_TRIPS = 4
+# O jogo leva ~12 s do botão à arena (contagem de 10 s no meio).
+ENTER_WAIT_S = 75.0
+# O relógio da luta é de 11 min; as mecânicas param o relógio.
+FIGHT_MAX_S = 20 * 60.0
+# A arena sumiu sem a tela do fim (o jogo caiu e voltou na cidade).
+GONE_S = 20.0
+POLL_S = 0.5
+LEAVE_CONFIRM_S = 15.0
+RETURN_CONFIRM_S = 20.0
+# Peça que não voltou: tenta de novo a cada tanto, e avisa.
+GEAR_RETRY_S = 10 * 60.0
+GEAR_ROUNDS = 3
+MAX_GEAR_TRIES = 6
+# Os acessórios da Mineração: sem um deles o herói caça; sem uma peça de combate, não.
+ACCESSORIES = frozenset({"COLAR", "ANEL", "BRINCO"})
+MEC_NAMES = {"mare": "Maré Alta", "perolas": "Pérola do Abismo", "valvulas": "Válvulas do Salão",
+             "folego": "Último Fôlego", "tentaculos": "Tentáculos do Salão",
+             "selo": "Selo da Tormenta", "disparo": "Disparo de Interrupção"}  # fmt: skip
+PHASES = {"nu": "sem as peças, até o primeiro dano", "espera": "sem as peças, só desviando",
+          "pronto": "esperando os golpes voltarem da recarga",
+          "vestir": "vestindo as peças", "estouro": "gastando os golpes",
+          "final": "gastando os golpes", "cozinha": "batendo sem as peças",
+          "normal": "luta comum"}  # fmt: skip
+
+
+class ThroneRefused(Exception):
+    """'Lutar agora' recusado: o motivo vai para o painel."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass
+class ThroneStatus:
+    state: str = "parado"
+    reason: str = ""
+    since: str = ""
+    phase: str = ""
+    boss: str = ""
+    hp: int = 0
+    max_hp: int = 0
+    mecs: list[dict[str, Any]] = field(default_factory=list)
+    stage: str = ""
+    return_to: str = ""
+    missing: list[str] = field(default_factory=list)  # peças que ainda não voltaram
+    account: str = ""
+
+
+def day_of(ts: float) -> str:
+    """O dia do prêmio: vira à meia-noite de Brasília, com a folga."""
+    return brt_now(ts - RENEW_SLACK_S).date().isoformat()
+
+
+def next_boss(cards: list[BossCard]) -> tuple[str | None, str]:
+    """O chefe conhecido com prêmio hoje, ou por que não há."""
+    done = False
+    for name in KNOWN_BOSSES:
+        for card in cards:
+            if name not in card.text:
+                continue
+            if card.done:
+                done = True
+            elif not card.dark:
+                return name, ""
+    return None, "o prêmio de hoje já foi" if done else "nenhum chefe que eu conheça na tela"
+
+
+def fight_text(view: FightView, seconds: float) -> str:
+    good = sum(1 for m in view.mecs if m.get("ok"))
+    took = f"{int(seconds // 60)}:{int(seconds % 60):02d}"
+    falls = view.stats.get("downs", 0)
+    return (f"{took}, {good} de {len(view.mecs)} mecânicas certas, "
+            f"{falls} {'queda' if falls == 1 else 'quedas'}")  # fmt: skip
+
+
+class ThroneRunner:
+    def __init__(
+        self,
+        settings: Settings,
+        browser: Any,
+        slot: Any,
+        store: StateStore,
+        feed: MarketFeed,
+        flags: FlagStore,
+        ui_lock: asyncio.Lock,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        path: Path | None = None,
+        listed_hunter: bool = True,
+        account: Callable[[], str] | None = None,
+        busy_with: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._settings = settings
+        self._slot = slot
+        self._store = store
+        self._feed = feed
+        self._flags = flags
+        self._ui_lock = ui_lock
+        self._clock = clock
+        self._sleep = sleep
+        self._path = path
+        self._listed_hunter = listed_hunter
+        self._account = account
+        self._busy_with = busy_with
+        self._ui = ThroneUI(browser)
+        self._hunt = DungeonUI(browser)
+        self.state = ThroneStatus()
+        self.active = False
+        self._loaded = False
+        self._wake = asyncio.Event()
+        self._last_event = ""
+        # O dia de cada conta do jogo: {"day", "done", "tries", "trips", "next_at", "last"}.
+        self._days: dict[str, dict[str, Any]] = {}
+        self._now_until: float | None = None
+        self._restart = False
+        # Por que a rotina desligou a própria chave (o painel mostra até alguém ligar de novo).
+        self._gave_up = ""
+        self._spot: HuntSpot | None = None
+        # A viagem em andamento (sobrevive a reinício): a conta dela e o que falta desfazer.
+        self._trip_account: str | None = None
+        self._pieces: list[Piece] = []  # tiradas e ainda não conferidas de volta
+        self._talents_out = False  # a árvore do chefe está ativa: falta a da caçada
+        self._gear_tries = 0
+        self._gear_at = 0.0
+
+    # --- para as outras rotinas
+
+    def pause_reason(self) -> str | None:
+        return "pausado: o herói está no Trono da Tormenta" if self.active else None
+
+    def busy_reason(self) -> str | None:
+        """A mina, as masmorras e as cartas esperam, também com peça por vestir."""
+        if self.active:
+            return "o herói está no Trono da Tormenta"
+        if self._trip_account is not None and self._base_gate() is None:
+            return "o Trono da Tormenta está terminando a viagem"
+        return None
+
+    async def request_now(self) -> None:
+        """'Lutar agora' do painel. Sobe `ThroneRefused` com o motivo."""
+        await self._load()
+        reason = self._now_refusal()
+        if reason is not None:
+            raise ThroneRefused(reason)
+        self._now_until = self._clock() + NOW_S
+        self._day().update(tries=0, trips=0, next_at=0.0)
+        await self._write()
+        await self._event("Trono: luta pedida agora no painel")
+        self._wake.set()
+
+    def _now_refusal(self) -> str | None:
+        if self.active or self._trip_account is not None:
+            return "a luta já está em andamento"
+        if not self._flags.flags.throne:
+            return "ligue a chave Trono da Tormenta primeiro"
+        gate = self._base_gate()
+        if gate is not None:
+            return gate
+        if self._day().get("done"):
+            return "o prêmio de hoje já foi; renova à meia-noite"
+        return None
+
+    def wake(self, switched_on: bool = False) -> None:
+        """`switched_on`: o dono ligou a chave agora, e as tentativas do dia recomeçam."""
+        self._restart = self._restart or switched_on
+        self._wake.set()
+
+    # --- o laço
+
+    async def run(self) -> None:
+        while True:
+            self._wake.clear()
+            delay = await self.tick()
+            nap = asyncio.ensure_future(self._sleep(delay))
+            wake = asyncio.ensure_future(self._wake.wait())
+            try:
+                await asyncio.wait({nap, wake}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                nap.cancel()
+                wake.cancel()
+
+    async def tick(self) -> float:
+        await self._load()
+        await self._sync_account()
+        gate = self._base_gate()
+        if gate is not None:
+            self.active = False
+            await self._set("parado", gate)
+            return GATE_CHECK_S
+        try:
+            if self._trip_account is not None:
+                # Viagem nossa pela metade (o jogo caiu, o keeper reiniciou): termina antes de
+                # tudo, com a chave ligada ou não. As peças primeiro.
+                return await self._resume()
+            if self._pieces:
+                return await self._late_gear()
+            if not self._flags.flags.throne:
+                await self._set("parado", self._gave_up or FLAG_OFF)
+                return GATE_CHECK_S
+            self._gave_up = ""
+            if self._restart:
+                self._restart = False
+                self._day().update(tries=0, trips=0, next_at=0.0)
+            wait = self._wait_reason()
+            if wait is not None:
+                await self._set("esperando", wait)
+                return GATE_CHECK_S
+            busy = self._busy_with()
+            if busy is not None:
+                await self._set("esperando", f"{busy}; o Trono espera")
+                return GATE_CHECK_S
+            return await self._trip()
+        except (PlaywrightError, TimeoutError) as exc:
+            self.active = False
+            await self._set("erro", f"tela interrompida: {explain(type(exc).__name__)}")
+            return GATE_CHECK_S
+
+    def _base_gate(self) -> str | None:
+        if self._settings.market_mode == "off":
+            return "rotinas desligadas no servidor (MARKET_MODE=off)"
+        if self._slot.phase is not Phase.JOGANDO:
+            return f"keeper não está jogando ({self._slot.phase.value})"
+        if self._listed_hunter:
+            hunter = self._feed.view.hunter
+            if hunter is None:
+                return "esperando o jogo dizer qual é o caçador"
+            if hunter.casefold() not in self._settings.market_user_set:
+                return f"o caçador {hunter} não está liberado"
+        return None
+
+    def _asked(self) -> bool:
+        return self._now_until is not None and self._clock() < self._now_until
+
+    def _day(self) -> dict[str, Any]:
+        """O dia da conta de agora; a virada zera as tentativas e guarda a última luta."""
+        today = day_of(self._clock())
+        entry = self._days.get(self.state.account)
+        if entry is None or entry.get("day") != today:
+            last = (entry or {}).get("last") or {}
+            entry = {"day": today, "done": False, "tries": 0, "trips": 0, "next_at": 0.0,
+                     "last": last}  # fmt: skip
+            self._days[self.state.account] = entry
+        return entry
+
+    def _wait_reason(self) -> str | None:
+        day = self._day()
+        if day["done"]:
+            return f"{day.get('why') or 'o prêmio de hoje já foi'}; renova à meia-noite"
+        if self._asked():
+            return None
+        if self._clock() < day["next_at"]:
+            at = brt_now(day["next_at"])
+            return f"não ganhei ainda; tento de novo às {at:%H:%M}"
+        return None
+
+    # --- a viagem
+
+    async def _trip(self) -> float:
+        async with self._ui_lock:
+            hud = await self._hunt.state()
+            here = await self._ui.state()
+            if not hud.afk and not here.afk and not here.in_throne:
+                await self._clear()
+                hud = await self._hunt.state()
+        if hud.afk or here.afk:
+            await self._set("parado", AFK)
+            return GATE_CHECK_S
+        if here.in_throne:
+            await self._set("esperando", "o herói já está no Trono (não fui eu que entrei)")
+            return GATE_CHECK_S
+        if hud.in_mine or hud.in_arena or hud.in_dungeon:
+            await self._set("esperando", "o herói está ocupado (mina, masmorra ou Coliseu)")
+            return GATE_CHECK_S
+        if hud.modals:
+            await self._set("parado", f"modal aberto no jogo: {'; '.join(hud.modals)}")
+            return GATE_CHECK_S
+        if self._day()["trips"] >= MAX_TRIPS:
+            # Viagens que nem chegaram ao fim (o jogo caindo no meio de todas).
+            await self._give_up("a viagem não terminou", self._day())
+            return 1.0
+        # Antes de tirar o herói da caçada: o jogo diz se ainda há prêmio hoje.
+        async with self._ui_lock:
+            opened, cards, stage = await self._ui.read_panel()
+        if not opened.ok:
+            await self._set("erro", f"tela do Trono: {explain(opened.why)}")
+            return GATE_CHECK_S
+        boss, why = next_boss(cards)
+        if boss is None:
+            self._now_until = None
+            day = self._day()
+            day.update(done=True, why=why)
+            await self._write()
+            await self._event(f"Trono: {why}")
+            await self._set("esperando", f"{why}; renova à meia-noite")
+            return GATE_CHECK_S
+        self.active = True
+        self.state.boss, self.state.stage = boss, stage
+        self._trip_account = self.state.account
+        self._now_until = None
+        self._day()["trips"] += 1
+        if hud.in_hunt and not await self._leave_hunt():
+            self.active = False
+            self._trip_account = None
+            self._day()["next_at"] = self._clock() + GATE_CHECK_S * 10
+            await self._write()
+            return GATE_CHECK_S
+        await self._write()
+        await self._ready()
+        won, cause = False, "sem luta"
+        day = self._day()
+        while day["tries"] < MAX_TRIES:
+            won, cause = await self._fight_once(boss, day["tries"])
+            if won or cause in STOP_CAUSES:
+                break
+            day["tries"] += 1
+            await self._write()
+        return await self._finish(won, cause)
+
+    async def _clear(self) -> None:
+        """Fecha o que o jogo abriu por cima (o aviso do evento depois de recarregar, a ficha de
+        uma sombra): com uma janela na frente a bolsa e o painel do Trono não abrem."""
+        closed = [*(await self._ui.clear()).detail]
+        closed += (await self._hunt.close_modals(esc=self._slot.viewers == 0)).detail
+        if closed:
+            await self._event(f"Trono: janelas do jogo: {'; '.join(closed)}")
+
+    async def _leave_hunt(self) -> bool:
+        async with self._ui_lock:
+            found, spot = await self._hunt.hunt_spot()
+            await self._hunt.close_panel()
+            if spot is None:
+                logger.info("throne: current hunt not in the atlas (%s)", found.why)
+                spot = HuntSpot("", "", "")
+            await self._save_spot(spot)
+            await self._set("rodando", f"saindo da {spot.where} para o Trono")
+            left = await self._hunt.leave()
+        tried = left.ok or left.why == "sem_sair"
+        if not tried or not await self._wait_hud(lambda s: not s.in_hunt, LEAVE_CONFIRM_S):
+            await self._save_spot(None)
+            await self._set("erro", "não consegui sair da caçada: "
+                            + explain(left.why or "continua nela"))  # fmt: skip
+            return False
+        await self._event(f"Trono: saí da {spot.where} para a luta do dia; volto no fim")
+        await self._sleep(2.0)
+        return True
+
+    async def _ready(self) -> None:
+        """O Status e a árvore de talentos do chefe. Sem troca (fora de Seul, slot vazio) a luta
+        segue com os de agora, e o aviso diz."""
+        flags = self._flags.flags
+        await self._slot_to(SLOT_STATUS, flags.status_slot)
+        if flags.throne_talent and flags.throne_talent != flags.hunt_talent:
+            # Gravado antes do clique: uma queda entre os dois não deixa o herói na árvore errada.
+            self._talents_out = bool(flags.hunt_talent)
+            await self._write()
+        await self._slot_to(SLOT_TALENTS, flags.throne_talent)
+
+    async def _slot_to(self, kind: str, want: int) -> bool:
+        if not want:
+            return True
+        async with self._ui_lock:
+            done = await self._ui.slot(kind, want)
+        name = f"árvore de talentos {want}" if kind == SLOT_TALENTS else f"Status {want}"
+        if not done.ok:
+            said = f" ({done.detail[0]})" if done.detail else ""
+            await self._event(f"Trono: não troquei para a {name}: {explain(done.why)}{said}")
+        elif done.why == "trocou":
+            await self._event(f"Trono: {name} ativa" if kind == SLOT_TALENTS
+                              else f"Trono: {name} ativo")  # fmt: skip
+        return done.ok
+
+    async def _fight_once(self, boss: str, tries: int) -> tuple[bool, str]:
+        """Uma luta, no plano da vez. Devolve se ganhou e como acabou."""
+        self.state.mecs, self.state.hp, self.state.max_hp = [], 0, 0
+        plan = PLANS[min(tries, len(PLANS) - 1)] if self._flags.flags.throne_trick else "normal"
+        if plan == "truque":
+            async with self._ui_lock:
+                skills = (await self._ui.state()).skills
+            if not can_trick(skills):
+                plan = "normal"
+                if tries == 0:
+                    await self._event("Trono: sem os golpes do Arqueiro na barra, a luta é a comum")
+        if plan == "pelado":
+            await self._event("Trono: última tentativa, sem as peças até o fim")
+        if plan != "normal" and not await self._undress():
+            plan = "normal"
+        if plan == "normal" and not await self._dress():
+            return False, GEAR_MISSING
+        await self._set("rodando", f"entrando na luta com o {boss} "
+                        f"(tentativa {tries + 1} de {MAX_TRIES})")  # fmt: skip
+        async with self._ui_lock:
+            entered = await self._ui.start(boss)
+        if not entered.ok:
+            said = f" ({entered.detail[0]})" if entered.detail and entered.detail[0] else ""
+            return False, f"não entrei: {explain(entered.why)}{said}"
+        if entered.detail and entered.detail[0]:
+            self.state.stage = entered.detail[0]
+        if not await self._wait_throne():
+            return False, "a arena não abriu"
+        return await self._watch(plan)
+
+    async def _wait_throne(self) -> bool:
+        deadline = self._clock() + ENTER_WAIT_S
+        while self._clock() < deadline:
+            if (await self._ui.state()).in_throne:
+                return True
+            await self._sleep(POLL_S)
+        return False
+
+    async def _watch(self, plan: str) -> tuple[bool, str]:
+        """Põe o script da luta na página e olha até o fim."""
+        placed = Result(False, "sem_quadro")
+        for _ in range(5):
+            placed = await self._ui.brain(plan)
+            if placed.ok:
+                break
+            await self._sleep(1.0)
+        if not placed.ok:
+            await self._event(f"Trono: {explain(placed.why)}; o jogo luta sozinho no automático")
+        started = self._clock()
+        gone: float | None = None
+        view = FightView(False)
+        while self._clock() - started < FIGHT_MAX_S:
+            now = await self._ui.watch()
+            if now.ok:
+                view = now
+                await self._show(view)
+            page = await self._ui.state()
+            if page.afk:
+                await self._ui.stop()
+                return False, AFK
+            if page.ended:
+                seconds = self._clock() - started
+                await self._ui.stop()
+                await self._record(page.won, page.text, view, seconds)
+                async with self._ui_lock:
+                    await self._ui.close_end()
+                return page.won, VICTORY if page.won else DEFEAT
+            if page.in_throne:
+                gone = None
+            elif gone is None:
+                gone = self._clock()
+            elif self._clock() - gone > GONE_S:
+                await self._ui.stop()
+                return False, LOST_SIGHT
+            await self._sleep(POLL_S)
+        await self._ui.stop()
+        return False, "a luta não acabou no tempo"
+
+    async def _show(self, view: FightView) -> None:
+        s = self.state
+        s.hp, s.max_hp, s.phase = view.hp, view.max_hp, PHASES.get(view.phase, view.phase)
+        s.mecs = [dict(m) for m in view.mecs]
+        await self._set("rodando", f"lutando com o {s.boss}: {s.phase}")
+
+    async def _record(self, won: bool, text: str, view: FightView, seconds: float) -> None:
+        summary = fight_text(view, seconds)
+        wrong = [MEC_NAMES.get(str(m.get("c")), str(m.get("c"))) for m in view.mecs
+                 if not m.get("ok")]  # fmt: skip
+        last = {"won": won, "stage": self.state.stage, "boss": self.state.boss,
+                "text": text, "summary": summary, "wrong": wrong, "why": view.why,
+                "at": utcnow_iso()}  # fmt: skip
+        self._day()["last"] = last
+        await self._write()
+        for line in view.log:
+            logger.info("throne fight: %s", line)
+        if view.err:
+            logger.warning("throne fight script: %s", view.err)
+        where = f"{self.state.boss} ({self.state.stage})" if self.state.stage else self.state.boss
+        head = f"Trono: venci o {where}" if won else f"Trono: perdi para o {where}"
+        tail = f"; erradas: {', '.join(wrong)}" if wrong else ""
+        if view.why:
+            tail += f"; o truque não fechou ({explain(view.why)}), e a luta seguiu a comum"
+        # O jogo lista o prêmio na tela do fim.
+        prize = f". {text}" if won and text else ""
+        await self._event(f"{head} em {summary}{tail}{prize}")
+
+    async def _finish(self, won: bool, cause: str) -> float:
+        day = self._day()
+        # Quem diz que o dia acabou é a tela do Trono ("Vencido hoje"), na próxima olhada: com mais
+        # de um chefe conhecido, ela manda para o seguinte.
+        day["next_at"] = 0.0 if won else self._clock() + RETRY_S
+        if won:
+            day["tries"] = 0
+        await self._write()
+        # AFK não é derrota: a viagem espera o aviso sair, sem contar nada.
+        lost = not won and cause != AFK
+        if lost and (day["tries"] >= MAX_TRIES or day["trips"] >= MAX_TRIPS):
+            await self._give_up(cause, day)
+        elif lost:
+            await self._event(f"Trono: {cause}; tento de novo em {RETRY_S / 60:.0f} min")
+        return await self._wrap_up(cause)
+
+    async def _give_up(self, cause: str, day: dict[str, Any]) -> None:
+        """Nenhuma tentativa deu certo: desliga a própria chave. A volta (as peças, os talentos e a
+        caçada) vem em seguida, com ela já desligada."""
+        n = day["tries"]
+        fights = f"{n} {'luta' if n == 1 else 'lutas'} sem ganhar" if n else "não deu"
+        self._gave_up = (
+            f"desisti: {fights} (a última: {cause}). Desliguei a chave; ligue de novo para tentar"
+        )
+        await self._flags.set(throne=False)
+        await self._event(f"Trono: {self._gave_up}")
+
+    async def _resume(self) -> float:
+        """A viagem ficou pela metade. Ainda na arena: a luta segue (sem as peças, o script as
+        veste). Fora dela: veste, volta os talentos e a caçada."""
+        here = await self._ui.state()
+        if here.afk:
+            self.active = False
+            await self._set("parado", AFK)
+            return GATE_CHECK_S
+        self.active = True
+        if here.ended:
+            async with self._ui_lock:
+                await self._ui.close_end()
+        elif here.in_throne:
+            await self._event("Trono: a luta estava em andamento; continuo nela")
+            won, cause = await self._watch("vestir" if self._pieces else "normal")
+            return await self._finish(won, cause)
+        return await self._wrap_up("viagem retomada")
+
+    async def _wrap_up(self, cause: str) -> float:
+        """Desfaz tudo: as peças, os talentos e a volta para a caçada."""
+        if cause == AFK:
+            self.active = False
+            await self._set("parado", AFK)
+            return GATE_CHECK_S
+        dressed = await self._dress()
+        if self._talents_out:
+            # Uma tentativa por viagem: fora de Seul não adianta repetir, e o aviso já saiu.
+            await self._slot_to(SLOT_TALENTS, self._flags.flags.hunt_talent)
+            await self._slot_to(SLOT_STATUS, self._flags.flags.status_slot)
+            self._talents_out = False
+        spot = self._spot
+        self._trip_account = None
+        if not dressed and not {p.slot for p in self._pieces} <= ACCESSORIES:
+            # Sem uma peça de combate o herói cairia na caçada: fica na cidade.
+            self.active = False
+            self._gear_at = self._clock() + GEAR_RETRY_S
+            await self._write()
+            await self._set("erro", f"falta vestir {self._missing_text()}; o herói fica na cidade")
+            return GATE_CHECK_S
+        await self._write()
+        return await self._go_back(spot, cause)
+
+    async def _go_back(self, spot: HuntSpot | None, cause: str) -> float:
+        """O botão do grupo primeiro, depois a caçada guardada (como a mina e as masmorras). Quem
+        estava na cidade e não tem grupo caçando fica nela."""
+        await self._set("rodando", f"{cause}; voltando para a caçada")
+        async with self._ui_lock:
+            joined = await self._hunt.group_hunt()
+        where = ""
+        why = joined.why or "não entrou"
+        if joined.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
+            where = "caçada do grupo"
+        elif spot is not None and spot.op:
+            async with self._ui_lock:
+                back = await self._hunt.return_to_hunt(spot)
+                await self._hunt.close_panel()
+            if back.ok and await self._wait_hud(lambda s: s.in_hunt, RETURN_CONFIRM_S):
+                where = spot.where
+            why = back.why or "não entrou"
+        self.active = False
+        await self._save_spot(None)
+        if where:
+            await self._event(f"Trono: {cause}; voltei para a {where}")
+            await self._set("esperando", f"de volta à {where}")
+        elif spot is None:
+            await self._set("esperando", f"{cause}; o herói está na cidade, como estava")
+        else:
+            told = f"não voltei para a caçada: {explain(why)}. Volte pela tela remota"
+            await self._event(f"Trono: {cause}; {told}")
+            await self._set("esperando", f"{cause}; {told}")
+        return GATE_CHECK_S
+
+    # --- as peças
+
+    async def _undress(self) -> bool:
+        """Anota as peças no arquivo e só então tira. False: a luta é com elas."""
+        await self._set("rodando", "anotando e tirando as peças")
+        async with self._ui_lock:
+            read, pieces = await self._ui.read_gear()
+            if not read.ok:
+                await self._event(f"Trono: não li as peças ({explain(read.why)}); luto com elas")
+                return False
+            # Numa 2ª tentativa as de combate voltaram na luta e os acessórios não: a lista é a
+            # da 1ª, com o que o herói vestir a mais.
+            known = {p.slot for p in self._pieces}
+            self._pieces += [p for p in pieces if p.slot not in known]
+            if not self._pieces:
+                return False
+            await self._write()
+            off = await self._ui.gear_off()
+        if not off.ok:
+            await self._event(f"Trono: {explain(off.why)}; luto com as peças")
+            return False
+        return True
+
+    async def _dress(self) -> bool:
+        """Veste as peças anotadas e confere uma a uma. A que voltou sai da lista."""
+        if not self._pieces:
+            return True
+        await self._set("rodando", "vestindo as peças de volta")
+        for round_ in range(GEAR_ROUNDS):
+            async with self._ui_lock:
+                await self._clear()
+                if round_ == 0 and len(self._pieces) > len(ACCESSORIES):
+                    await self._ui.gear_best()
+                left: list[Piece] = []
+                for piece in self._pieces:
+                    done = await self._ui.gear_piece(piece)
+                    if not done.ok:
+                        logger.warning("throne: %s not back: %s", piece.name, done.why)
+                        left.append(piece)
+            self._pieces = left
+            self.state.missing = [p.name for p in left]
+            await self._write()
+            if not left:
+                self._gear_tries = 0
+                return True
+            await self._sleep(2.0)
+        await self._event(f"Trono: ATENÇÃO, não consegui vestir {self._missing_text()}; está na "
+                          "bolsa, e tento de novo")  # fmt: skip
+        return False
+
+    async def _late_gear(self) -> float:
+        """Peça que faltou depois da viagem: tenta de novo a cada `GEAR_RETRY_S`."""
+        if self._gear_tries >= MAX_GEAR_TRIES:
+            await self._set("erro", f"vista {self._missing_text()} pela tela remota")
+            if not self._flags.flags.throne:
+                # A chave desligada com a peça por conta do dono: esquece a lista.
+                self._pieces, self._gear_tries, self.state.missing = [], 0, []
+                await self._write()
+            return GATE_CHECK_S
+        if self._clock() < self._gear_at:
+            return GATE_CHECK_S
+        hud = await self._hunt.state()
+        if hud.afk or hud.in_mine or hud.in_arena or hud.in_dungeon or self._busy_with():
+            return GATE_CHECK_S
+        self.active = True
+        self._gear_tries += 1
+        self._gear_at = self._clock() + GEAR_RETRY_S
+        try:
+            if not await self._dress():
+                await self._set("erro", f"falta vestir {self._missing_text()}")
+                return GATE_CHECK_S
+        finally:
+            self.active = False
+        await self._event("Trono: as peças que faltavam voltaram")
+        return 1.0
+
+    def _missing_text(self) -> str:
+        return ", ".join(p.name for p in self._pieces) or "nada"
+
+    async def _wait_hud(self, done: Callable[[HudState], bool], seconds: float) -> bool:
+        deadline = self._clock() + seconds
+        while self._clock() < deadline:
+            if done(await self._hunt.state()):
+                return True
+            await self._sleep(0.5)
+        return False
+
+    # --- o arquivo
+
+    async def _save_spot(self, spot: HuntSpot | None) -> None:
+        self._spot = spot
+        self.state.return_to = spot.where if spot else ""
+        await self._write()
+
+    async def _sync_account(self) -> None:
+        """A conta ativa da vaga mudou no painel: o dia passa a ser o dela. Com peça tirada da
+        outra conta, a lista fica guardada para quando ela voltar."""
+        if self._account is None:
+            return
+        key = await asyncio.to_thread(self._account)
+        s = self.state
+        if key == s.account:
+            return
+        old = s.account
+        if self._pieces or self._trip_account is not None:
+            self._days.setdefault(old, {})["pending"] = {
+                "pieces": [asdict(p) for p in self._pieces], "talents": self._talents_out,
+            }  # fmt: skip
+        pending = self._days.get(key, {}).pop("pending", None) or {}
+        s.account = key
+        self._pieces = [p for raw in pending.get("pieces") or []
+                        if (p := read_piece(raw)) is not None]  # fmt: skip
+        self._talents_out = pending.get("talents") is True
+        self._trip_account = key if self._pieces or self._talents_out else None
+        s.missing = [p.name for p in self._pieces]
+        self._gear_tries, self._gear_at = 0, 0.0
+        self.active, self._now_until = False, None
+        self._spot, s.return_to = None, ""
+        await self._write()
+
+    async def _load(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if self._path is None:
+            return
+        try:
+            raw = json.loads(await asyncio.to_thread(self._path.read_text, encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        days = raw.get("accounts")
+        if isinstance(days, dict):
+            self._days = {str(k): _day_entry(v) for k, v in days.items() if isinstance(v, dict)}
+        self.state.account = str(raw.get("account") or "")
+        self.state.boss = str(raw.get("boss") or "")
+        trip = raw.get("trip_account")
+        self._trip_account = trip if isinstance(trip, str) else None
+        self._pieces = [p for item in raw.get("pieces") or []
+                        if (p := read_piece(item)) is not None]  # fmt: skip
+        self.state.missing = [p.name for p in self._pieces]
+        self._talents_out = raw.get("talents_out") is True
+        until = raw.get("now_until")
+        if isinstance(until, int | float) and until > self._clock():
+            self._now_until = float(until)
+        spot = raw.get("spot")
+        if isinstance(spot, dict) and isinstance(spot.get("op"), str):
+            self._spot = HuntSpot(spot["op"], str(spot.get("dif") or ""),
+                                  str(spot.get("name") or spot["op"]),
+                                  spot_tab(spot.get("tab")))  # fmt: skip
+            self.state.return_to = self._spot.where
+
+    async def _write(self) -> None:
+        if self._path is None:
+            return
+        data = {"account": self.state.account, "accounts": self._days, "boss": self.state.boss,
+                "trip_account": self._trip_account,
+                "pieces": [asdict(p) for p in self._pieces], "talents_out": self._talents_out,
+                "now_until": self._now_until,
+                "spot": asdict(self._spot) if self._spot else None}  # fmt: skip
+        await asyncio.to_thread(write_json_atomic, self._path, data)
+
+    async def _set(self, state: str, reason: str) -> None:
+        s = self.state
+        if s.state != state or s.reason != reason:
+            s.state, s.reason, s.since = state, reason, utcnow_iso()
+            quiet = (self._last_event, FLAG_OFF, self._gave_up)
+            if state in ("parado", "erro") and reason not in quiet:
+                await self._event(f"Trono: {reason}")
+
+    async def _event(self, message: str) -> None:
+        self._last_event = message.removeprefix("Trono: ")
+        await self._store.add_event("trono", message)
+
+    def status(self) -> dict[str, Any]:
+        out = asdict(self.state)
+        out["active"] = self.active
+        day = self._days.get(self.state.account, {})
+        fresh = day.get("day") == day_of(self._clock())
+        out["done_today"] = bool(day.get("done")) and fresh
+        out["last"] = day.get("last") or {}
+        out["now_refusal"] = self._now_refusal() if self._loaded else None
+        for mec in out["mecs"]:
+            mec["name"] = MEC_NAMES.get(str(mec.get("c")), str(mec.get("c")))
+        return out
+
+
+def _day_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    tries, trips, next_at = raw.get("tries"), raw.get("trips"), raw.get("next_at")
+    out = {"day": str(raw.get("day") or ""), "done": raw.get("done") is True,
+           "why": str(raw.get("why") or ""),
+           "tries": tries if isinstance(tries, int) else 0,
+           "trips": trips if isinstance(trips, int) else 0,
+           "next_at": float(next_at) if isinstance(next_at, int | float) else 0.0,
+           "last": raw["last"] if isinstance(raw.get("last"), dict) else {}}  # fmt: skip
+    if isinstance(raw.get("pending"), dict):
+        out["pending"] = raw["pending"]
+    return out

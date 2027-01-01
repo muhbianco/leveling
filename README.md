@@ -173,9 +173,9 @@ keeper também sai e espera o dono.
 
 - **Só fica conectado.** Nenhum script injetado na página, nenhum clique dentro do jogo e nenhum
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
-  Exceção: as rotinas de mercado, masmorras e mina (mercado só na conta do dono; masmorras em
-  toda vaga desde 01/12, uma vaga por vez; mina em toda vaga desde 08/12, o portal azul desde
-  13/12; ver "Rotinas do dono").
+  Exceção: as rotinas de mercado, masmorras, mina, cartas e Trono da Tormenta (mercado só na conta
+  do dono; masmorras em toda vaga desde 01/12, uma vaga por vez; mina em toda vaga desde 08/12, o
+  portal azul desde 13/12; o Trono desde 01/01; ver "Rotinas do dono").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -490,6 +490,56 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     carga (o azul, 50 e 20%); às 18h45 e às 20h30 a Praça estava disputada (quedas para caçadores
     Nv 463 e 549 e para a Fornalha Viva): de madrugada é o horário certo, e a Hora Vermelha
     (13:00 e 20:30) é o pior.
+- **Trono da Tormenta (`app/routines/throne.py`, `throne_ui.py`; 01/01/2027):** dono: "pega tudo que
+  vc aprendeu e vamos criar um patch pro keeper. é ele quem vai fazer esse boss. vamos usar todo
+  esses truques aprendemos aqui". Em toda vaga, uma luta com prêmio por dia e por chefe conhecido.
+  - **Quando:** com a chave "Trono da Tormenta" ligada e o prêmio do dia pendente. O prêmio renova à
+    meia-noite (Brasília; 5 min de folga), e quem diz se já foi é a tela do Trono ("Vencido hoje"). A
+    mina, as masmorras e as cartas têm a vez; com o herói no Trono, elas e o mercado esperam. "Lutar
+    agora" (`POST /api/throne/now`) sai já.
+  - **A viagem:** guarda a caçada, sai, deixa o Status e a árvore de talentos do Trono, cria o grupo
+    (sozinho: com outros jogadores no grupo, não entra), luta, veste tudo, volta os talentos da caçada
+    e volta para ela. Nunca gasta diamante nem Cartão da Tormenta.
+  - **Tentativas** (`PLANS`; perder não gasta nada no jogo): 1ª e 2ª com o truque, 3ª sem as peças até
+    o fim. Perdidas as três, desiste: volta para a caçada e desliga a própria chave (dono: "se fizer
+    algumas tentivas e nao conseguir, o keeper precisa desistir. volta pra hunt e toogle desliga
+    auto"). Ligar de novo zera a conta. Viagem sem derrota (o jogo caiu): de novo em 10 min, até 4.
+  - **Talentos e Status** (dono: "pra hunt uso talento tree 1. pra esse boss, vamos usar talento tree
+    2. status é sempre o 2"): `throne_talent` (2), `hunt_talent` (1) e `status_slot` (2) no painel; 0 =
+    não trocar. A troca é grátis e só vale na cidade inicial (Seul). Slot vazio ou bloqueado não é
+    ativado; fora de Seul a luta sai com os de agora e o evento avisa. A mina e as masmorras não
+    trocam: ficam com a árvore da caçada.
+  - **A luta** é um script na página (`BRAIN_JS`, a cada 30 ms), porque pede respostas de décimos de
+    segundo. Ele lê o motor do chefe no cliente do jogo (os golpes marcados, a mecânica e as peças
+    dela, o mapa da arena) e joga pelas teclas, pelo toque no desenho e pelos botões, como o jogador.
+    Nada vai ao servidor por fora do jogo. Sem o keeper olhando por 8 s, solta as teclas.
+  - **Mecânicas do Abyron** (as sete, todas certas no jogo em 01/01): Maré Alta, Pérola do Abismo,
+    Válvulas do Salão, Último Fôlego, Tentáculos do Salão, Selo da Tormenta e Disparo de Interrupção.
+    Os outros chefes trazem cinco mecânicas novas cada um: ficam de fora (`KNOWN_BOSSES`) até alguém
+    ensinar.
+  - **Desvio:** entre 16 direções e 6 distâncias, o ponto fora de todos os golpes na hora em que cada
+    um cai; sem tempo, o Rolamento. As medidas do golpe valem o dobro do número no motor, e o servidor
+    cobra ~0,2 s antes da hora da marca. Dá a volta na arena, sempre no mesmo sentido, e a escada do
+    portão, embaixo, não conta como chão (dono: "fica preso na escada"; "a arena é circular").
+  - **O truque** ("Entrar sem as peças", ligado; dono: "sempre com esse truque"): a vida do chefe sai do
+    Poder do herói na entrada e trava no primeiro dano (5 bi vestido, 107 milhões sem nada no Desafio
+    2). Sem as peças, um dano; só desvia enquanto o jogo encolhe a vida dele no começo das mecânicas
+    (36 a 50 milhões, e depois ~17). Quando ela já cabe nos golpes (60 milhões), cozinha em SEMI (dono:
+    "comece batendo"). Mecânica certa e vida que cabe: MANUAL até os golpes saírem da recarga, Foco,
+    "Equipar melhores" (0,2 s), golpes pequenos até os 50% (onde ele fica imune) e a Sentença quando
+    ele volta a sentir. Cerca de 1:30, contra 5:41 da comum. Se sobrar vida, a mesma luta segue a
+    comum, já vestido. Só com os golpes do Arqueiro na barra (`SKILLS`).
+  - **Sem as peças até o fim** (a 3ª tentativa; dono: "é melhor bater sem item? coloca isso como
+    fallback"): sem vestir, a vida dele não cresce. Desvia até ela encolher (20 milhões ou 4 mecânicas)
+    e segue em SEMI, desviando: 2:26 (o dono, na mão, 3:41).
+  - **Ensaio** (01/01, Desafio 2, sem prêmio, com este script): 3 de 3 com o truque (1:31 a 1:36) e 1 de
+    1 sem as peças. De Desafio 3 em diante ainda não foi visto.
+  - **As peças** são o que não pode dar errado: a lista (lugar, nome com o refino, raridade e Poder)
+    vai para `/data/slots/<n>/throne.json` **antes** de a primeira sair, e cada uma só sai da lista
+    conferida de volta no corpo. Queda do jogo, reinício do keeper ou chave desligada no meio: a
+    primeira coisa na volta é vestir. Faltou peça de combate: o herói fica na cidade e o painel diz
+    qual. Faltou acessório: volta para a caçada e tenta de novo a cada 10 min. Nunca usa "Equipar e
+    transferir" (destrói a peça).
 - **Mercado (`MARKET_MODE=live`):**
   - **Lê pelo protocolo, age pela tela.** Os quadros do WebSocket que o cliente já recebe são
     decodificados com o esquema que a própria página baixa (`/assets/proto-gen-*.js`, envelope

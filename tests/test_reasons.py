@@ -13,11 +13,14 @@ from app.reasons import TEXTS, explain, known, say
 ROOT = Path(__file__).resolve().parents[1]
 ROUTINES = ROOT / "app" / "routines"
 SCRIPTS = [ROUTINES / "dungeon_ui.py", ROUTINES / "mine_ui.py", ROUTINES / "cards_ui.py",
-           ROOT / "app" / "market" / "ui.py"]  # fmt: skip
+           ROUTINES / "throne_ui.py", ROOT / "app" / "market" / "ui.py"]  # fmt: skip
 # As recusas: `{ok: false, why: '...'}`, `fail('...')`, `why = '...'` e os `Result(False, "...")`.
 FAILS = [
     re.compile(r"ok: false, why: '([a-z_]+)'"),
     re.compile(r"fail\('([a-z_]+)'"),
+    re.compile(r"\bno\('([a-z_]+)'"),
+    re.compile(r"return '((?:sem|nao)_[a-z_]+)'"),
+    re.compile(r"T\.why = '([a-z_]+)'"),
     re.compile(r"\bwhy = '([a-z_]+)'"),
     re.compile(r"Result\(False, \"([a-z_]+)\""),
 ]

@@ -37,6 +37,7 @@ from app.routines.dungeons import DungeonRunner
 from app.routines.flags import FlagStore
 from app.routines.manager import Routines
 from app.routines.mine import MineRunner
+from app.routines.throne import ThroneRunner
 from app.routines.turn import DungeonTurn
 from app.slots import (
     SERVER_ACCOUNT_ID,
@@ -161,7 +162,8 @@ def runtime_factory(
                                      blocked_by=lambda: turn.blocked_by(slot_id),
                                      listed_hunter=has_market,
                                      busy_with=lambda: (mine.busy_reason()
-                                                        or cards.busy_reason()),
+                                                        or cards.busy_reason()
+                                                        or throne.busy_reason()),
                                      reload=supervisor.routine_reload)  # fmt: skip
             # Cartas (20/12): em toda vaga; usam a tela, não o herói. A chave começa o processo e
             # desliga sozinha no fim; ligar com o herói na mina (ou na hora dela) ou numa masmorra
@@ -169,15 +171,25 @@ def runtime_factory(
             # roda o mercado pausa e a mina e as masmorras esperam.
             cards = CardRunner(cfg, driver, supervisor, store, feed, flags, ui_lock,
                                path=slot_dir / "cards.json", listed_hunter=has_market,
-                               busy_with=mine.hero_reason,
+                               busy_with=lambda: mine.hero_reason() or throne.busy_reason(),
                                wait_with=lambda: ("masmorras terminando a viagem"
                                                   if dungeons.active else None),
-                               refuse_with=lambda: (mine.busy_reason()
+                               refuse_with=lambda: (mine.busy_reason() or throne.busy_reason()
                                                     or ("o herói está numa masmorra"
                                                         if dungeons.active else None)),
                                rules=rules)  # fmt: skip
+            # Trono da Tormenta (01/01): a luta do dia, em toda vaga. Espera a mina, as masmorras e
+            # as cartas; enquanto o herói está nele (ou com peça por vestir), elas esperam.
+            throne = ThroneRunner(cfg, driver, supervisor, store, feed, flags, ui_lock,
+                                  path=slot_dir / "throne.json", listed_hunter=has_market,
+                                  account=lambda: (accounts.load(slot_id).active
+                                                   or SERVER_ACCOUNT_ID),
+                                  busy_with=lambda: (mine.busy_reason() or cards.busy_reason()
+                                                     or ("masmorras gastando chaves"
+                                                         if dungeons.active
+                                                         else None)))  # fmt: skip
             mine.wait_for(lambda: "masmorras gastando chaves" if dungeons.active
-                          else cards.busy_reason())  # fmt: skip
+                          else cards.busy_reason() or throne.busy_reason())  # fmt: skip
             market: MarketRunner | None = None
             brain: BrainRunner | None = None
             if has_market:
@@ -187,7 +199,8 @@ def runtime_factory(
                                       flags, ui_lock,
                                       paused_by=lambda: (mine.pause_reason()
                                                          or dungeons.pause_reason()
-                                                         or cards.pause_reason()),
+                                                         or cards.pause_reason()
+                                                         or throne.pause_reason()),
                                       rules=rules, knobs=board.knobs, study=study)  # fmt: skip
                 # A chave vem do arquivo de segredos, relida a cada uso (nunca do Env da stack).
                 secrets_file = cfg.secrets_file
@@ -198,7 +211,7 @@ def runtime_factory(
                 await brain.load()
             routines = Routines(flags, market, dungeons, store, brain, slot_id=record.id,
                                 ledger=ledger, turn=turn, mine=mine, cards=cards,
-                                feed=feed)  # fmt: skip
+                                throne=throne, feed=feed)  # fmt: skip
             if not store.power.desired_on:
                 # Desligou antes de as rotinas ouvirem (o supervisor já roda) ou o arquivo é de
                 # antes de 02/12 (keeper desligado com rotina ligada): tudo desliga junto.

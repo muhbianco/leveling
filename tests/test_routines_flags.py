@@ -79,3 +79,14 @@ def test_a_file_with_a_routine_that_no_longer_exists_still_opens(tmp_path: Path)
     store.load()
     assert store.flags.market and store.flags.materials
     assert store.flags.resume == ("market",)
+
+
+def test_the_throne_choices_survive_a_strange_file(tmp_path: Path) -> None:
+    path = tmp_path / "routines.json"
+    path.write_text(json.dumps({"throne": True, "throne_talent": 9, "hunt_talent": "1",
+                                "status_slot": 0}), encoding="utf-8")  # fmt: skip
+    store = FlagStore(path)
+    store.load()
+    flags = store.flags
+    assert flags.throne and flags.throne_trick  # o truque vem ligado (dono, 01/01)
+    assert (flags.throne_talent, flags.hunt_talent, flags.status_slot) == (2, 1, 0)
