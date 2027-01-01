@@ -510,8 +510,21 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
     String(bought)].slice(-3)});
   const benignRe = new RegExp(benign);
   // O aviso do bilhete guardado (`.mnCut`, ver SUMMARY_JS) não é pergunta da entrada.
-  const asks = () => [...document.querySelectorAll('.slModal')]
+  const opened = () => [...document.querySelectorAll('.slModal')]
     .filter((m) => vis(m) && !/\\bmnCut\\b/.test(m.className) && !benignRe.test(m.innerText));
+  // Janela que já estava aberta não é pergunta da entrada (vaga 3, 31/12 e 01/01: o resumo do
+  // bilhete anterior e o "De volta do Coliseu" ficaram na tela; o Entrar entrava, o keeper lia a
+  // janela velha como recusa e dava a viagem por acabada com o herói minerando sozinho). As duas
+  // que se sabe fechar fecham; a que ficar não conta.
+  for (const m of opened()) {
+    const c = m.classList;
+    const re = c.contains('mnSum') ? /^FECHAR$/i
+      : c.contains('lcBackModal') ? /^continuar$/i : null;
+    const b = re && [...m.querySelectorAll('button')].find((x) => re.test(text(x)));
+    if (b) { b.click(); await sl(400); }
+  }
+  const stale = new Set(opened());
+  const asks = () => opened().filter((m) => !stale.has(m));
   // Uma confirmação que não é a do dourado pedido (invadir, o dourado sem pedir): volta e não
   // entra.
   const refuse = (m) => {

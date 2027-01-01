@@ -192,7 +192,7 @@ globalThis.document = {
     if (sel === 'button.slHudDrawerItem') return [item];
     if (sel === '.slModal') {
       const modals = {dourado: goldAsk, compra: buyAsk, invadir: invade};
-      return st.modal ? [modals[st.modal]] : [];
+      return [...(st.left || []), ...(st.modal ? [modals[st.modal]] : [])];
     }
     throw new Error('seletor inesperado: ' + sel);
   },
@@ -411,6 +411,39 @@ def test_an_unexpected_confirmation_is_cancelled(tmp_path: Path) -> None:
     out = _enter(tmp_path, "tickets.red.onclick = () => log.push('bilhete:red:ignorado');")
     assert out["r"]["why"] == "bilhete_errado"
     assert not any(x.startswith("entrar") for x in out["log"])
+
+
+# Uma janela que sobrou aberta: `cls` da janela e o botão dela (que a fecha).
+_LEFT = """
+const left = (cls, text, label) => {
+  const m = tagged('div', 'slModal ' + cls, text);
+  m.kids = [tagged('button', '', label, {onclick: () => {
+    log.push('fechou:' + (cls || 'outra')); st.left = st.left.filter((x) => x !== m); }})];
+  return m;
+};
+"""
+
+
+@pytest.mark.parametrize(("cls", "label"), [("mnSum", "FECHAR"), ("lcBackModal", "Continuar")])
+def test_a_window_left_open_is_closed_and_is_not_a_refusal(
+    tmp_path: Path, cls: str, label: str
+) -> None:
+    # Vaga 3, 31/12 e 01/01: o "FIM DA MINERAÇÃO" do bilhete anterior e o "DE VOLTA DO COLISEU".
+    out = _enter(tmp_path, _LEFT + f"st.left = [left('{cls}', 'JANELA VELHA', '{label}')];")
+    assert out["r"]["ok"] is True and out["st"]["entered"] is True
+    assert out["log"][0] == f"fechou:{cls}" and out["log"][-1] == "entrar:pvp:2:red"
+
+
+def test_an_old_window_it_cannot_close_does_not_count_but_a_new_question_does(
+    tmp_path: Path,
+) -> None:
+    old = _LEFT + "st.left = [left('', 'Aviso qualquer', 'COMPRAR')];"
+    out = _enter(tmp_path, old)
+    assert out["r"]["ok"] is True and "fechou:outra" not in out["log"]  # não clica no que não sabe
+    # A pergunta que aparece depois do Entrar segue sendo recusada.
+    ask = "go.onclick = () => { log.push('entrar'); st.modal = 'invadir'; };"
+    out = _enter(tmp_path, old + ask)
+    assert out["r"]["why"] == "confirmacao_inesperada" and out["log"][-2:] == ["entrar", "voltar"]
 
 
 # O mapa: veios no `__lvlMine` (o que o gancho junta do `miningPush`), o clique de veio do próprio
