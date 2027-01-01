@@ -98,6 +98,7 @@ class Game:
     on_watch: Callable[[], None] = lambda: None  # o que o dono faz no meio da luta
     strangers: int = 0  # quantas contagens um estranho para, entrando no grupo
     group: str = ""  # "nosso", "do dono" ou "" (sem grupo)
+    members: int = 0
     stalled: bool = False
     hiccups: int = 0  # pedidos à página que estouram no meio da luta
     started_at: float | None = None
@@ -170,7 +171,8 @@ class Game:
                       "done": self.done_today or b in self.beaten}
                      for i, b in enumerate(self.bosses, 1)]  # fmt: skip
             cards.append({"text": "2 ??? Chega em 3 dias", "done": False, "dark": True})
-            return {"ok": True, "stage": "Normal, Desafio 2", "count": 0, "cards": cards}
+            return {"ok": True, "stage": "Normal, Desafio 2", "count": self.members,
+                    "cards": cards}  # fmt: skip
         if script == tui.START_JS:
             assert arg["boss"] in self.bosses and arg["ours"] is (self.group == "nosso")
             if self.start_why:
@@ -732,6 +734,20 @@ async def test_the_owners_group_is_left_alone(make: Any) -> None:
     await w.runner.tick()
     assert any("venci" in e for e in events(w))
     assert "leave-group" not in w.game.calls and w.game.group == "do dono"
+
+
+async def test_others_in_the_owners_group_never_take_the_hero_from_the_hunt(make: Any) -> None:
+    # 01/01: o grupo aberto de uma luta do dono encheu de estranhos. A viagem saía da caçada, tirava
+    # as peças, era recusada, e em quatro a chave se desligava.
+    w = make(group="do dono", members=4)
+    for _ in range(5):
+        await w.runner.tick()
+        w.clock.now += RETRY_S
+    assert w.game.hunting == "op-7" and set(w.game.calls) == {"panel"}
+    assert "saia dele na tela do Trono" in w.runner.state.reason and w.flags.flags.throne
+    w.game.group, w.game.members = "", 0
+    await w.runner.tick()
+    assert any("venci" in e for e in events(w))
 
 
 async def test_a_slow_page_does_not_end_the_fight(make: Any) -> None:

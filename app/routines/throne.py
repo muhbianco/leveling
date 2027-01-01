@@ -64,10 +64,13 @@ GEAR_MISSING = "faltou vestir uma peça"
 LOST_SIGHT = "a luta sumiu da tela"
 STALLED = "a contagem parou (alguém entrou no grupo, que nasce aberto)"
 SWITCHED_OFF = "chave desligada no painel"
+OTHERS_IN_GROUP = ("há outros jogadores no seu grupo do Trono, e eu só luto sozinho: "
+                   "saia dele na tela do Trono, e eu começo")  # fmt: skip
 HERO_BARE = "o herói está sem uma peça de combate"
 # Finais em que outra tentativa em seguida não muda nada.
 STOP_CAUSES = frozenset({AFK, GEAR_MISSING, LOST_SIGHT})
 GATE_CHECK_S = 30.0
+GROUP_CHECK_S = 5 * 60.0
 # O jogo renova o prêmio à meia-noite (Brasília); uns minutos de folga para a tela virar também.
 RENEW_SLACK_S = 5 * 60.0
 # "Lutar agora" vale por este tempo (as masmorras ou a mina podem estar terminando).
@@ -412,7 +415,7 @@ class ThroneRunner:
             return 1.0
         # Antes de tirar o herói da caçada: o jogo diz se ainda há prêmio hoje.
         async with self._ui_lock:
-            opened, cards, stage = await self._ui.read_panel()
+            opened, cards, stage, members = await self._ui.read_panel()
         if not opened.ok:
             await self._set("erro", f"tela do Trono: {explain(opened.why)}")
             return GATE_CHECK_S
@@ -425,6 +428,11 @@ class ThroneRunner:
             await self._event(f"Trono: {why}")
             await self._set("esperando", f"{why}; renova à meia-noite")
             return GATE_CHECK_S
+        if members > 1 and not self._our_group:
+            # O grupo é do dono (ou ficou aberto de uma luta dele, e entrou gente): sem tirar o
+            # herói da caçada à toa, nem contar como tentativa.
+            await self._set("esperando", OTHERS_IN_GROUP)
+            return GROUP_CHECK_S
         # A tela do Trono levou segundos: as masmorras podem ter pego o herói nesse meio.
         busy = self._busy_with()
         if busy is not None:

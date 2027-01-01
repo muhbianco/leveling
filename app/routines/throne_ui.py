@@ -1579,7 +1579,8 @@ class ThroneUI:
                            bool(raw.get("won")), str(raw.get("text") or ""),
                            tuple(str(s) for s in raw.get("skills") or ()))  # fmt: skip
 
-    async def read_panel(self) -> tuple[Result, list[BossCard], str]:
+    async def read_panel(self) -> tuple[Result, list[BossCard], str, int]:
+        """A tela do Trono: os chefes, o Desafio da vez e quantos há no grupo de agora (0 = sem)."""
         raw = await self._page.evaluate(READ_PANEL_JS)
         result = _result(raw)
         cards: list[BossCard] = []
@@ -1589,7 +1590,8 @@ class ThroneUI:
                     cards.append(BossCard(str(item.get("text") or ""), bool(item.get("done")),
                                           bool(item.get("dark"))))  # fmt: skip
         stage = str(raw.get("stage") or "") if isinstance(raw, dict) else ""
-        return result, cards, stage
+        count = raw.get("count") if isinstance(raw, dict) else 0
+        return result, cards, stage, count if isinstance(count, int) else 0
 
     async def start(self, boss: str, ours: bool = False) -> Result:
         """Cria o grupo (ou usa o de agora) e começa. `ours`: o de agora é do keeper. Na resposta,

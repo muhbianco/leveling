@@ -1751,6 +1751,25 @@ async def test_a_request_filled_after_the_mail_step_still_counts(keys: World) ->
     assert bought(w) == []  # 350 na bolsa + 50 no correio
 
 
+async def test_a_request_that_expired_is_not_told_as_filled(keys: World) -> None:
+    w = keys
+    await w.flags.set(gold_profit=True)
+    free_gold(w, 60_000_000)
+    ask_ours(w, OGRO)
+    order = w.browser.my_orders.pop()
+    original = w.browser.evaluate
+
+    async def expires(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == ui.SEARCH_VITRINE_JS and arg["name"] == "Pedra de Encantamento":
+            w.feed.on_frame(encode({"market_push": {"order": {"order": order, "quantity": "0"}}}))
+        return await original(script, arg, wait_s)
+
+    w.browser.evaluate = expires  # type: ignore[method-assign]
+    await w.runner.tick()
+    assert not any("atendido: +0" in e for e in events(w))
+    assert any("acabou sem trazer mais nenhuma" in e for e in events(w))
+
+
 async def test_the_key_gold_stays_held_through_a_blind_look_a_restart_and_a_crash(
     keys: World, tmp_path: Path
 ) -> None:
