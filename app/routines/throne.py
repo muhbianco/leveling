@@ -72,6 +72,9 @@ HERO_BARE = "o herói está sem uma peça de combate"
 STOP_CAUSES = frozenset({AFK, GEAR_MISSING, LOST_SIGHT})
 GATE_CHECK_S = 30.0
 GROUP_CHECK_S = 5 * 60.0
+# Prêmio já ganho e gente no grupo aberto: relê a tela de tempos em tempos, para o aviso do painel
+# sumir quando o dono sair dele.
+CROWD_CHECK_S = 30 * 60.0
 # O jogo renova o prêmio à meia-noite (Brasília); uns minutos de folga para a tela virar também.
 RENEW_SLACK_S = 5 * 60.0
 # "Lutar agora" vale por este tempo (as masmorras ou a mina podem estar terminando).
@@ -239,6 +242,7 @@ class ThroneRunner:
         self._plan = ""  # o plano da luta de agora, até o script dela estar na página
         self._back_tries = 0  # voltas para a caçada que não deram certo nesta viagem
         self._undo_tries = 0  # vezes que a volta (peças, talentos, grupo) começou
+        self._crowd_at = 0.0  # quando reler a tela, com gente no grupo do dono
         self._cause = ""  # como a viagem acabou, para os avisos da volta
         self._gear_tries = 0
         self._gear_at = 0.0
@@ -373,16 +377,21 @@ class ThroneRunner:
         today = day_of(self._clock())
         entry = self._days.get(self.state.account)
         if entry is None or entry.get("day") != today:
-            last = (entry or {}).get("last") or {}
+            was = entry or {}
             entry = {"day": today, "done": False, "tries": 0, "trips": 0, "next_at": 0.0,
-                     "won": False, "skip": [], "last": last}  # fmt: skip
+                     "won": False, "skip": [], "last": was.get("last") or {},
+                     "road": was.get("road") or {}}  # fmt: skip
             self._days[self.state.account] = entry
         return entry
 
     def _wait_reason(self) -> str | None:
         day = self._day()
         if day["done"]:
-            return f"{day.get('why') or 'o prêmio de hoje já foi'}; renova à meia-noite"
+            crowd = day["road"].get("members", 0)
+            if not day["road"] or (crowd and self._clock() >= self._crowd_at):
+                return None  # só para ler a tela de novo
+            why = f"{day.get('why') or 'o prêmio de hoje já foi'}; renova à meia-noite"
+            return f"{why}. {crowd_text(crowd)}" if crowd else why
         if self._asked():
             return None
         if self._clock() < day["next_at"]:
@@ -421,16 +430,23 @@ class ThroneRunner:
         if not opened.ok:
             await self._set("erro", f"tela do Trono: {explain(opened.why)}")
             return GATE_CHECK_S
-        boss, why = next_boss(cards, self._day()["skip"])
+        day = self._day()
+        crowd = members if members > 1 and not self._our_group else 0
+        day["road"] = {"day": day["day"], "at": utcnow_iso(), "members": crowd, "bosses": [
+            {"name": c.name, "stage": c.stage, "won": c.won, "total": c.total, "done": c.done,
+             "dark": c.dark} for c in cards]}  # fmt: skip
+        self._crowd_at = self._clock() + CROWD_CHECK_S
+        boss, why = next_boss(cards, day["skip"])
         if boss is None:
             self._now_until = None
-            day = self._day()
+            told = day["done"]
             day.update(done=True, why=why)
             await self._write()
-            await self._event(f"Trono: {why}")
-            await self._set("esperando", f"{why}; renova à meia-noite")
+            if not told:
+                await self._event(f"Trono: {why}")
+            await self._set("esperando", self._wait_reason() or why)
             return GATE_CHECK_S
-        if members > 1 and not self._our_group:
+        if crowd:
             # O grupo é do dono (ou ficou aberto de uma luta dele, e entrou gente): sem tirar o
             # herói da caçada à toa, nem contar como tentativa.
             await self._set("esperando", OTHERS_IN_GROUP)
@@ -1092,6 +1108,27 @@ class ThroneRunner:
         except OSError as exc:
             logger.warning("throne: event not saved (%s): %s", type(exc).__name__, message)
 
+    def _next_fight(self, day: dict[str, Any]) -> dict[str, str]:
+        """A próxima luta do keeper: o chefe, o Desafio (o da vez, que o jogo já traz escolhido) e
+        quando. {} enquanto a tela do Trono não foi lida."""
+        road, today = day.get("road") or {}, day_of(self._clock())
+        fresh = road.get("day") == today
+        skip = day.get("skip") or [] if day.get("day") == today else []
+        known = [b for b in road.get("bosses", []) if b["name"] in KNOWN_BOSSES and not b["dark"]]
+        now = next((b for b in known if not (fresh and b["done"]) and b["name"] not in skip), None)
+        boss = now or next(iter(known), None)
+        if boss is None:
+            return {}
+        if not self._flags.flags.throne:
+            when = "com a chave ligada"
+        elif now is None:
+            when = "depois da meia-noite"
+        elif self._clock() < day.get("next_at", 0.0):
+            when = f"às {brt_now(day['next_at']):%H:%M}"
+        else:
+            when = "assim que o herói estiver livre"
+        return {"boss": boss["name"], "stage": boss["stage"], "when": when}
+
     def status(self) -> dict[str, Any]:
         out = asdict(self.state)
         out["active"] = self.active
@@ -1103,10 +1140,32 @@ class ThroneRunner:
         out["today"] = (("prêmio ganho" if out["done_today"] else "nada a lutar hoje") if done
                         else "prêmio pendente")  # fmt: skip
         out["last"] = day.get("last") or {}
+        out["road"] = day.get("road") or {}
+        out["next"] = self._next_fight(day)
         out["now_refusal"] = self._now_refusal() if self._loaded else None
         for mec in out["mecs"]:
             mec["name"] = MEC_NAMES.get(str(mec.get("c")), str(mec.get("c")))
         return out
+
+
+def crowd_text(members: int) -> str:
+    return (f"No seu grupo do Trono há {members} pessoas: saia dele na tela do Trono, ou a próxima "
+            "luta espera")  # fmt: skip
+
+
+def read_road(raw: object) -> dict[str, Any]:
+    """O progresso lido na tela, do arquivo; estranho = nenhum (a próxima olhada relê)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("bosses"), list):
+        return {}
+    bosses = []
+    for b in raw["bosses"]:
+        if not isinstance(b, dict):
+            return {}
+        bosses.append({"name": str(b.get("name") or ""), "stage": str(b.get("stage") or ""),
+                       "won": _tree(b.get("won")), "total": _tree(b.get("total")),
+                       "done": b.get("done") is True, "dark": b.get("dark") is True})  # fmt: skip
+    return {"day": str(raw.get("day") or ""), "at": str(raw.get("at") or ""),
+            "members": _tree(raw.get("members")), "bosses": bosses}  # fmt: skip
 
 
 def _tree(value: object) -> int:
@@ -1121,7 +1180,8 @@ def _day_entry(raw: dict[str, Any]) -> dict[str, Any]:
            "tries": tries if isinstance(tries, int) else 0,
            "trips": trips if isinstance(trips, int) else 0,
            "next_at": float(next_at) if isinstance(next_at, int | float) else 0.0,
-           "last": raw["last"] if isinstance(raw.get("last"), dict) else {}}  # fmt: skip
+           "last": raw["last"] if isinstance(raw.get("last"), dict) else {},
+           "road": read_road(raw.get("road"))}  # fmt: skip
     if isinstance(raw.get("pending"), dict):
         out["pending"] = raw["pending"]
     return out

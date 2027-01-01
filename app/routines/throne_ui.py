@@ -180,6 +180,12 @@ _PANEL = (
       done: c.classList.contains('is-done') || /Vencido hoje/i.test(text(c)),
       // Ainda não chegou (`is-dark`, `is-soon`) ou pede mais Desafios do anterior (`is-shut`).
       dark: ['is-dark', 'is-shut', 'is-soon'].some((k) => c.classList.contains(k)),
+      // "Abyron", "Normal, Desafio 2" (o da vez) e "1 de 50 Desafios", na dica da barrinha. No que
+      // não chegou, o nome é "???" e o texto diz quando vem.
+      name: text(c.querySelector('.tnCardText b')),
+      stage: text(c.querySelector('.tnCardText small')),
+      road: (((c.querySelector('.tnBar') || {getAttribute: () => ''}).getAttribute('title') || '')
+        .match(/\d+/g) || []).slice(0, 2).map(Number),
     })),
     // "Normal, Desafio 2": o Desafio escolhido, entre as duas setas.
     stage: text(panel().querySelector('.tnStep b')),
@@ -1534,6 +1540,10 @@ class BossCard:
     text: str
     done: bool = False  # "Vencido hoje": o prêmio do dia já foi
     dark: bool = False  # ainda não chegou, ou fechado para o herói
+    name: str = ""
+    stage: str = ""  # o Desafio da vez ("Normal, Desafio 2"), ou quando ele chega
+    won: int = 0  # Desafios vencidos, de `total`
+    total: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1593,8 +1603,12 @@ class ThroneUI:
         if result.ok and isinstance(raw, dict):
             for item in raw.get("cards") or []:
                 if isinstance(item, dict):
+                    road = item.get("road")
+                    won, total = road if isinstance(road, list) and len(road) == 2 else (0, 0)
                     cards.append(BossCard(str(item.get("text") or ""), bool(item.get("done")),
-                                          bool(item.get("dark"))))  # fmt: skip
+                                          bool(item.get("dark")), str(item.get("name") or ""),
+                                          str(item.get("stage") or ""), int(won),
+                                          int(total)))  # fmt: skip
         stage = str(raw.get("stage") or "") if isinstance(raw, dict) else ""
         count = raw.get("count") if isinstance(raw, dict) else 0
         return result, cards, stage, count if isinstance(count, int) else 0

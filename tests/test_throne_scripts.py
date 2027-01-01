@@ -55,6 +55,23 @@ def test_the_panel_says_who_was_beaten_today(tmp_path: Path) -> None:
     assert out["cards"][0]["done"] is True
 
 
+def test_the_panel_says_how_far_each_boss_is(tmp_path: Path) -> None:
+    # Os cartões como o jogo os monta (01/01): nome, Desafio da vez e, na barrinha, quantos dos 50.
+    more = """
+      panel.querySelectorAll('.tnCard').forEach((c) => c.remove());
+      const bar = el('span.tnBar');
+      bar.attrs.title = '1 de 50 Desafios';
+      panel.append(
+        el('button.tnCard.on.is-done', el('span.tnCardNo', '1'), el('span.tnCardText',
+          el('b', 'Abyron'), el('small', 'Normal, Desafio 2'), el('em', 'Vencido hoje'), bar)),
+        el('button.tnCard.is-dark', el('span.tnCardNo', '2'), el('span.tnCardText',
+          el('b', '???'), el('small', 'Chega em 3 dias'))));
+    """
+    cards = throne(tmp_path, tui.READ_PANEL_JS, {}, more=more)["r"]["cards"]
+    assert [(c["name"].lower(), c["stage"].lower(), c["road"]) for c in cards] == [
+        ("abyron", "normal, desafio 2", [1, 50]), ("???", "chega em 3 dias", [])]  # fmt: skip
+
+
 def test_start_creates_the_group_and_fights_alone(tmp_path: Path) -> None:
     out = throne(tmp_path, tui.START_JS.replace("includes(boss)", "includes(boss.toUpperCase())"),
                  {"boss": "Abyron"})  # fmt: skip

@@ -177,10 +177,13 @@ class Game:
                     "skills": self.skills}  # fmt: skip
         if script == tui.READ_PANEL_JS:
             self.calls.append("panel")
-            cards = [{"text": f"{i} {b} Normal, Desafio 2", "dark": self.dark,
+            cards = [{"text": f"{i} {b} Normal, Desafio 2", "dark": self.dark, "name": b,
+                      "stage": f"Normal, Desafio {3 if b in self.beaten else 2}",
+                      "road": [2 if b in self.beaten else 1, 50],
                       "done": self.done_today or b in self.beaten}
                      for i, b in enumerate(self.bosses, 1)]  # fmt: skip
-            cards.append({"text": "2 ??? Chega em 3 dias", "done": False, "dark": True})
+            cards.append({"text": "2 ??? Chega em 3 dias", "done": False, "dark": True,
+                          "name": "???", "stage": "Chega em 3 dias", "road": []})  # fmt: skip
             return {"ok": True, "stage": "Normal, Desafio 2", "count": self.members,
                     "cards": cards}  # fmt: skip
         if script == tui.START_JS:
@@ -809,6 +812,59 @@ async def test_others_in_the_owners_group_never_take_the_hero_from_the_hunt(make
     w.game.group, w.game.members = "", 0
     await w.runner.tick()
     assert any("venci" in e for e in events(w))
+
+
+async def test_the_panel_knows_the_level_and_the_next_fight(make: Any) -> None:
+    # Dono, 01/01: "que nivel que estou? que nivel que o keeper vai tentar?"
+    w = make(done_today=True)
+    assert w.runner.status()["next"] == {} and w.runner.status()["road"] == {}
+    await w.runner.tick()
+    status = w.runner.status()
+    assert status["next"] == {"boss": "Abyron", "stage": "Normal, Desafio 2",
+                              "when": "depois da meia-noite"}  # fmt: skip
+    abyron, other = status["road"]["bosses"]
+    assert (abyron["won"], abyron["total"], abyron["done"]) == (1, 50, True)
+    assert other["dark"] and other["stage"] == "Chega em 3 dias"
+    # Sobrevive ao reinício, e no dia seguinte a luta é "agora" até a tela dizer outra coisa.
+    again = build(w.dir, game=w.game)
+    await again.runner._load()
+    assert again.runner.status()["next"]["stage"] == "Normal, Desafio 2"
+    w.clock.now += 5 * 3600
+    assert again.runner.status()["next"]["when"] == "assim que o herói estiver livre"
+    w.game.done_today = False
+    await again.runner.tick()
+    await again.runner.tick()
+    assert again.runner.status()["next"]["stage"] == "Normal, Desafio 3"  # venceu e subiu
+    assert again.runner.status()["road"]["bosses"][0]["won"] == 2
+
+
+async def test_a_day_already_done_reads_the_progress_once(make: Any) -> None:
+    # O arquivo de antes desta versão: o dia feito, e o progresso nunca lido.
+    w = make(done_today=True)
+    await w.runner.tick()
+    raw = saved(w)
+    for entry in raw["accounts"].values():
+        del entry["road"]
+    (w.dir / "throne.json").write_text(json.dumps(raw), encoding="utf-8")
+    again = build(w.dir, game=w.game)
+    for _ in range(4):
+        await again.runner.tick()
+    assert w.game.calls.count("panel") == 2 and again.runner.status()["next"] != {}
+    assert sum("o prêmio de hoje já foi" in e for e in events(again)) <= 1
+
+
+async def test_people_in_the_open_group_are_told_before_midnight(make: Any) -> None:
+    w = make(done_today=True, group="do dono", members=4)
+    await w.runner.tick()
+    assert "há 4 pessoas: saia dele" in w.runner.state.reason
+    for _ in range(3):
+        await w.runner.tick()
+    assert w.game.calls.count("panel") == 1  # só relê a cada meia hora
+    w.game.members = 0
+    w.clock.now += 31 * 60
+    await w.runner.tick()
+    await w.runner.tick()
+    assert "pessoas" not in w.runner.state.reason and w.game.calls.count("panel") == 2
 
 
 async def test_a_slow_page_does_not_end_the_fight(make: Any) -> None:

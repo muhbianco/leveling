@@ -975,6 +975,9 @@ function renderThrone(t, flags) {
     li.append(el("span", "tk-name", m.name), el("span", "tk-count", m.perf ? "perfeita" : m.ok ? "certa" : "errada"));
     list.append(li);
   }
+  const next = t.next || {};
+  $("throne-next").textContent = next.boss ? `${next.boss} · ${next.stage} · ${next.when}` : "—";
+  renderThroneRoad(t.road || {});
   $("throne-today").textContent = t.today || "—";
   const life = t.max_hp ? ` · ${fmtInt(Math.round((t.hp / t.max_hp) * 100))}% da vida` : "";
   $("throne-now").textContent = t.active ? `${t.boss || "—"}${t.stage ? ` · ${t.stage}` : ""}${life}` : "—";
@@ -983,6 +986,28 @@ function renderThrone(t, flags) {
   $("throne-last").textContent = last.at
     ? `${when}: ${last.won ? "venceu" : "perdeu"} ${last.boss}${last.stage ? ` (${last.stage})` : ""} · ${last.summary}`
     : "—";
+}
+// Cada chefe do Trono: o Desafio da vez e quantos dos 50 já foram, como na tela do jogo.
+function renderThroneRoad(road) {
+  const list = $("throne-road");
+  list.textContent = "";
+  const bosses = road.bosses || [];
+  const at = road.at ? new Date(road.at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+  $("throne-road-title").textContent = at ? `Progresso por chefe · lido ${at}` : "Progresso por chefe: aparece quando o keeper olhar a tela do Trono";
+  bosses.forEach((b, i) => {
+    const li = el("li", `tk tk-gold${b.dark ? " off" : ""}`);
+    li.append(el("span", "tk-name", b.dark && !/[a-z]/i.test(b.name) ? `${i + 1}º chefe` : b.name));
+    li.append(el("span", "tk-game", b.stage));
+    li.append(el("span", "tk-count", b.total ? `${fmtInt(b.won)} de ${fmtInt(b.total)}` : ""));
+    if (b.total) {
+      const bar = el("span", "road-bar");
+      const fill = el("i", "");
+      fill.style.width = `${Math.min(100, (b.won / b.total) * 100)}%`;
+      bar.append(fill);
+      li.append(bar);
+    }
+    list.append(li);
+  });
 }
 async function throneNow() {
   showError("routines-error", "");
@@ -2275,7 +2300,10 @@ document.addEventListener("DOMContentLoaded", () => {
         if (source.id === "dungeon-now") value = "Na sessão: " + $("dungeon-done").textContent;
         if (source.id === "mine-now") value = nextTrip($("mine-next").textContent);
         if (source.id === "cards-target-now") value = "Fusões: " + $("cards-done").textContent;
-        if (source.id === "throne-now") value = "Hoje: " + $("throne-today").textContent;
+        if (source.id === "throne-now") {
+          const next = $("throne-next").textContent.split(" · ").slice(0, 2).join(" · ");
+          value = (next === "—" ? "" : next + " · ") + $("throne-today").textContent;
+        }
         if (cls === "ux-age") value = "";
       }
       if (dest.textContent !== value) dest.textContent = value;
@@ -2289,7 +2317,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   // Conta, abas e pedidos aparecem no perfil do menu.
   for (const id of ["incoming","accounts","slot-switch"]) observer.observe($(id), {childList:true});
-  for (const metric of ["dungeon-done","mine-next","cards-done","throne-today"]) {
+  for (const metric of ["dungeon-done","mine-next","cards-done","throne-today","throne-next"]) {
     observer.observe($(metric),{childList:true,subtree:true,characterData:true});
   }
   for (const [node] of mirrors) {

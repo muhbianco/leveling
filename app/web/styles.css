@@ -160,6 +160,12 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .tk-game { color: var(--muted); font-size: 0.85rem; text-align: right; white-space: nowrap; }
 .tk-note { grid-column: 1 / -1; color: var(--muted); font-size: 0.85rem; }
 .tk.off { opacity: 0.55; }
+/* Trono (01/01): quanto do caminho de cada chefe já foi. */
+.road-bar {
+  grid-column: 1 / -1; height: 6px; margin-top: 4px; border-radius: 3px; background: var(--line);
+  overflow: hidden;
+}
+.road-bar i { display: block; height: 100%; min-width: 3px; background: var(--gold); }
 /* Cartas (20/12): a bolinha na cor da raridade da carta equipada. */
 .ck-r0 { --tk: #c9ccd3; }
 .ck-r1 { --tk: #4cc96f; }

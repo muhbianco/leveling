@@ -560,6 +560,11 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     Faltou acessório: volta para a caçada e tenta de novo a cada 10 min. Nunca usa "Equipar e
     transferir" (destrói a peça). Um script de peças derruba o anterior: o que estourou o prazo do
     keeper segue na página, e um "Desequipar" atrasado tiraria a peça já conferida.
+  - **No painel** (dono, 01/01: "não é melhor trazer os níveis/progresso pro painel?"): a próxima luta
+    (chefe, Desafio da vez e quando) e, por chefe, quantos dos 50 Desafios já foram, lidos da tela do
+    Trono a cada olhada e guardados em `throne.json`. O Desafio é sempre o da vez: o primeiro que
+    falta. Com o prêmio já ganho e gente no grupo aberto do herói, o painel avisa logo, e não só na
+    hora da luta seguinte.
   - **A viagem só acaba na caçada:** um pedido que estoura na volta é retomado (até 3 vezes). Desligar
     a chave no meio deixa a luta terminar, sem outra tentativa. O Trono não entra no meio de uma viagem
     das masmorras (`DungeonRunner.busy_reason`), nem elas no meio da dele.
