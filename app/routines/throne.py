@@ -686,9 +686,9 @@ class ThroneRunner:
                 "at": utcnow_iso()}  # fmt: skip
         self._day()["last"] = last
         await self._write()
-        logger.info("throne fight: ping %s ms, a frame each %s ms, %s falls, %s rolls",
-                    view.stats.get("ping"), view.stats.get("frame"), view.stats.get("downs"),
-                    view.stats.get("rolls"))  # fmt: skip
+        logger.info("throne fight: ping %s ms, a frame each %s ms (%s drawn), %s falls, %s rolls",
+                    view.stats.get("ping"), view.stats.get("frame"), view.stats.get("cost"),
+                    view.stats.get("downs"), view.stats.get("rolls"))  # fmt: skip
         for line in view.log:
             logger.info("throne fight: %s", line)
         if view.err:

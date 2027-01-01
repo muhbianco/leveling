@@ -170,8 +170,13 @@ const draw = () => {
       {onclick: () => show(it, slot)}), el('small.slInvEqName', slot));
   }));
   const q = (search.value || '').toLowerCase();
-  grid.replace(...bag.filter((x) => x.name.toLowerCase().includes(q)).map((it) => Object.assign(
-    el('button.slSlot.slInvCell.slSlotFull'), {onclick: () => show(it, null)})));
+  // Como no cliente: a célula clicada é refeita, e a de antes sai da página.
+  const cell = (it) => Object.assign(el('button.slSlot.slInvCell.slSlotFull'), {onclick: () => {
+    show(it, null);
+    grid.replace(...shown.map(cell));
+  }});
+  const shown = bag.filter((x) => x.name.toLowerCase().includes(q));
+  grid.replace(...shown.map(cell));
 };
 const empty = {};
 const show = (it, slot) => {
@@ -277,6 +282,12 @@ def test_the_twin_with_another_power_is_swapped(tmp_path: Path) -> None:
     out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN},
               [["Coroa da Ruína +11", "MONARCA", "5.306"]], more=twin)  # fmt: skip
     assert out["r"]["ok"] and out["log"] == ["veste Coroa da Ruína +11 5.306"]
+    # A única da bolsa serve, com o Poder mudado (o jogo refez a conta).
+    gone = "delete body0.CAPACETE; empty.CAPACETE = 1; draw();\n"
+    out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN},
+              [["Elmo Comum", "RARO", "1"], ["Coroa da Ruína +11", "MONARCA", "5.400"]],
+              more=gone)  # fmt: skip
+    assert out["r"]["ok"] and out["log"] == ["veste Coroa da Ruína +11 5.400"]
     # Sem a outra na bolsa, a do corpo serve (o Poder pode ter mudado).
     out = bag(tmp_path, tui.GEAR_PIECE_JS, {"piece": CROWN}, [], more=twin)
     assert out["r"]["ok"] and out["log"] == []
@@ -559,6 +570,23 @@ def test_the_fight_is_computed_without_drawing(tmp_path: Path) -> None:
     assert out["back"] is True and out["drawn"] >= 18 and "sem renderer" in out["err"]
 
 
+@pytest.mark.parametrize("cost", [370, 600])
+def test_an_expensive_image_leaves_most_of_the_time_to_the_fight(tmp_path: Path, cost: int) -> None:
+    # 0,37 s por imagem é o da hel1: o jogo anda 0,1 s por quadro, desenhado ou não.
+    out = fight(tmp_path, "normal", f"""
+      modeNow = 'semi';
+      let game = 0, prev = 0;
+      const step = () => {{ game += Math.min(100, now - prev); prev = now; }};
+      T.game.loop = {{callback: () => {{ step(); now += {cost}; }}}};
+      T.game.headlessStep = step;
+      await go(60);
+      const t0 = now; prev = now;
+      while (now - t0 < 20000) {{ now += 17; T.beat = now; T.game.loop.callback(now, 17); }}
+      console.log(JSON.stringify({{speed: game / (now - t0)}}));
+    """)  # fmt: skip
+    assert out["speed"] > 0.8
+
+
 def test_keys_the_game_dropped_are_pressed_again(tmp_path: Path) -> None:
     # No automático (a troca só vale quando o servidor responde) o jogo joga a tecla fora.
     out = fight(tmp_path, "normal", """
@@ -822,6 +850,20 @@ def test_the_tail_is_dodged_by_when_it_comes_round(tmp_path: Path) -> None:
       console.log(JSON.stringify({rolled, far: Math.hypot(hero.x - 1000, hero.y - 850)}));
     """)  # fmt: skip
     assert out["rolled"] == 0 and out["far"] > 380
+
+
+def test_the_tail_is_still_a_threat_after_its_mark(tmp_path: Path) -> None:
+    # Da hel1 (222 ms) e em tela lenta a marca segue na tela depois de vencida, e a cauda só vem aí.
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; boss.x = 912; boss.y = 850; hero.x = 912; hero.y = 700;
+      pages = (s) => (s === '.slHudPingText' ? {textContent: '222ms'} : null);
+      const ring = {f: {tipo: 'circulo', raio: 190}, centros: [{x: 912, y: 850}], tImp: 300};
+      motor.b = {x: 912, y: 850, sk: {c: 'cauda', a: ring}};
+      motor.FX.avisos = [ring];
+      await go(600, () => { motor.rel -= 15; });
+      console.log(JSON.stringify({danger: T.danger, rolls: T.stats.rolls}));
+    """)  # fmt: skip
+    assert out["danger"] is True and out["rolls"] >= 1
 
 
 def test_it_never_walks_into_a_strike_as_it_lands(tmp_path: Path) -> None:

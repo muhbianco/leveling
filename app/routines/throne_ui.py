@@ -387,27 +387,34 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   // Na hel1 o jogo é desenhado por software: 2,7 quadros por segundo numa vaga, com o container no
   // teto da CPU (medido em 01/01). O jogo anda no máximo 0,1 s por quadro, então a luta corria a um
   // quarto da velocidade, e as mecânicas estouravam o tempo. A conta do jogo é leve; o que pesa é a
-  // imagem. O próprio motor tem um passo sem desenho (`headlessStep`): durante a luta ele desenha 2
-  // vezes por segundo, para a tela remota, e calcula todos os quadros.
-  const DRAW_EVERY = 500;
+  // imagem. O próprio motor tem um passo sem desenho (`headlessStep`): durante a luta ele calcula
+  // todos os quadros e desenha no máximo 2 vezes por segundo, para a tela remota. Uma imagem cara
+  // (o custo dela só aparece no atraso do quadro seguinte) espaça as outras, para ficar com 1/5 do
+  // tempo: a conta fixa de 0,5 s, com 0,37 s por imagem, ainda deixava a luta em câmera lenta.
+  const DRAW_EVERY = 500, DRAW_MAX = 3000;
   const thrift = () => {
     const loop = T.game.loop;
     if (T.draw || !loop || typeof loop.callback !== 'function'
         || typeof T.game.headlessStep !== 'function') return;
     const draw = (T.draw = loop.callback);
-    let last = 0;
+    let next = 0, began = 0;
     T.frames = 0;
     loop.callback = (time, delta) => {
       const now = performance.now();
       T.frames += 1;
-      if (now - last < DRAW_EVERY && !T.fat) {
+      if (began) {
+        T.cost = Math.round(now - began);
+        next = now + Math.min(DRAW_MAX, Math.max(DRAW_EVERY, 4 * T.cost));
+        began = 0;
+      }
+      if (now < next && !T.fat) {
         // Um erro aqui pararia o laço do jogo: volta a desenhar tudo, como antes.
         try { T.game.headlessStep(time, delta); return; } catch (e) {
           T.fat = true;
           T.err = 'passo sem desenho: ' + String(e && e.message).slice(0, 120);
         }
       }
-      last = now;
+      began = now;
       draw(time, delta);
     };
   };
@@ -773,13 +780,16 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     T.pull = null;
     for (const a of mo.FX.avisos || []) {
       const left = until(a, a.tImp);
-      if (left <= -150) continue;
-      if (now && now.a === a && now.c === 'redemoinho') {
+      const kind = now && now.a === a ? now.c : '';
+      // A marca já vencida no relógio do servidor pode seguir na tela: a cauda e o redemoinho batem
+      // depois dela.
+      if (left <= -({cauda: TAIL_LASTS, redemoinho: 1900}[kind] || 150)) continue;
+      if (kind === 'redemoinho') {
         const c = a.centros[0];
         T.pull = {x: c.x, y: c.y, from: Math.max(0, left), R: 1.22 * (a.f.raio || 136) * k};
         const last = left + 1900;
         mark({f: {tipo: 'circulo', raio: 62}, centros: [c]}, last - EARLY, last - 100, last + LATE);
-      } else if (now && now.a === a && now.c === 'cauda') {
+      } else if (kind === 'cauda') {
         T.tail = {a, until: wall + left + TAIL_LASTS};
         mark(a, left + TAIL_LATE, left + 200 - TAIL_ROLL, left + TAIL_LASTS);
       } else {
@@ -1228,7 +1238,7 @@ WATCH_JS = r"""() => {
   const b = T.boss || {};
   return {ok: true, phase: T.phase, why: T.why || '', err: T.err || '', hp: Number(b.hp || 0),
     max: Number(b.max || 0), bare: !!T.bare, mecs: T.mecs, log: T.log.slice(-60),
-    stats: {...T.stats, ping: T.ping || 0, frame: Math.round(T.frame || 0)}};
+    stats: {...T.stats, ping: T.ping || 0, frame: Math.round(T.frame || 0), cost: T.cost || 0}};
 }"""
 
 STOP_JS = r"""() => {
@@ -1413,26 +1423,22 @@ GEAR_PIECE_JS = (
     await settled();
   };
   const cells = () => [...panel().querySelectorAll('.slInvCell.slSlotFull')];
-  // Com duas peças iguais na bolsa, a de mesmo Poder.
+  // Com duas peças iguais na bolsa, a de mesmo Poder. Pelo lugar na grade: o jogo refaz a célula
+  // clicada.
   const look = async () => {
-    let found = null;
-    for (let again = 0; again < 2; again += 1) {
-      let moved = false;
-      for (const cell of cells().slice(0, 60)) {
-        if (!cell.isConnected) { moved = true; break; }
-        const r = await pick(() => cell);
-        if (!same(r) || r.worn) continue;
-        if (r.power === p.power) return cell;
-        found = found || cell;
-      }
-      if (!moved) break;
+    let found = -1;
+    for (let i = 0; i < Math.min(cells().length, 60); i += 1) {
+      const r = await pick(() => cells()[i]);
+      if (!same(r) || r.worn) continue;
+      if (r.power === p.power) return i;
+      if (found < 0) found = i;
     }
-    return found && found.isConnected ? found : null;
+    return found;
   };
   // O nome do catálogo: sem o refino e sem as estrelas ("Coroa da Ruína +11 ★2").
   await search(p.name.replace(/\s*(\+\d+)?(\s*★\s*\d+)?\s*$/, ''));
   let hit = await look();
-  if (!hit && !same(on)) {
+  if (hit < 0 && !same(on)) {
     // A peça com nome dado pelo jogador não aparece na busca: todas as do lugar dela (o clique no
     // lugar vazio do corpo filtra a bolsa).
     await search('');
@@ -1440,9 +1446,9 @@ GEAR_PIECE_JS = (
     if (spot && !spot.full) { spot.s.click(); await settled(); }
     hit = await look();
   }
-  let why = hit ? 'peca_nao_vestiu' : 'peca_sumiu';
-  if (hit) {
-    const r = await pick(() => hit);
+  let why = hit >= 0 ? 'peca_nao_vestiu' : 'peca_sumiu';
+  if (hit >= 0) {
+    const r = await pick(() => cells()[hit]);
     // Nunca o "Equipar e transferir": ele destrói a peça de onde sai o refino.
     const b = same(r) && (act(/^Equipar normalmente$/i) || act(/^Equipar$/i));
     if (b) {
