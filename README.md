@@ -497,30 +497,42 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     meia-noite (Brasília; 5 min de folga), e quem diz se já foi é a tela do Trono ("Vencido hoje"). A
     mina, as masmorras e as cartas têm a vez; com o herói no Trono, elas e o mercado esperam. "Lutar
     agora" (`POST /api/throne/now`) sai já.
-  - **A viagem:** guarda a caçada, sai, deixa o Status e a árvore de talentos do Trono, cria o grupo
-    (sozinho: com outros jogadores no grupo, não entra), luta, veste tudo, volta os talentos da caçada
-    e volta para ela. Nunca gasta diamante nem Cartão da Tormenta.
+  - **A viagem:** guarda a caçada, sai, deixa o Status e a árvore de talentos do Trono, cria o grupo,
+    luta sozinho, veste tudo, volta os talentos da caçada, sai do grupo e volta para ela. Nunca gasta
+    diamante nem Cartão da Tormenta. O grupo nasce **aberto** na lista do jogo e não há como fechar:
+    um estranho que entre nos 10 s para a contagem, e o keeper sai dele e cria outro (até 3 vezes). No
+    grupo que já tinha gente antes ele não mexe.
   - **Tentativas** (`PLANS`; perder não gasta nada no jogo): 1ª e 2ª com o truque, 3ª sem as peças até
     o fim. Perdidas as três, desiste: volta para a caçada e desliga a própria chave (dono: "se fizer
     algumas tentivas e nao conseguir, o keeper precisa desistir. volta pra hunt e toogle desliga
-    auto"). Ligar de novo zera a conta. Viagem sem derrota (o jogo caiu): de novo em 10 min, até 4.
+    auto"). Ligar de novo zera a conta. Viagem sem derrota (o jogo caiu, não entrou): de novo em
+    10 min, até 4. Um chefe que não cai depois de outro já ter caído no dia fica para amanhã, e a
+    chave segue ligada.
   - **Talentos e Status** (dono: "pra hunt uso talento tree 1. pra esse boss, vamos usar talento tree
     2. status é sempre o 2"): `throne_talent` (2), `hunt_talent` (1) e `status_slot` (2) no painel; 0 =
-    não trocar. A troca é grátis e só vale na cidade inicial (Seul). Slot vazio ou bloqueado não é
+    não trocar, que é o padrão das outras vagas (`OWNER_BUILDS` só na do dono). Com a da caçada em 0,
+    volta a que estava ativa. A troca é grátis e só vale na cidade inicial (Seul). Slot vazio ou bloqueado não é
     ativado; fora de Seul a luta sai com os de agora e o evento avisa. A mina e as masmorras não
     trocam: ficam com a árvore da caçada.
   - **A luta** é um script na página (`BRAIN_JS`, a cada 30 ms), porque pede respostas de décimos de
     segundo. Ele lê o motor do chefe no cliente do jogo (os golpes marcados, a mecânica e as peças
     dela, o mapa da arena) e joga pelas teclas, pelo toque no desenho e pelos botões, como o jogador.
-    Nada vai ao servidor por fora do jogo. Sem o keeper olhando por 8 s, solta as teclas.
+    Nada vai ao servidor por fora do jogo. Sem o keeper olhando por 45 s (mais que o prazo de um
+    pedido à página), solta as teclas. O toque que não chega ao desenho (um botão na frente) ou não
+    tira o herói do lugar vai pela entrada de toque do próprio jogo. Com o chat deixado escolhido pela
+    tela remota o jogo ignora as teclas: o script tira o foco antes.
   - **Mecânicas do Abyron** (as sete, todas certas no jogo em 01/01): Maré Alta, Pérola do Abismo,
     Válvulas do Salão, Último Fôlego, Tentáculos do Salão, Selo da Tormenta e Disparo de Interrupção.
-    Os outros chefes trazem cinco mecânicas novas cada um: ficam de fora (`KNOWN_BOSSES`) até alguém
-    ensinar.
+    As dos outros três chefes (`throne_js/others.js`) vêm do cliente do jogo e só foram provadas no
+    motor dele, fora da tela: a 1ª luta com cada um é a prova de verdade.
   - **Desvio:** entre 16 direções e 6 distâncias, o ponto fora de todos os golpes na hora em que cada
     um cai; sem tempo, o Rolamento. As medidas do golpe valem o dobro do número no motor, e o servidor
-    cobra ~0,2 s antes da hora da marca. Dá a volta na arena, sempre no mesmo sentido, e a escada do
-    portão, embaixo, não conta como chão (dono: "fica preso na escada"; "a arena é circular").
+    cobra ~0,2 s antes da hora da marca. Dá a volta na arena, e a escada do portão, embaixo, não conta
+    como chão (dono: "fica preso na escada"; "a arena é circular"). Dois golpes fogem da regra, e eram
+    quase todas as quedas: o **Giro da Cauda** (380 em volta dele) pega de 0,2 a 0,4 s **depois** da
+    marca, e o 1º círculo do **Redemoinho** não machuca, só mostra onde o mar vai puxar (quem mata é o
+    do meio, 1,9 s depois). Cada posição também vale pelo espaço entre o chefe e a parede: encostado
+    nela o Rolamento (recarga de 3 s) não anda nem protege.
   - **O truque** ("Entrar sem as peças", ligado; dono: "sempre com esse truque"): a vida do chefe sai do
     Poder do herói na entrada e trava no primeiro dano (5 bi vestido, 107 milhões sem nada no Desafio
     2). Sem as peças, um dano; só desvia enquanto o jogo encolhe a vida dele no começo das mecânicas

@@ -648,9 +648,9 @@ async def test_the_throne_switch_and_its_choices(tmp_path: Path) -> None:
             await routines.set_flags(None, None, throne=True)
         with pytest.raises(KeeperOff):
             await routines.throne_now()
-        await routines.set_flags(None, None, throne_talent=0)
+        await routines.set_flags(None, None, status_slot=2)
         assert store.events(1)[0].message == (
-            "Talentos: no Trono, não troco; na caçada, 1. Status: 2"
+            "Talentos: no Trono, não troco; na caçada, não troco. Status: 2"
         )
         await routines.set_flags(None, None, throne_trick=False)
         assert not flags.flags.throne_trick

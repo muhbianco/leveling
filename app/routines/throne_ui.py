@@ -32,14 +32,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from app.market.ui import Page
 from app.routines.dungeon_ui import Result, _result
 
-# Os chefes cujas mecânicas o keeper sabe. Os outros chegam com o tempo (o 2º, no Desafio 5 do
-# Abyron) e trazem cinco mecânicas novas: ficam para quando o dono ensinar.
-KNOWN_BOSSES = ("Abyron",)
+# Os chefes cujas mecânicas o keeper sabe. Só o Abyron já foi visto na tela; os outros chegam com o
+# tempo (o 2º em 04/01), e as mecânicas deles vêm do cliente do jogo (`throne_js/others.js`).
+KNOWN_BOSSES = ("Abyron", "Tauron", "Zefira", "Voltrak")
 # Os golpes do Arqueiro que o truque usa: o que aumenta o dano, os pequenos (até os 50%), o que
 # passa dos 50% e o maior (logo depois do passo da vida). Sem eles (outra classe), a luta é normal.
 SKILLS: dict[str, Any] = {
@@ -55,6 +56,9 @@ SKILLS: dict[str, Any] = {
 }
 SLOT_TALENTS = "talents"
 SLOT_STATUS = "status"
+# Os scripts de muitos cliques (onze peças, a bolsa inteira): com a hel1 cheia passam dos 30 s dos
+# outros pedidos, e estourar no meio deles deixaria o herói sem parte das peças.
+LONG_S = 120.0
 
 _HELP = r"""
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -138,12 +142,16 @@ _PANEL = (
       const dock = [...document.querySelectorAll('button.slHudDockBtn')]
         .find((b) => b.dataset.cat === 'events');
       if (!dock) return 'sem_dock';
-      dock.click();
-      await sl(600);
-      const item = [...document.querySelectorAll('button.slHudDrawerItem')]
+      const item = () => [...document.querySelectorAll('button.slHudDrawerItem')]
         .filter(vis).find((b) => /^Trono da Tormenta/i.test(text(b)));
-      if (!item) return 'sem_trono';
-      item.click();
+      // A gaveta pode demorar, e o clique com ela aberta a fecha: espera, e clica de novo só se ela
+      // não veio (01/01: 0,6 s não bastou logo depois de mexer na bolsa).
+      for (let k = 0; k < 3 && !item(); k += 1) {
+        dock.click();
+        for (let i = 0; i < 12 && !item(); i += 1) await sl(150);
+      }
+      if (!item()) return 'sem_trono';
+      item().click();
     }
     for (let i = 0; i < 40 && !(panel() && panel().querySelector('.tnCard')); i += 1) await sl(250);
     if (!panel()) return 'sem_painel';
@@ -156,11 +164,22 @@ _PANEL = (
     const x = panel() && panel().querySelector('.slWinClose');
     if (x) x.click();
   };
+  // O grupo fica aberto na lista do jogo até alguém sair dele, e não há como fechá-lo.
+  const leaveGroup = async () => {
+    const b = panel() && [...panel().querySelectorAll('.tnGroup button')]
+      .find((x) => /^Sair do grupo$/i.test(text(x)) && !x.disabled);
+    if (!b) return false;
+    b.click();
+    const gone = () => !text(panel() && panel().querySelector('.tnCount'));
+    for (let i = 0; i < 20 && !gone(); i += 1) await sl(200);
+    return gone();
+  };
   const read = () => ({
     cards: [...panel().querySelectorAll('.tnCard')].map((c) => ({
       text: text(c),
       done: c.classList.contains('is-done') || /Vencido hoje/i.test(text(c)),
-      dark: c.classList.contains('is-dark'),
+      // Ainda não chegou (`is-dark`, `is-soon`) ou pede mais Desafios do anterior (`is-shut`).
+      dark: ['is-dark', 'is-shut', 'is-soon'].some((k) => c.classList.contains(k)),
     })),
     // "Normal, Desafio 2": o Desafio escolhido, entre as duas setas.
     stage: text(panel().querySelector('.tnStep b')),
@@ -182,12 +201,17 @@ READ_PANEL_JS = (
 )
 
 START_JS = (
-    "async ({boss}) => {"
+    "async ({boss, ours}) => {"
     + _PANEL
     + r"""
   const why = await openPanel();
   if (why) { closePanel(); return {ok: false, why}; }
-  const no = (code, detail) => { closePanel(); return {ok: false, why: code, detail}; };
+  // `note`: o grupo de agora foi o keeper que criou (ele sai dele no fim da viagem).
+  let made = !!ours;
+  const no = (code, detail) => {
+    closePanel();
+    return {ok: false, why: code, detail, note: made ? 'nosso' : ''};
+  };
   const card = () => [...panel().querySelectorAll('.tnCard')].find((c) => text(c).includes(boss));
   if (!card()) return no('sem_chefe');
   if (!card().classList.contains('on')) { card().click(); await sl(700); }
@@ -195,14 +219,22 @@ START_JS = (
   const next = panel().querySelector('.tnDot.is-next');
   if (next && !next.classList.contains('on')) { next.click(); await sl(500); }
   const go = () => panel() && panel().querySelector('.tnStart');
-  if (go() && /^Criar grupo$/i.test(text(go()))) {
+  const create = async () => {
+    if (!go() || !/^Criar grupo$/i.test(text(go()))) return;
+    made = true;
     go().click();
     for (let i = 0; i < 24 && !(go() && /^Começar a luta$/i.test(text(go()))); i += 1) {
       await sl(250);
     }
+  };
+  await create();
+  // Só sozinho: a vida do chefe acompanha o mais forte do grupo. Um estranho no grupo que o keeper
+  // criou (ele nasce aberto na lista): sai dele e cria outro. O que já tinha gente antes é do dono.
+  for (let k = 0; k < 3 && made && read().count > 1; k += 1) {
+    if (!(await leaveGroup())) return no('nao_saiu_do_grupo');
+    await create();
   }
   const {stage, count} = read();
-  // Só sozinho: o grupo com outros jogadores é do dono.
   if (count > 1) return no('grupo_com_outros', [String(count)]);
   if (!go() || !/^Começar a luta$/i.test(text(go()))) return no('sem_comecar', [text(go())]);
   if (go().disabled) return no('comecar_desligado');
@@ -214,10 +246,32 @@ START_JS = (
     go().click();
     for (let i = 0; i < 10 && !counting(); i += 1) await sl(200);
   }
-  if (counting()) return {ok: true, detail: [stage]};
+  if (counting()) return {ok: true, detail: [stage], note: made ? 'nosso' : ''};
   const said = [...document.querySelectorAll('.slToast-error')].find((t) => !old.has(t));
   if (said) return no('recusado', [text(said).slice(0, 120)]);
   return no('sem_contagem');
+}"""
+)
+
+# A contagem parou: alguém entrou no grupo (ou saiu dele) nos 10 s, e o botão voltou a "Começar".
+STALLED_JS = (
+    "async () => {"
+    + _HELP
+    + r"""
+  const b = document.querySelector('.slWin.slPanel-trono-tormenta .tnStart');
+  return !!b && vis(b) && !b.disabled && /^(Começar a luta|Criar grupo)$/i.test(text(b));
+}"""
+)
+
+LEAVE_GROUP_JS = (
+    "async () => {"
+    + _PANEL
+    + r"""
+  const why = await openPanel();
+  if (why) { closePanel(); return {ok: false, why}; }
+  const out = !text(panel().querySelector('.tnCount')) || await leaveGroup();
+  closePanel();
+  return out ? {ok: true} : {ok: false, why: 'nao_saiu_do_grupo'};
 }"""
 )
 
@@ -235,10 +289,26 @@ START_JS = (
 #   recarga), `vestir`, `estouro` (golpes pequenos até os 50%), `final` (o golpe grande e o resto).
 #   Se sobrar vida, `normal`: a luta comum. No plano `pelado`, depois da `espera` vem a `cozinha`:
 #   bate sem as peças até o fim.
-BRAIN_JS = r"""async ({plan, skills}) => {
+# As mecânicas dos outros três chefes (e as comuns que o Abyron não usa), jogadas pela entrada do
+# próprio jogo (`world.torreFx.art.mec`). Ainda não vistas na tela: provadas no motor do cliente,
+# 400 partidas de cada, de 60 a 4 quadros por segundo.
+OTHERS_JS = Path(__file__).with_name("throne_js").joinpath("others.js").read_text(encoding="utf-8")
+
+BRAIN_JS = r"""async ({plan, skills, keep}) => {
+  /*OTHERS*/
   const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const V = 1;
+  const V = 2;
+  // Sem o keeper olhando por este tempo, solta as teclas. Maior que o prazo de um pedido à página
+  // (30 s): com a hel1 cheia um deles pode estourar no meio da luta, e parar de desviar é cair.
+  const BEAT = 45000;
   const T = (window.__lvlThrone = window.__lvlThrone || {});
+  // O keeper voltou (pedido que estourou) e a luta é a mesma, com o script vivo: segue.
+  const html = document.documentElement;
+  if (keep && T.iv && T.v === V && T.fight && html.classList.contains('slTrono')
+      && T.fight === T.game.scene.getScene('world').torreFx.boss) {
+    T.beat = Date.now();
+    return {ok: true, why: 'segue'};
+  }
   T.plan = plan;
   T.skills = skills;
   // 'truque': entra sem as peças e veste na hora certa; 'pelado': sem elas até o fim; 'vestir': só
@@ -262,6 +332,11 @@ BRAIN_JS = r"""async ({plan, skills}) => {
   T.mecEnd = 0;
   T.dir = -1;
   T.spin = 0;
+  T.gap = 30;
+  T.tickAt = 0;
+  T.pull = null;
+  T.tail = null;
+  T.fight = 0;
   T.at = performance.now();
   if (!T.game) {
     const known = window.__lvlMine && window.__lvlMine.game;
@@ -303,6 +378,12 @@ BRAIN_JS = r"""async ({plan, skills}) => {
   const css = () => document.documentElement.classList;
 
   // --- teclado e ponteiro
+  // Com um campo de texto escolhido (o chat, deixado assim pela tela remota) o jogo não ouve as
+  // teclas.
+  const freeKeys = () => {
+    const on = document.activeElement;
+    if (on && /^(INPUT|TEXTAREA)$/.test(on.tagName)) on.blur();
+  };
   const KEYS = {w: 'KeyW', a: 'KeyA', s: 'KeyS', d: 'KeyD', i: 'KeyI', ' ': 'Space'};
   const key = (type, k) => window.dispatchEvent(new KeyboardEvent(type,
     {key: k, code: KEYS[k] || 'Digit' + k, bubbles: true, cancelable: true}));
@@ -332,10 +413,25 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     const el = document.elementFromPoint(p.x, p.y);
     return el && el.tagName === 'CANVAS' ? el : null;
   };
+  // A entrada do próprio jogo nas mecânicas: o que o toque no desenho chama.
+  const input = () => {
+    const fx = world().torreFx;
+    const en = fx && fx.art && fx.art.mec;
+    return en && en.live && typeof en.press === 'function' ? en : null;
+  };
+  const direct = (x, y) => {
+    const en = input();
+    if (!en) return false;
+    const v = en.view();
+    const at = [(x - v.x) * v.z, (y - v.y) * v.z];
+    if (!en.press(...at)) en.walk(...at); else en.lift();
+    return true;
+  };
   const touch = (x, y) => {
     const p = client(x, y);
     const el = canvasAt(p);
-    if (!el) return false;
+    // Um botão da tela bem em cima da peça (na tela menor da hel1, mais comum).
+    if (!el) return direct(x, y);
     fire(el, 'pointermove', p, false);
     fire(el, 'pointerdown', p, true);
     fire(el, 'mousedown', p, true);
@@ -399,6 +495,18 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     return false;
   };
 
+  // Andar até um lugar na mecânica. O toque que não tirou o herói do lugar (01/01: 16 s parado no
+  // Disparo de Interrupção, e a mecânica perdida) vai pela entrada do jogo.
+  const go = (me, x, y) => {
+    const S = T.m;
+    const last = S.going;
+    const still = last && Math.hypot(last.mx - me.x, last.my - me.y) < 3
+      && Math.hypot(last.x - x, last.y - y) < 30;
+    S.going = {x, y, mx: me.x, my: me.y, still: still ? last.still + 1 : 0};
+    if (S.going.still === 2) say('toque sem efeito');
+    if (S.going.still < 2 || !direct(x, y)) touch(x, y);
+  };
+
   // --- as mecânicas (estado `m`: {c: qual, f: entra/joga/fim, j: peças, certos, erros})
   const every = (name, ms) => {
     const S = T.m.t;
@@ -414,7 +522,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       const stone = m.j.p.find((p) => p.s === m.j.o[i]);
       if (!stone) return;
       if (Math.hypot(me.x - stone.x, me.y - stone.y) < 14) return;
-      if (every('go' + i, 450)) touch(stone.x, stone.y);
+      if (every('go' + i, 450)) go(me, stone.x, stone.y);
     },
     // `o[lugar]` = concha; a da pérola é `p`.
     perolas(m, tj, me, J, base) {
@@ -439,13 +547,18 @@ BRAIN_JS = r"""async ({plan, skills}) => {
         const p = spot(-Math.PI / 2);
         const el = canvasAt(p);
         if (!el) return;
-        S.drag = {v, el, g: -Math.PI / 2, p};
+        S.drag = {v, el, g: -Math.PI / 2, p, at: performance.now()};
         fire(el, 'pointermove', p, false);
         fire(el, 'pointerdown', p, true);
         fire(el, 'mousedown', p, true);
         return;
       }
-      for (let k = 0; k < 2; k += 1) {
+      // O giro segue o relógio, não o número de passos: em tela lenta ele atrasava, e a mecânica
+      // perdia o "perfeita". Em pedaços pequenos, que o jogo soma.
+      const now = performance.now();
+      const turns = Math.min(30, Math.max(1, Math.round((now - S.drag.at) / 15)));
+      S.drag.at = now;
+      for (let k = 0; k < turns; k += 1) {
         S.drag.g += v.s * 0.245;
         S.drag.p = spot(S.drag.g);
         fire(S.drag.el, 'pointermove', S.drag.p, true);
@@ -457,7 +570,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       const b = m.j.b;
       if (!b) return;
       if (b !== T.m.bubble) { T.m.bubble = b; T.m.t.ar = 0; }
-      if (every('ar', 450)) touch(b.x, b.y);
+      if (every('ar', 450)) go(me, b.x, b.y);
     },
     // Os que sobem (`s`) sem aliado preso (`al`).
     tentaculos(m, tj, me, J) {
@@ -478,17 +591,19 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       const p = m.j.p[m.j.a];
       if (!p || m.certos) return;
       const d = Math.hypot(me.x - p.x, me.y - p.y);
-      if (d > 20) { if (every('vai' + m.j.a, 350)) touch(p.x, p.y); return; }
+      if (d > 20) { if (every('vai' + m.j.a, 350)) go(me, p.x, p.y); return; }
       if (every('tiro', 300)) tap(' ');
     },
   };
+  const others = createPlayer(input);
   const mechanic = (mm) => {
     const ME = mm.ME;
     const m = ME.m();
     if (!m) return;
     if (!T.m || T.m.ref !== m) {
-      T.m = {ref: m, t: {}, c: m.c, known: !!MEC[m.c]};
-      say('mecanica ' + m.c + (MEC[m.c] ? '' : ' (desconhecida)'));
+      const known = !!MEC[m.c] || others.kinds.includes(m.c);
+      T.m = {ref: m, t: {}, c: m.c, known};
+      say('mecanica ' + m.c + (known ? '' : ' (desconhecida)'));
     }
     if (m.f === 'fim' && !T.m.end) {
       T.m.end = true;
@@ -497,6 +612,11 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       say('fim ' + m.c + ' ' + (g.ok || m.r ? 'certa' : 'errada') + (g.perf ? ' perfeita' : ''));
     }
     if (m.f !== 'joga' || !T.m.known) return;
+    if (!MEC[m.c]) {
+      others.tick();
+      if (others.err && !T.err) T.err = m.c + ': ' + others.err;
+      return;
+    }
     const fx = world().torreFx;
     MEC[m.c](m, ME.tj(), fx.art.mec.body || actorOf(world().entities.own), ME.J, mm.pos());
   };
@@ -505,50 +625,123 @@ BRAIN_JS = r"""async ({plan, skills}) => {
   // Medido na luta (01/01): as medidas do golpe valem `k` (2) vezes o número dele, e o servidor
   // cobra o golpe ~0,2 s antes da hora da marca (`EARLY`). Quem está rolando não leva.
   const R = 24, SPEED = 165, EARLY = 230;
-  const inside = (a, x, y, pad, k) => {
+  // Quanto falta para sair do golpe (0 = fora dele): dentro de um golpe grande, o caminho mais
+  // curto para fora vale mais, mesmo quando não dá para sair a tempo.
+  const depth = (a, x, y, pad, k) => {
     const f = a.f;
     const ray = (f.raio || 120) * k;
-    return a.centros.some((c) => {
+    let worst = 0;
+    for (const c of a.centros) {
       const dx = x - c.x, dy = y - c.y, d = Math.hypot(dx, dy);
+      let out = 0;
       if (f.tipo === 'cone') {
-        if (d >= ray + pad) return false;
-        if (d < pad + 8) return true;
-        let g = Math.abs(Math.atan2(dy, dx) - f.ang) % (2 * Math.PI);
-        if (g > Math.PI) g = 2 * Math.PI - g;
-        return g < f.arco / 2 + Math.atan2(pad, d);
-      }
-      if (f.tipo === 'linha') {
+        if (d < ray + pad) {
+          let g = Math.abs(Math.atan2(dy, dx) - f.ang) % (2 * Math.PI);
+          if (g > Math.PI) g = 2 * Math.PI - g;
+          const over = f.arco / 2 + Math.atan2(pad, d) - g;
+          if (d < pad + 8) out = pad + 8;
+          else if (over > 0) out = Math.min(ray + pad - d, d * over);
+        }
+      } else if (f.tipo === 'linha') {
         const u = dx * Math.cos(f.ang) + dy * Math.sin(f.ang);
         const v = Math.abs(-dx * Math.sin(f.ang) + dy * Math.cos(f.ang));
-        return u > -pad && u < ray + pad && v < (f.largura || 80) * k / 2 + pad;
-      }
-      return d < ray + pad;
-    });
+        const half = (f.largura || 80) * k / 2 + pad;
+        if (u > -pad && u < ray + pad && v < half) out = Math.min(half - v, ray + pad - u);
+      } else if (f.tipo === 'anel') {
+        const hole = ray * f.dentro - pad;
+        if (d < ray + pad && d > hole) out = Math.min(ray + pad - d, d - hole);
+      } else if (d < ray + pad) out = ray + pad - d;
+      if (out > worst) worst = out;
+    }
+    return worst;
   };
+  const inside = (a, x, y, pad, k) => depth(a, x, y, pad, k) > 0;
   T.inside = inside;
-  // Os golpes de agora: as marcas e o que segue ativo depois delas (o jato e as ondas).
+  // Os golpes de agora: as marcas e o que segue ativo depois delas (o jato, as ondas, a cauda e o
+  // redemoinho). `dt`: quanto falta para o golpe cobrar; `roll`: quanto falta para a hora de rolar.
+  // Dois golpes do Abyron não cobram na hora da marca (01/01: eram quase todas as quedas da luta):
+  // - Giro da Cauda (380 em volta dele, ~0,95 s de aviso): a cauda dá a volta depois da marca e
+  //   pega quem ela alcança, 0,2 a 0,4 s mais tarde. Dá tempo de sair andando, e o Rolamento feito
+  //   antes da marca acabava antes de ela chegar.
+  // - Redemoinho do Mar: o 1º círculo só mostra onde o mar vai puxar e não machuca; quem mata é o
+  //   do meio, 1,9 s depois, com a água puxando para ele. Rolar no 1º deixava sem Rolamento no 2º.
+  const LATE = 90;
+  // A volta da cauda dura ~0,7 s e pega cada lado numa hora (medido: 139, 249 e 355 ms depois da
+  // marca). Na bancada, sair do alcance logo no começo dela foi melhor que esperar a hora certa.
+  const TAIL_LATE = 130, TAIL_ROLL = 20, TAIL_LASTS = 760;
   const threats = (mo, bo) => {
     const k = mo.k || 2;
     const rel = mo.rel;
-    const out = (mo.FX.avisos || []).filter((a) => a.tImp > rel - 150)
-      .map((a) => ({dt: Math.max(0, a.tImp - rel - EARLY),
-        hit: (x, y, pad) => inside(a, x, y, pad, k)}));
+    const out = [];
+    const mark = (a, dt, roll, end) => out.push({dt: Math.max(0, dt), end: Math.max(0, end), roll,
+      deep: (x, y, pad) => depth(a, x, y, pad, k)});
+    const now = mo.b && mo.b.sk;
     const live = mo.GO.M && typeof mo.GO.M.estado === 'function' ? mo.GO.M.estado() : {};
+    T.pull = null;
+    for (const a of mo.FX.avisos || []) {
+      const left = a.tImp - rel;
+      if (left <= -150) continue;
+      if (now && now.a === a && now.c === 'redemoinho') {
+        const c = a.centros[0];
+        T.pull = {x: c.x, y: c.y, from: Math.max(0, left), R: 1.22 * (a.f.raio || 136) * k};
+        const last = left + 1900;
+        mark({f: {tipo: 'circulo', raio: 62}, centros: [c]}, last - EARLY, last - 100, last + LATE);
+      } else if (now && now.a === a && now.c === 'cauda') {
+        T.tail = {a, until: rel + left + TAIL_LASTS};
+        mark(a, left + TAIL_LATE, left + 200 - TAIL_ROLL, left + TAIL_LASTS);
+      } else {
+        // O golpe do meio do redemoinho cobra até 0,1 s depois da marca: rolar mais perto dela.
+        const last = live.giro && a.centros[0].x === live.giro.x && a.centros[0].y === live.giro.y;
+        mark(a, left - EARLY, last ? left - 100 : left - EARLY, left + LATE);
+      }
+    }
+    // A marca some quando a cauda começa a volta, e é aí que ela pega.
+    const tail = T.tail;
+    if (tail && !(mo.FX.avisos || []).includes(tail.a)) {
+      if (rel < tail.until && now && now.a === tail.a) mark(tail.a, 0, 0, tail.until - rel);
+      else T.tail = null;
+    }
+    const pool = live.giro;
+    if (pool && pool.ate > rel) T.pull = {x: pool.x, y: pool.y, from: 0, R: 332};
     const jet = live.jorro;
     if (jet && jet.ate > rel) {
-      const a = {f: {tipo: 'linha', raio: jet.R, ang: jet.ang, largura: 86}, centros: [bo]};
-      out.push({dt: 0, hit: (x, y, pad) => inside(a, x, y, pad, k)});
+      const f = {tipo: 'linha', raio: jet.R, ang: jet.ang, largura: 86};
+      mark({f, centros: [bo]}, 0, 0, jet.ate - rel);
     }
     for (const o of live.ondas || []) {
       const left = (o.R || 600) + 80 - Math.hypot(o.x - o.x0, o.y - o.y0);
-      const hit = (x, y, pad) => {
+      const deep = (x, y, pad) => {
         const u = (x - o.x) * o.ux + (y - o.y) * o.uy;
         const v = Math.abs(-(x - o.x) * o.uy + (y - o.y) * o.ux);
-        return u > -50 && u < left && v < (o.L || 132) / 2 + pad;
+        const half = (o.L || 132) / 2 + pad;
+        return u > -50 && u < left && v < half ? half - v : 0;
       };
-      out.push({dt: 250, hit});
+      out.push({dt: 250, end: 500, roll: 250, deep});
     }
     return out;
+  };
+  // Onde o herói estará daqui a `ms`, andando `dist` nesta direção, com o redemoinho puxando
+  // (medido: `PULL` por segundo no meio dele, menos na beira).
+  const PULL = 140;
+  const after = (me, ux, uy, dist, ms) => {
+    const q = T.pull;
+    if (!q || Math.hypot(me.x - q.x, me.y - q.y) > q.R + 220) {
+      const walk = Math.min(dist, SPEED * ms / 1000);
+      return [me.x + ux * walk, me.y + uy * walk];
+    }
+    let x = me.x, y = me.y, left = dist;
+    for (let t = 0; t < ms; t += 100) {
+      const dt = Math.min(100, ms - t) / 1000;
+      const go = Math.min(left, SPEED * dt);
+      x += ux * go; y += uy * go; left -= go;
+      const dx = q.x - x, dy = q.y - y, d = Math.hypot(dx, dy) || 1;
+      if (t >= q.from && d < q.R) {
+        const f = Math.min(d, PULL * (1 - 0.35 * d / q.R) * dt);
+        x += dx / d * f - dy / d * f * 0.55;
+        y += dy / d * f + dx / d * f * 0.45;
+      }
+    }
+    return [x, y];
   };
   // Onde dá para pisar: o mapa da arena do próprio jogo (quadrados de 32, '0' = livre), menos as
   // faixas estreitas. Dono, 01/01: "na parte mais baixa do mapa. tem um portao, e se vc desvia pra
@@ -589,9 +782,30 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     const vx = ux / ARENA.rx, vy = uy / ARENA.ry;
     return (px * vy - py * vx) / ((Math.hypot(px, py) * Math.hypot(vx, vy)) || 1);
   };
+  // Quanto cabe entre o chefe e a parede, passando por este ponto. A arena é baixa: acima e abaixo
+  // dele não há como sair da cauda (380), e contra a parede o Rolamento não anda nem protege (três
+  // quedas assim em 01/01). Quem está do lado apertado dá a volta antes do golpe.
+  const ROOM = 440;
+  const room = (x, y, bo) => {
+    const px = (bo.x - ARENA.x) / ARENA.rx, py = (bo.y - ARENA.y) / ARENA.ry;
+    const vx = (x - bo.x) / ARENA.rx, vy = (y - bo.y) / ARENA.ry;
+    const a = vx * vx + vy * vy, b = px * vx + py * vy, c = px * px + py * py - 1;
+    const q = b * b - a * c;
+    if (!a || q <= 0) return 0;
+    return Math.max(0, (Math.sqrt(q) - b) / a) * Math.hypot(x - bo.x, y - bo.y);
+  };
   const DIRS = [];
   for (let i = 0; i < 16; i += 1) DIRS.push([Math.cos(i * Math.PI / 8), Math.sin(i * Math.PI / 8)]);
-  const NEAR = 350, FAR = 430;
+  // A boa distância do chefe, por classe: quem bate de perto fica colado nele. Só desviando, sem
+  // bater, mais longe: a cauda (380) nem chega.
+  const reach = (away) => {
+    const w = world();
+    const info = typeof w.entities.info === 'function' ? w.entities.info(w.entities.own) : null;
+    const who = String((info && info.classId) || '');
+    if (/guerreiro|assassino/.test(who)) return away ? [300, 430] : [70, 150];
+    return away ? [400, 500] : [350, 430];
+  };
+  let NEAR = 350, FAR = 430;
   // O melhor ponto para estar quando cada golpe cair: fora de todos, perto, a boa distância.
   const choose = (me, bo, mo, list) => {
     const stuck = !free(mo, me.x, me.y);
@@ -599,10 +813,16 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     const cost = (ux, uy, dist) => {
       let s = 0;
       for (const a of list) {
-        const walk = Math.min(dist, SPEED * a.dt / 1000);
-        const x = me.x + ux * walk, y = me.y + uy * walk;
-        if (a.hit(x, y, R)) s += 1e4 - Math.min(a.dt, 2000) * 0.25;
-        else if (a.hit(x, y, R + 18)) s += 50;
+        // Do começo ao fim da janela em que ele cobra: só no começo, o herói entrava no círculo bem
+        // na hora do golpe.
+        let deep = 0, near = false;
+        for (const t of a.end - a.dt > 400 ? [a.dt, (a.dt + a.end) / 2, a.end] : [a.dt, a.end]) {
+          const [x, y] = after(me, ux, uy, dist, t);
+          deep = Math.max(deep, a.deep(x, y, R));
+          near = near || a.deep(x, y, R + 18) > 0;
+        }
+        if (deep) s += 1e4 - Math.min(a.dt, 2000) * 0.25 + Math.min(deep, 400) * 4;
+        else if (near) s += 50;
       }
       const x = me.x + ux * dist, y = me.y + uy * dist;
       for (let d = 32; d <= dist; d += 32) if (blocked(me.x + ux * d, me.y + uy * d)) s += 1500;
@@ -610,7 +830,8 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       for (const [ex, ey] of [[70, 0], [-70, 0], [0, 60], [0, -60]]) {
         if (!free(mo, x + ex, y + ey)) s += 22;
       }
-      s += Math.max(0, edge(x, y) - 0.75) * 500;
+      s += Math.max(0, edge(x, y) - 0.75) * 500 + Math.max(0, edge(x, y) - 0.9) * 4000;
+      s += Math.max(0, ROOM - room(x, y, bo)) * 0.8;
       if (dist) s += Math.max(0, -T.spin * turn(me.x, me.y, ux, uy)) * 110;
       const d = Math.hypot(x - bo.x, y - bo.y);
       if (d < NEAR) s += (NEAR - d) * 0.9;
@@ -620,7 +841,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     const here = cost(0, 0, 0);
     let best = {s: here, d: 0, i: -1};
     DIRS.forEach(([ux, uy], i) => {
-      for (const dist of [40, 80, 130, 190, 260, 340]) {
+      for (const dist of T.pull ? [60, 130, 220, 340, 460] : [40, 80, 130, 190, 260, 340]) {
         let s = cost(ux, uy, dist);
         if (i === T.dir) s -= 40;
         if (s < best.s) best = {s, d: dist, i};
@@ -628,10 +849,39 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     });
     return {best, here};
   };
-  const dodge = (me, bo, mo) => {
+  // O Rolamento anda ~110 em 0,5 s (recarga de 3 s), e quem rola não leva. Para o lado livre.
+  const rollReady = () => {
+    const b = document.querySelector('button.slHudRoll');
+    return !b || !b.classList.contains('slHudSkillOff');
+  };
+  const keysOf = ([ux, uy]) => {
+    const dirs = [];
+    if (ux > 0.38) dirs.push('d');
+    if (ux < -0.38) dirs.push('a');
+    if (uy > 0.38) dirs.push('s');
+    if (uy < -0.38) dirs.push('w');
+    return dirs;
+  };
+  const roll = (me, mo, list) => {
+    let best = null;
+    DIRS.forEach(([ux, uy], i) => {
+      let s = i === T.dir ? -40 : 0;
+      for (const d of [30, 60, 90, 120]) {
+        const x = me.x + ux * d, y = me.y + uy * d;
+        if (wall(mo, x, y) || edge(x, y) > 1) s += 1000;
+      }
+      for (const a of list) s += a.deep(me.x + ux * 110, me.y + uy * 110, R) * 2;
+      if (!best || s < best.s) best = {s, i};
+    });
+    T.dir = best.i;
+    press(keysOf(DIRS[best.i]));
+    tap(' ');
+  };
+  const dodge = (me, bo, mo, away) => {
+    [NEAR, FAR] = reach(away);
     const list = threats(mo, bo);
     const {best, here} = choose(me, bo, mo, list);
-    const danger = list.some((a) => a.hit(me.x, me.y, R));
+    const danger = list.some((a) => a.deep(me.x, me.y, R));
     const move = best.i >= 0 && (danger || here - best.s > (T.dir >= 0 ? 10 : 55));
     if (danger && !T.danger) T.stats.dodges += 1;
     T.danger = danger;
@@ -640,20 +890,16 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       const [ux, uy] = DIRS[best.i];
       const t = turn(me.x, me.y, ux, uy);
       if (Math.abs(t) > 0.4) T.spin = Math.sign(t);
-      const dirs = [];
-      if (ux > 0.38) dirs.push('d');
-      if (ux < -0.38) dirs.push('a');
-      if (uy > 0.38) dirs.push('s');
-      if (uy < -0.38) dirs.push('w');
-      press(dirs);
+      press(keysOf(DIRS[best.i]));
     }
     // Andando não sai a tempo: o Rolamento, para a hora do golpe cair no meio dele.
     const now = performance.now();
-    const late = list.filter((a) => a.dt < 200 && a.hit(me.x, me.y, 10));
-    if (late.length && now - (T.rollAt || 0) > 520) {
+    // (A recarga é de 3 s: gastar um quando dava para sair andando é ficar sem ele no próximo.)
+    const late = list.filter((a) => a.roll < 200 + T.gap / 2 && a.deep(me.x, me.y, 10));
+    if (late.length && best.s > 5000 && now - (T.rollAt || 0) > 520 && rollReady()) {
       T.rollAt = now;
       T.stats.rolls += 1;
-      tap(' ');
+      roll(me, mo, list);
     }
   };
 
@@ -668,6 +914,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
       cast(T.skills.buff);
       await sl(60);
       const panel = () => document.querySelector('.slPanel-inventory');
+      freeKeys();
       if (!panel()) tap('i');
       for (let i = 0; i < 30 && !panel(); i += 1) await sl(25);
       if (!panel()) { say('a bolsa nao abriu'); return false; }
@@ -705,7 +952,11 @@ BRAIN_JS = r"""async ({plan, skills}) => {
   };
 
   const tick = () => {
-    if (Date.now() - T.beat > 8000 || !css().contains('slTrono')) { stop(); return; }
+    const at = performance.now();
+    if (T.tickAt && at - T.tickAt < 1000) T.gap = T.gap * 0.8 + (at - T.tickAt) * 0.2;
+    T.tickAt = at;
+    if (Date.now() - T.beat > BEAT || !css().contains('slTrono')) { stop(); return; }
+    freeKeys();
     const w = world();
     const mo = motor();
     const me = w && actorOf(w.entities.own);
@@ -724,6 +975,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
         say('vida ' + million(bo.hp) + '/' + million(bo.maxHp));
       }
       T.boss = {hp: bo.hp, max: bo.maxHp};
+      T.fight = w.torreFx.boss;
     }
     if (playing) {
       // Uma mecânica no meio do estouro: ele recomeça depois dela, com a vida de agora.
@@ -762,7 +1014,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
           T.phase = 'cozinha';
           say('cozinhando com ' + million(bo.hp) + '/' + million(bo.maxHp));
         } else if (hud !== 'manual') setMode('manual');
-        dodge(me, bo, mo);
+        dodge(me, bo, mo, true);
         return;
       }
       const need = bo.hp < bo.maxHp * 0.495 ? bo.hp : bo.maxHp * 1.5;
@@ -778,7 +1030,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
         T.readyAt = now;
         say('pronto com ' + million(bo.hp) + '/' + million(bo.maxHp) + (risky ? ' (quedas)' : ''));
       } else if (hud !== (fits ? 'semi' : 'manual')) setMode(fits ? 'semi' : 'manual');
-      dodge(me, bo, mo);
+      dodge(me, bo, mo, !fits);
       return;
     }
     if (T.phase === 'cozinha') {
@@ -859,7 +1111,7 @@ BRAIN_JS = r"""async ({plan, skills}) => {
     try { tick(); } catch (e) { T.err = String(e && e.stack || e).slice(0, 300); }
   }, 30);
   return {ok: true, why: 'posto'};
-}"""
+}""".replace("/*OTHERS*/", OTHERS_JS)
 
 WATCH_JS = r"""() => {
   const T = window.__lvlThrone;
@@ -885,6 +1137,9 @@ _GEAR = r"""
   const panel = () => document.querySelector('.slWin.slPanel-inventory');
   const open = async () => {
     if (!panel()) {
+      // Com o chat escolhido (alguém escreveu pela tela remota) o jogo ignora a tecla da bolsa.
+      const on = document.activeElement;
+      if (on && /^(INPUT|TEXTAREA)$/.test(on.tagName)) on.blur();
       for (const t of ['keydown', 'keyup']) {
         window.dispatchEvent(new KeyboardEvent(t, {key: 'i', code: 'KeyI', bubbles: true}));
       }
@@ -1049,6 +1304,7 @@ GEAR_PIECE_JS = (
 )
 
 SLOT_JS = (
+    # `want` 0: só diz, em `note`, o número do que está ativo (o de antes da troca, nas outras).
     "async ({kind, want}) => {"
     + _HELP
     + r"""
@@ -1061,6 +1317,8 @@ SLOT_JS = (
     if (x) x.click();
   };
   if (!panel()) {
+    const field = document.activeElement;
+    if (field && /^(INPUT|TEXTAREA)$/.test(field.tagName)) field.blur();
     for (const t of ['keydown', 'keyup']) {
       window.dispatchEvent(new KeyboardEvent(t, {key: K.key, code: K.code, bubbles: true}));
     }
@@ -1071,6 +1329,10 @@ SLOT_JS = (
   const slot = () => [...panel().querySelectorAll(K.slot)]
     .find((b) => new RegExp('(ÁRVORE|STATUS) ' + want + '(?!\\d)', 'i').test(text(b)));
   const on = () => !!slot() && slot().getAttribute('aria-pressed') === 'true';
+  const pressed = [...panel().querySelectorAll(K.slot)]
+    .find((b) => b.getAttribute('aria-pressed') === 'true');
+  const note = (text(pressed).match(/(?:ÁRVORE|STATUS) (\d)/i) || [])[1] || '';
+  if (!want) { close(); return {ok: !!note, why: note ? '' : 'sem_slot', note}; }
   if (!slot()) { close(); return {ok: false, why: 'sem_slot'}; }
   if (on()) { close(); return {ok: true, why: 'ja_estava'}; }
   // Um slot vazio deixaria o herói sem talento (ou sem atributo) nenhum.
@@ -1085,7 +1347,7 @@ SLOT_JS = (
   const said = [...document.querySelectorAll('.slToast-error')].find((t) => !old.has(t));
   const ok = on();
   close();
-  return ok ? {ok: true, why: 'trocou'}
+  return ok ? {ok: true, why: 'trocou', note}
     : {ok: false, why: 'slot_nao_trocou', detail: said ? [text(said).slice(0, 120)] : []};
 }"""
 )
@@ -1106,7 +1368,7 @@ class Piece:
 class BossCard:
     text: str
     done: bool = False  # "Vencido hoje": o prêmio do dia já foi
-    dark: bool = False  # ainda não chegou
+    dark: bool = False  # ainda não chegou, ou fechado para o herói
 
 
 @dataclass(frozen=True, slots=True)
@@ -1170,11 +1432,23 @@ class ThroneUI:
         stage = str(raw.get("stage") or "") if isinstance(raw, dict) else ""
         return result, cards, stage
 
-    async def start(self, boss: str) -> Result:
-        return _result(await self._page.evaluate(START_JS, {"boss": boss}))
+    async def start(self, boss: str, ours: bool = False) -> Result:
+        """Cria o grupo (ou usa o de agora) e começa. `ours`: o de agora é do keeper. Na resposta,
+        `note` diz o mesmo do grupo que ficou."""
+        arg = {"boss": boss, "ours": ours}
+        return _result(await self._page.evaluate(START_JS, arg, wait_s=LONG_S))
 
-    async def brain(self, plan: str) -> Result:
-        return _result(await self._page.evaluate(BRAIN_JS, {"plan": plan, "skills": SKILLS}))
+    async def stalled(self) -> bool:
+        """A contagem dos 10 s parou sem entrar."""
+        return await self._page.evaluate(STALLED_JS) is True
+
+    async def leave_group(self) -> Result:
+        return _result(await self._page.evaluate(LEAVE_GROUP_JS, wait_s=LONG_S))
+
+    async def brain(self, plan: str, keep: bool = False) -> Result:
+        """Põe o script da luta. `keep`: se ele já está nesta mesma luta, só segue."""
+        arg = {"plan": plan, "skills": SKILLS, "keep": keep}
+        return _result(await self._page.evaluate(BRAIN_JS, arg))
 
     async def watch(self) -> FightView:
         raw = await self._page.evaluate(WATCH_JS)
@@ -1200,14 +1474,14 @@ class ThroneUI:
         return _result(await self._page.evaluate(CLOSE_END_JS))
 
     async def read_gear(self) -> tuple[Result, list[Piece]]:
-        raw = await self._page.evaluate(GEAR_READ_JS)
+        raw = await self._page.evaluate(GEAR_READ_JS, wait_s=LONG_S)
         result = _result(raw)
         items = raw.get("pieces") if isinstance(raw, dict) else None
         pieces = [p for item in items or [] if (p := read_piece(item)) is not None]
         return result, pieces
 
     async def gear_off(self) -> Result:
-        return _result(await self._page.evaluate(GEAR_OFF_JS))
+        return _result(await self._page.evaluate(GEAR_OFF_JS, wait_s=LONG_S))
 
     async def gear_best(self) -> Result:
         return _result(await self._page.evaluate(GEAR_BEST_JS))
@@ -1215,8 +1489,13 @@ class ThroneUI:
     async def gear_piece(self, piece: Piece) -> Result:
         arg = {"piece": {"slot": piece.slot, "name": piece.name, "rank": piece.rank,
                          "power": piece.power}}  # fmt: skip
-        return _result(await self._page.evaluate(GEAR_PIECE_JS, arg))
+        return _result(await self._page.evaluate(GEAR_PIECE_JS, arg, wait_s=LONG_S))
 
     async def slot(self, kind: str, want: int) -> Result:
         """Deixa a árvore de talentos (`SLOT_TALENTS`) ou o Status (`SLOT_STATUS`) `want` ativo."""
         return _result(await self._page.evaluate(SLOT_JS, {"kind": kind, "want": want}))
+
+    async def active_slot(self, kind: str) -> int:
+        """O número da árvore ou do Status de agora; 0 quando a tela não diz."""
+        note = (await self.slot(kind, 0)).note
+        return int(note) if note.isdigit() else 0

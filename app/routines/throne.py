@@ -27,7 +27,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -62,6 +62,7 @@ AFK = "o jogo perguntou se está aí (AFK): o robô não responde"
 VICTORY, DEFEAT = "vitória", "derrota"
 GEAR_MISSING = "faltou vestir uma peça"
 LOST_SIGHT = "a luta sumiu da tela"
+STALLED = "a contagem parou (alguém entrou no grupo, que nasce aberto)"
 # Finais em que outra tentativa em seguida não muda nada.
 STOP_CAUSES = frozenset({AFK, GEAR_MISSING, LOST_SIGHT})
 GATE_CHECK_S = 30.0
@@ -79,11 +80,20 @@ RETRY_S = 10 * 60.0
 MAX_TRIPS = 4
 # O jogo leva ~12 s do botão à arena (contagem de 10 s no meio).
 ENTER_WAIT_S = 75.0
+# Um estranho no grupo para a contagem: sai dele e começa outro, até tantas vezes. O botão volta a
+# "Começar" por um instante também quando ela acaba bem, daí esperar que ele fique.
+ENTER_TRIES = 3
+STALLED_S = 4.0
 # O relógio da luta é de 11 min; as mecânicas param o relógio.
 FIGHT_MAX_S = 20 * 60.0
 # A arena sumiu sem a tela do fim (o jogo caiu e voltou na cidade).
 GONE_S = 20.0
 POLL_S = 0.5
+# Com a hel1 cheia, um pedido à página pode estourar (30 s) no meio da luta. O script segue jogando
+# sozinho; só tantos seguidos dizem que a tela se foi.
+WATCH_MISSES = 4
+# A viagem interrompida com o herói no Trono ou sem as peças: volta a ela logo.
+RESUME_S = 2.0
 LEAVE_CONFIRM_S = 15.0
 RETURN_CONFIRM_S = 20.0
 # Peça que não voltou: tenta de novo a cada tanto, e avisa.
@@ -94,7 +104,16 @@ MAX_GEAR_TRIES = 6
 ACCESSORIES = frozenset({"COLAR", "ANEL", "BRINCO"})
 MEC_NAMES = {"mare": "Maré Alta", "perolas": "Pérola do Abismo", "valvulas": "Válvulas do Salão",
              "folego": "Último Fôlego", "tentaculos": "Tentáculos do Salão",
-             "selo": "Selo da Tormenta", "disparo": "Disparo de Interrupção"}  # fmt: skip
+             "selo": "Selo da Tormenta", "disparo": "Disparo de Interrupção",
+             "defesa": "Defesa Absoluta", "ponto": "Ponto Vulnerável", "ruptura": "Ruptura Arcana",
+             "purificacao": "Purificação Divina", "investida": "Investida do Trovão",
+             "tambor": "Tambor do Trovão", "fogueiras": "Fogueiras do Coliseu",
+             "correntes": "Correntes da Fera", "tourada": "Tourada",
+             "rochas": "Pedras da Arquibancada", "penas": "Penas do Vendaval",
+             "rosa": "Rosa dos Ventos", "aneis": "Voo dos Anéis", "miragem": "Miragem da Rainha",
+             "balanca": "Ilha na Balança", "circuito": "Circuito do Cristal",
+             "polaridade": "Polaridade", "corda": "Corda de Raio", "encaixe": "Disco Partido",
+             "pares": "Pares de Pedra"}  # fmt: skip
 PHASES = {"nu": "sem as peças, até o primeiro dano", "espera": "sem as peças, só desviando",
           "pronto": "esperando os golpes voltarem da recarga",
           "vestir": "vestindo as peças", "estouro": "gastando os golpes",
@@ -131,17 +150,20 @@ def day_of(ts: float) -> str:
     return brt_now(ts - RENEW_SLACK_S).date().isoformat()
 
 
-def next_boss(cards: list[BossCard]) -> tuple[str | None, str]:
-    """O chefe conhecido com prêmio hoje, ou por que não há."""
+def next_boss(cards: list[BossCard], skip: Sequence[str] = ()) -> tuple[str | None, str]:
+    """O chefe conhecido com prêmio hoje, na ordem da tela, ou por que não há. `skip`: os de que a
+    rotina já desistiu hoje."""
     done = False
-    for name in KNOWN_BOSSES:
-        for card in cards:
-            if name not in card.text:
-                continue
-            if card.done:
-                done = True
-            elif not card.dark:
-                return name, ""
+    for card in cards:
+        name = next((n for n in KNOWN_BOSSES if n in card.text), None)
+        if name is None or name in skip:
+            continue
+        if card.done:
+            done = True
+        elif not card.dark:
+            return name, ""
+    if done and skip:
+        return None, f"o prêmio de hoje já foi (do {', '.join(skip)}, desisti por hoje)"
     return None, "o prêmio de hoje já foi" if done else "nenhum chefe que eu conheça na tela"
 
 
@@ -199,7 +221,9 @@ class ThroneRunner:
         # A viagem em andamento (sobrevive a reinício): a conta dela e o que falta desfazer.
         self._trip_account: str | None = None
         self._pieces: list[Piece] = []  # tiradas e ainda não conferidas de volta
-        self._talents_out = False  # a árvore do chefe está ativa: falta a da caçada
+        self._talents_back = 0  # a árvore do chefe está ativa: o número da que volta (0 = nenhuma)
+        self._our_group = False  # o grupo de agora é nosso: sair dele no fim (fica aberto na lista)
+        self._fought = False  # a tentativa chegou à arena (não entrar não conta como derrota)
         self._gear_tries = 0
         self._gear_at = 0.0
 
@@ -293,7 +317,7 @@ class ThroneRunner:
         except (PlaywrightError, TimeoutError) as exc:
             self.active = False
             await self._set("erro", f"tela interrompida: {explain(type(exc).__name__)}")
-            return GATE_CHECK_S
+            return RESUME_S if self._trip_account is not None else GATE_CHECK_S
 
     def _base_gate(self) -> str | None:
         if self._settings.market_mode == "off":
@@ -318,7 +342,7 @@ class ThroneRunner:
         if entry is None or entry.get("day") != today:
             last = (entry or {}).get("last") or {}
             entry = {"day": today, "done": False, "tries": 0, "trips": 0, "next_at": 0.0,
-                     "last": last}  # fmt: skip
+                     "won": False, "skip": [], "last": last}  # fmt: skip
             self._days[self.state.account] = entry
         return entry
 
@@ -364,7 +388,7 @@ class ThroneRunner:
         if not opened.ok:
             await self._set("erro", f"tela do Trono: {explain(opened.why)}")
             return GATE_CHECK_S
-        boss, why = next_boss(cards)
+        boss, why = next_boss(cards, self._day()["skip"])
         if boss is None:
             self._now_until = None
             day = self._day()
@@ -372,6 +396,11 @@ class ThroneRunner:
             await self._write()
             await self._event(f"Trono: {why}")
             await self._set("esperando", f"{why}; renova à meia-noite")
+            return GATE_CHECK_S
+        # A tela do Trono levou segundos: as masmorras podem ter pego o herói nesse meio.
+        busy = self._busy_with()
+        if busy is not None:
+            await self._set("esperando", f"{busy}; o Trono espera")
             return GATE_CHECK_S
         self.active = True
         self.state.boss, self.state.stage = boss, stage
@@ -389,8 +418,11 @@ class ThroneRunner:
         won, cause = False, "sem luta"
         day = self._day()
         while day["tries"] < MAX_TRIES:
+            self._fought = False
             won, cause = await self._fight_once(boss, day["tries"])
-            if won or cause in STOP_CAUSES:
+            # Não entrar (um estranho no grupo, o jogo recusou) não é derrota: tentar de novo já dá
+            # no mesmo, e a viagem conta (`MAX_TRIPS`).
+            if won or not self._fought or cause in STOP_CAUSES:
                 break
             day["tries"] += 1
             await self._write()
@@ -429,9 +461,16 @@ class ThroneRunner:
         segue com os de agora, e o aviso diz."""
         flags = self._flags.flags
         await self._slot_to(SLOT_STATUS, flags.status_slot)
-        if flags.throne_talent and flags.throne_talent != flags.hunt_talent:
+        if not flags.throne_talent:
+            return
+        # Sem a árvore da caçada escolhida no painel, volta a que estava ativa.
+        back = flags.hunt_talent
+        if not back:
+            async with self._ui_lock:
+                back = await self._ui.active_slot(SLOT_TALENTS)
+        if back and back != flags.throne_talent:
             # Gravado antes do clique: uma queda entre os dois não deixa o herói na árvore errada.
-            self._talents_out = bool(flags.hunt_talent)
+            self._talents_back = back
             await self._write()
         await self._slot_to(SLOT_TALENTS, flags.throne_talent)
 
@@ -468,30 +507,54 @@ class ThroneRunner:
             return False, GEAR_MISSING
         await self._set("rodando", f"entrando na luta com o {boss} "
                         f"(tentativa {tries + 1} de {MAX_TRIES})")  # fmt: skip
-        async with self._ui_lock:
-            entered = await self._ui.start(boss)
-        if not entered.ok:
-            said = f" ({entered.detail[0]})" if entered.detail and entered.detail[0] else ""
-            return False, f"não entrei: {explain(entered.why)}{said}"
-        if entered.detail and entered.detail[0]:
-            self.state.stage = entered.detail[0]
-        if not await self._wait_throne():
-            return False, "a arena não abriu"
+        why = await self._enter(boss)
+        if why:
+            return False, f"não entrei: {why}"
+        self._fought = True
         return await self._watch(plan)
 
-    async def _wait_throne(self) -> bool:
+    async def _enter(self, boss: str) -> str:
+        """Cria o grupo, começa e espera a arena. "" = entrou; senão, por que não."""
+        why = ""
+        for _ in range(ENTER_TRIES):
+            async with self._ui_lock:
+                entered = await self._ui.start(boss, self._our_group)
+            self._our_group = bool(entered.note)
+            await self._write()
+            if not entered.ok:
+                said = f" ({entered.detail[0]})" if entered.detail and entered.detail[0] else ""
+                return f"{explain(entered.why)}{said}"
+            if entered.detail and entered.detail[0]:
+                self.state.stage = entered.detail[0]
+            why = await self._wait_throne()
+            if why != STALLED:
+                break
+        return why
+
+    async def _wait_throne(self) -> str:
         deadline = self._clock() + ENTER_WAIT_S
+        stalled: float | None = None
         while self._clock() < deadline:
             if (await self._ui.state()).in_throne:
-                return True
+                return ""
+            if not await self._ui.stalled():
+                stalled = None
+            elif stalled is None:
+                stalled = self._clock()
+            elif self._clock() - stalled >= STALLED_S:
+                return STALLED
             await self._sleep(POLL_S)
-        return False
+        return "a arena não abriu"
 
-    async def _watch(self, plan: str) -> tuple[bool, str]:
-        """Põe o script da luta na página e olha até o fim."""
+    async def _watch(self, plan: str, keep: bool = False) -> tuple[bool, str]:
+        """Põe o script da luta na página e olha até o fim. `keep`: se ele já está nesta luta, só
+        segue de onde está."""
         placed = Result(False, "sem_quadro")
         for _ in range(5):
-            placed = await self._ui.brain(plan)
+            try:
+                placed = await self._ui.brain(plan, keep)
+            except TimeoutError:
+                placed = Result(False, "TimeoutError")
             if placed.ok:
                 break
             await self._sleep(1.0)
@@ -500,12 +563,22 @@ class ThroneRunner:
         started = self._clock()
         gone: float | None = None
         view = FightView(False)
+        misses = 0
         while self._clock() - started < FIGHT_MAX_S:
-            now = await self._ui.watch()
+            try:
+                now = await self._ui.watch()
+                page = await self._ui.state()
+            except (PlaywrightError, TimeoutError) as exc:
+                misses += 1
+                if misses >= WATCH_MISSES:
+                    raise
+                logger.warning("throne: fight not seen (%s), still going", type(exc).__name__)
+                await self._sleep(1.0)
+                continue
+            misses = 0
             if now.ok:
                 view = now
                 await self._show(view)
-            page = await self._ui.state()
             if page.afk:
                 await self._ui.stop()
                 return False, AFK
@@ -561,12 +634,19 @@ class ThroneRunner:
         # de um chefe conhecido, ela manda para o seguinte.
         day["next_at"] = 0.0 if won else self._clock() + RETRY_S
         if won:
-            day["tries"] = 0
+            day.update(tries=0, trips=0, won=True)
         await self._write()
         # AFK não é derrota: a viagem espera o aviso sair, sem contar nada.
         lost = not won and cause != AFK
         if lost and (day["tries"] >= MAX_TRIES or day["trips"] >= MAX_TRIPS):
-            await self._give_up(cause, day)
+            if day["won"]:
+                # Outro chefe já caiu hoje: a chave serve, este é que não deu. Amanhã, de novo.
+                boss = self.state.boss
+                day.update(tries=0, trips=0, next_at=0.0, skip=[*day["skip"], boss])
+                await self._write()
+                await self._event(f"Trono: o {boss} não caiu hoje ({cause}); tento de novo amanhã")
+            else:
+                await self._give_up(cause, day)
         elif lost:
             await self._event(f"Trono: {cause}; tento de novo em {RETRY_S / 60:.0f} min")
         return await self._wrap_up(cause)
@@ -596,7 +676,7 @@ class ThroneRunner:
                 await self._ui.close_end()
         elif here.in_throne:
             await self._event("Trono: a luta estava em andamento; continuo nela")
-            won, cause = await self._watch("vestir" if self._pieces else "normal")
+            won, cause = await self._watch("vestir" if self._pieces else "normal", keep=True)
             return await self._finish(won, cause)
         return await self._wrap_up("viagem retomada")
 
@@ -607,11 +687,20 @@ class ThroneRunner:
             await self._set("parado", AFK)
             return GATE_CHECK_S
         dressed = await self._dress()
-        if self._talents_out:
+        if self._talents_back:
             # Uma tentativa por viagem: fora de Seul não adianta repetir, e o aviso já saiu.
-            await self._slot_to(SLOT_TALENTS, self._flags.flags.hunt_talent)
+            await self._slot_to(SLOT_TALENTS, self._talents_back)
             await self._slot_to(SLOT_STATUS, self._flags.flags.status_slot)
-            self._talents_out = False
+            self._talents_back = 0
+        if self._our_group:
+            # O grupo segue aberto na lista do jogo depois da luta: com um estranho nele, a de
+            # amanhã não começaria.
+            async with self._ui_lock:
+                left = await self._ui.leave_group()
+            if left.ok:
+                self._our_group = False
+            else:
+                logger.warning("throne: still in our group: %s", left.why)
         spot = self._spot
         self._trip_account = None
         if not dressed and not {p.slot for p in self._pieces} <= ACCESSORIES:
@@ -760,14 +849,15 @@ class ThroneRunner:
         old = s.account
         if self._pieces or self._trip_account is not None:
             self._days.setdefault(old, {})["pending"] = {
-                "pieces": [asdict(p) for p in self._pieces], "talents": self._talents_out,
+                "pieces": [asdict(p) for p in self._pieces], "talents": self._talents_back,
             }  # fmt: skip
         pending = self._days.get(key, {}).pop("pending", None) or {}
         s.account = key
         self._pieces = [p for raw in pending.get("pieces") or []
                         if (p := read_piece(raw)) is not None]  # fmt: skip
-        self._talents_out = pending.get("talents") is True
-        self._trip_account = key if self._pieces or self._talents_out else None
+        self._talents_back = _tree(pending.get("talents"))
+        self._our_group = False
+        self._trip_account = key if self._pieces or self._talents_back else None
         s.missing = [p.name for p in self._pieces]
         self._gear_tries, self._gear_at = 0, 0.0
         self.active, self._now_until = False, None
@@ -796,7 +886,8 @@ class ThroneRunner:
         self._pieces = [p for item in raw.get("pieces") or []
                         if (p := read_piece(item)) is not None]  # fmt: skip
         self.state.missing = [p.name for p in self._pieces]
-        self._talents_out = raw.get("talents_out") is True
+        self._talents_back = _tree(raw.get("talents_back"))
+        self._our_group = raw.get("our_group") is True
         until = raw.get("now_until")
         if isinstance(until, int | float) and until > self._clock():
             self._now_until = float(until)
@@ -812,7 +903,8 @@ class ThroneRunner:
             return
         data = {"account": self.state.account, "accounts": self._days, "boss": self.state.boss,
                 "trip_account": self._trip_account,
-                "pieces": [asdict(p) for p in self._pieces], "talents_out": self._talents_out,
+                "pieces": [asdict(p) for p in self._pieces], "talents_back": self._talents_back,
+                "our_group": self._our_group,
                 "now_until": self._now_until,
                 "spot": asdict(self._spot) if self._spot else None}  # fmt: skip
         await asyncio.to_thread(write_json_atomic, self._path, data)
@@ -842,10 +934,15 @@ class ThroneRunner:
         return out
 
 
+def _tree(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
 def _day_entry(raw: dict[str, Any]) -> dict[str, Any]:
     tries, trips, next_at = raw.get("tries"), raw.get("trips"), raw.get("next_at")
     out = {"day": str(raw.get("day") or ""), "done": raw.get("done") is True,
-           "why": str(raw.get("why") or ""),
+           "why": str(raw.get("why") or ""), "won": raw.get("won") is True,
+           "skip": [str(b) for b in raw.get("skip") or [] if b in KNOWN_BOSSES],
            "tries": tries if isinstance(tries, int) else 0,
            "trips": trips if isinstance(trips, int) else 0,
            "next_at": float(next_at) if isinstance(next_at, int | float) else 0.0,

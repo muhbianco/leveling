@@ -19,7 +19,7 @@ from app.market.feed import MarketFeed
 from app.policy import Phase
 from app.routines import dungeon_ui as dui
 from app.routines import throne_ui as tui
-from app.routines.flags import FlagStore
+from app.routines.flags import OWNER_BUILDS, FlagStore
 from app.routines.throne import (
     AFK,
     MAX_TRIES,
@@ -86,8 +86,16 @@ class Game:
     off_why: str = ""
     dress_in_fight: bool = True
     veil: str = ""  # a janela que o jogo abriu por cima
-    crash_at: float | None = None  # a tela quebra neste instante da luta
+    crash_at: float | None = None  # a tela quebra neste instante da luta (e segue quebrada)
+    crashing: int = 0
+    bosses: tuple[str, ...] = ("Abyron",)
+    beaten: set[str] = field(default_factory=set)
+    boss: str = "Abyron"
     vanish: bool = False  # a luta some da tela sem o fim
+    strangers: int = 0  # quantas contagens um estranho para, entrando no grupo
+    group: str = ""  # "nosso", "do dono" ou "" (sem grupo)
+    stalled: bool = False
+    hiccups: int = 0  # pedidos à página que estouram no meio da luta
     started_at: float | None = None
     ended: bool = False
     won: bool = False
@@ -106,7 +114,8 @@ class Game:
             self.ended = True
             self.won = self.results.pop(0) if self.results else True
             if self.won:
-                self.done_today = True
+                self.beaten.add(self.boss)
+                self.done_today = self.beaten >= set(self.bosses)
         return True
 
     def wear(self, slot: str, item: tuple[str, str, str]) -> None:
@@ -115,7 +124,7 @@ class Game:
         self.bag.remove(item)
         self.worn[slot] = item
 
-    async def evaluate(self, script: str, arg: Any = None) -> Any:
+    async def evaluate(self, script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         inside = self.fighting()
         if script == dui.STATE_JS:
             return {"afk": self.afk, "modals": [], "hud": "", "arena": False, "inDg": False,
@@ -149,28 +158,50 @@ class Game:
                     "skills": self.skills}  # fmt: skip
         if script == tui.READ_PANEL_JS:
             self.calls.append("panel")
-            text = "1 Abyron Normal, Desafio 2" + (" Vencido hoje" if self.done_today else "")
-            cards = [{"text": text, "done": self.done_today, "dark": self.dark},
-                     {"text": "2 ??? Chega em 3 dias", "done": False, "dark": True}]  # fmt: skip
+            cards = [{"text": f"{i} {b} Normal, Desafio 2", "dark": self.dark,
+                      "done": self.done_today or b in self.beaten}
+                     for i, b in enumerate(self.bosses, 1)]  # fmt: skip
+            cards.append({"text": "2 ??? Chega em 3 dias", "done": False, "dark": True})
             return {"ok": True, "stage": "Normal, Desafio 2", "count": 0, "cards": cards}
         if script == tui.START_JS:
-            assert arg == {"boss": "Abyron"}
+            assert arg["boss"] in self.bosses and arg["ours"] is (self.group == "nosso")
             if self.start_why:
                 return {"ok": False, "why": self.start_why}
             self.calls.append("start")
+            self.group = self.group or "nosso"
+            note = "nosso" if self.group == "nosso" else ""
+            self.stalled = self.strangers > 0
+            if self.stalled:
+                self.strangers -= 1
+                return {"ok": True, "detail": ["Normal, Desafio 2"], "note": note}
+            self.boss = arg["boss"]
             self.started_at, self.ended = self.clock.now, False
             self.worn_at_start.append(len(self.worn))
             self.talents_at_start.append(self.talents)
-            return {"ok": True, "detail": ["Normal, Desafio 2"]}
+            return {"ok": True, "detail": ["Normal, Desafio 2"], "note": note}
+        if script == tui.STALLED_JS:
+            return self.stalled
+        if script == tui.LEAVE_GROUP_JS:
+            self.calls.append("leave-group")
+            self.group = ""
+            return {"ok": True}
         if script == tui.BRAIN_JS:
-            self.plans.append(arg["plan"])
+            self.plans.append(arg["plan"] + (" (segue)" if arg["keep"] else ""))
             return {"ok": True}
         if script == tui.WATCH_JS:
             took = 0.0 if self.started_at is None else self.clock.now - self.started_at
+            if self.hiccups and took > 10:
+                self.hiccups -= 1
+                self.clock.now += 5
+                raise TimeoutError
             if self.crash_at is not None and took >= self.crash_at:
-                self.crash_at = None
+                if self.crash_at >= 0:
+                    self.crash_at, self.crashing = -1.0, 4
+                self.crashing -= 1
+                if not self.crashing:
+                    self.crash_at = None
                 raise PlaywrightError("Target closed")
-            bare = bool(self.plans) and self.plans[-1] in ("truque", "vestir")
+            bare = bool(self.plans) and self.plans[-1].split()[0] in ("truque", "vestir")
             if bare and self.dress_in_fight and took > 20:
                 for slot in COMBAT - set(self.worn):
                     self.wear(slot, GEAR[slot])
@@ -213,10 +244,12 @@ class Game:
             self.wear(piece["slot"], item)
             return {"ok": True}
         if script == tui.SLOT_JS:
-            if not self.seoul:
+            if not self.seoul and arg["want"]:
                 return {"ok": False, "why": "slot_nao_trocou", "detail": ["Só em Seul."]}
             name = "talents" if arg["kind"] == tui.SLOT_TALENTS else "status"
             was = getattr(self, name)
+            if not arg["want"]:
+                return {"ok": True, "note": str(was)}
             setattr(self, name, arg["want"])
             self.calls.append(f"{name}:{arg['want']}")
             return {"ok": True, "why": "ja_estava" if was == arg["want"] else "trocou"}
@@ -254,7 +287,7 @@ def build(
     path.mkdir(parents=True, exist_ok=True)
     store = StateStore(path / "state.json")
     (path / "routines.json").write_text(flags, encoding="utf-8")
-    store_flags = FlagStore(path / "routines.json")
+    store_flags = FlagStore(path / "routines.json", builds=OWNER_BUILDS)
     store_flags.load()
     busy: list[str | None] = [None]
 
@@ -336,7 +369,7 @@ async def test_the_next_day_fights_again(make: Any) -> None:
     await w.runner.tick()
     await w.runner.tick()
     w.clock.now += 5 * 3600
-    w.game.done_today = False
+    w.game.beaten, w.game.done_today = set(), False
     await w.runner.tick()
     assert w.game.calls.count("start") == 2
 
@@ -429,12 +462,12 @@ async def test_the_pieces_are_on_file_before_they_come_off(make: Any) -> None:
     w = make()
     real = w.game.evaluate
 
-    async def spy(script: str, arg: Any = None) -> Any:
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
         if script == tui.GEAR_OFF_JS:
             assert {p["slot"] for p in saved(w)["pieces"]} == set(GEAR)
             assert saved(w)["trip_account"] is not None
         if script == tui.SLOT_JS and arg == {"kind": tui.SLOT_TALENTS, "want": 2}:
-            assert saved(w)["talents_out"] is True
+            assert saved(w)["talents_back"] == 1
         return await real(script, arg)
 
     w.game.evaluate = spy
@@ -464,7 +497,8 @@ async def test_a_restart_inside_the_arena_goes_on_with_the_fight(make: Any) -> N
     await w.runner.tick()
     again = build(w.dir, game=w.game)
     await again.runner.tick()
-    assert w.game.plans == ["truque", "vestir"] and w.game.calls.count("start") == 1
+    # Se o script ainda está vivo na página, ele só segue; senão, veste.
+    assert w.game.plans == ["truque", "vestir (segue)"] and w.game.calls.count("start") == 1
     assert w.game.worn == GEAR and any("venci" in e for e in events(again))
 
 
@@ -536,6 +570,83 @@ async def test_a_refused_entry_says_why(make: Any) -> None:
     await w.runner.tick()
     assert w.game.worn == GEAR and w.game.hunting == "op-7"
     assert any("só luta sozinho" in e for e in events(w))
+    # Não entrar não é perder: uma vez por viagem, e a chave segue ligada.
+    assert sum("última tentativa" in e for e in events(w)) == 0 and w.flags.flags.throne
+    assert "tento de novo às" in (await settled(w))
+
+
+async def test_a_stranger_in_the_open_group_never_stops_the_trip(make: Any) -> None:
+    # O grupo nasce aberto na lista do jogo: quem entra nos 10 s para a contagem.
+    w = make(strangers=2)
+    await w.runner.tick()
+    g = w.game
+    assert g.calls.count("start") == 3 and any("venci" in e for e in events(w))
+    # E no fim ele sai do grupo: aberto, teria um estranho amanhã.
+    assert g.calls.count("leave-group") == 1 and g.group == ""
+    assert saved(w)["our_group"] is False
+    w = make(strangers=9)
+    await w.runner.tick()
+    assert any("a contagem parou" in e for e in events(w)) and w.game.group == ""
+    assert w.game.worn == GEAR and w.game.hunting == "op-7" and w.flags.flags.throne
+
+
+async def test_the_owners_group_is_left_alone(make: Any) -> None:
+    w = make(group="do dono")
+    await w.runner.tick()
+    assert any("venci" in e for e in events(w))
+    assert "leave-group" not in w.game.calls and w.game.group == "do dono"
+
+
+async def test_a_slow_page_does_not_end_the_fight(make: Any) -> None:
+    # A hel1 cheia: três pedidos seguidos estouram, e o script segue lutando sozinho.
+    w = make(hiccups=3)
+    await w.runner.tick()
+    assert w.game.plans == ["truque"] and any("venci" in e for e in events(w))
+
+
+async def test_another_routine_took_the_hero_meanwhile(make: Any) -> None:
+    w = make()
+    real = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == tui.READ_PANEL_JS:
+            w.busy[0] = "masmorras gastando chaves"
+        return await real(script, arg)
+
+    w.game.evaluate = spy
+    await w.runner.tick()
+    assert w.game.hunting == "op-7" and not w.runner.active
+    assert w.runner.state.reason == "masmorras gastando chaves; o Trono espera"
+
+
+async def test_the_next_boss_is_fought_after_the_first(make: Any) -> None:
+    w = make(bosses=("Abyron", "Zefira"))
+    await w.runner.tick()
+    await w.runner.tick()
+    assert w.game.beaten == {"Abyron", "Zefira"}
+    await w.runner.tick()
+    assert w.runner.status()["done_today"] is True
+
+
+async def test_a_new_boss_that_does_not_fall_never_switches_the_routine_off(make: Any) -> None:
+    w = make(bosses=("Abyron", "Zefira"), results=[True, False, False, False])
+    await w.runner.tick()
+    await w.runner.tick()
+    assert w.flags.flags.throne and any("Zefira não caiu hoje" in e for e in events(w))
+    await w.runner.tick()
+    assert "desisti por hoje" in w.runner.state.reason and w.game.calls.count("start") == 4
+    # Amanhã, os dois de novo.
+    w.clock.now += 5 * 3600
+    w.game.beaten, w.game.done_today = set(), False
+    await w.runner.tick()
+    await w.runner.tick()
+    assert w.game.calls.count("start") == 6
+
+
+async def test_without_a_hunt_tree_chosen_the_one_before_comes_back(make: Any) -> None:
+    w = make(flags='{"throne": true, "throne_talent": 2, "hunt_talent": 0, "status_slot": 0}')
+    await w.runner.tick()
+    assert w.game.talents_at_start == [2] and w.game.talents == 1
 
 
 async def test_fight_now(make: Any) -> None:

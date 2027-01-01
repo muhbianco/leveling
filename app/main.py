@@ -34,7 +34,7 @@ from app.market.study import MarketStudy
 from app.oidc import OidcClient
 from app.routines.cards import CardRunner
 from app.routines.dungeons import DungeonRunner
-from app.routines.flags import FlagStore
+from app.routines.flags import OWNER_BUILDS, FlagStore
 from app.routines.manager import Routines
 from app.routines.mine import MineRunner
 from app.routines.throne import ThroneRunner
@@ -140,7 +140,8 @@ def runtime_factory(
         runtime = SlotRuntime(record, store, supervisor, driver, vnc_port, display, task)
         if feed is not None:
             ledger = await asyncio.to_thread(Ledger.open, slot_dir / "market.db")
-            flags = FlagStore(slot_dir / "routines.json")
+            flags = FlagStore(slot_dir / "routines.json",
+                              builds=OWNER_BUILDS if has_market else (0, 0, 0))  # fmt: skip
             await asyncio.to_thread(flags.load)
             ui_lock = asyncio.Lock()
             # Cérebro (F5): regras de janela e ajustes em vigor, os mesmos para as duas rotinas.

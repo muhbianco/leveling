@@ -24,6 +24,11 @@ RESUMABLE = ("market", "materials", "dungeons", "mine", "mine_blue", "mine_gold"
              "throne", "brain", "brain_auto")  # fmt: skip
 
 
+# Árvore no Trono, árvore na caçada e Status (01/01, dono: "pra hunt uso talento tree 1. pra esse
+# boss, vamos usar talento tree 2. status é sempre o 2").
+OWNER_BUILDS = (2, 1, 2)
+
+
 @dataclass(frozen=True, slots=True)
 class Flags:
     market: bool = False
@@ -81,11 +86,11 @@ class Flags:
     # `throne_trick`: entra sem as peças e veste no meio (dono: "sempre com esse truque").
     throne: bool = False
     throne_trick: bool = True
-    # Talentos e Status (01/01, dono: "pra hunt uso talento tree 1. pra esse boss, vamos usar
-    # talento tree 2. status é sempre o 2"): 1, 2 ou 0 = não trocar.
-    throne_talent: int = 2
-    hunt_talent: int = 1
-    status_slot: int = 2
+    # Talentos e Status: 1, 2 ou 0 = não trocar. O padrão da vaga do dono é `OWNER_BUILDS`; nas
+    # outras é não trocar nada: as árvores dele não são as delas.
+    throne_talent: int = 0
+    hunt_talent: int = 0
+    status_slot: int = 0
     # O que estava ligado quando o keeper desligou (dono, 20/12: "quando a gente religar a flag
     # central. é faça as flags religarem como estavam antes de desligar"): nomes de `RESUMABLE`.
     resume: tuple[str, ...] = ()
@@ -157,10 +162,12 @@ def _hour(value: object) -> int:
 
 
 class FlagStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, builds: tuple[int, int, int] = (0, 0, 0)) -> None:
+        """`builds`: a árvore no Trono, a da caçada e o Status de quem nunca escolheu no painel."""
         self._path = path
         self._lock = asyncio.Lock()
-        self.flags = Flags()
+        self._builds = builds
+        self.flags = Flags(throne_talent=builds[0], hunt_talent=builds[1], status_slot=builds[2])
 
     def load(self) -> None:
         try:
@@ -196,9 +203,9 @@ class FlagStore:
                 materials=raw.get("materials") is True,
                 throne=raw.get("throne") is True,
                 throne_trick=raw.get("throne_trick") is not False,
-                throne_talent=_build_slot(raw.get("throne_talent"), 2),
-                hunt_talent=_build_slot(raw.get("hunt_talent"), 1),
-                status_slot=_build_slot(raw.get("status_slot"), 2),
+                throne_talent=_build_slot(raw.get("throne_talent"), self._builds[0]),
+                hunt_talent=_build_slot(raw.get("hunt_talent"), self._builds[1]),
+                status_slot=_build_slot(raw.get("status_slot"), self._builds[2]),
                 resume=_resume(raw.get("resume")),
             )
 
@@ -259,13 +266,13 @@ class FlagStore:
                 throne_trick=current.throne_trick if throne_trick is None else throne_trick,
                 throne_talent=current.throne_talent
                 if throne_talent is None
-                else _build_slot(throne_talent, 2),
+                else _build_slot(throne_talent, self._builds[0]),
                 hunt_talent=current.hunt_talent
                 if hunt_talent is None
-                else _build_slot(hunt_talent, 1),
+                else _build_slot(hunt_talent, self._builds[1]),
                 status_slot=current.status_slot
                 if status_slot is None
-                else _build_slot(status_slot, 2),
+                else _build_slot(status_slot, self._builds[2]),
                 resume=current.resume if resume is None else _resume(resume),
             )
             if updated != current:

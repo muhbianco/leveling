@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from app.routines.flags import FlagStore
+from app.routines.flags import OWNER_BUILDS, FlagStore
 
 
 async def test_flags_start_off_and_survive_a_restart(tmp_path: Path) -> None:
@@ -85,8 +85,22 @@ def test_the_throne_choices_survive_a_strange_file(tmp_path: Path) -> None:
     path = tmp_path / "routines.json"
     path.write_text(json.dumps({"throne": True, "throne_talent": 9, "hunt_talent": "1",
                                 "status_slot": 0}), encoding="utf-8")  # fmt: skip
-    store = FlagStore(path)
+    store = FlagStore(path, builds=OWNER_BUILDS)
     store.load()
     flags = store.flags
     assert flags.throne and flags.throne_trick  # o truque vem ligado (dono, 01/01)
     assert (flags.throne_talent, flags.hunt_talent, flags.status_slot) == (2, 1, 0)
+
+
+def test_only_the_owners_slot_starts_with_his_trees(tmp_path: Path) -> None:
+    # As árvores 2 e 1 e o Status 2 são do dono: nas outras vagas nada troca até alguém escolher.
+    def builds(store: FlagStore) -> tuple[int, int, int]:
+        store.load()
+        return store.flags.throne_talent, store.flags.hunt_talent, store.flags.status_slot
+
+    path = tmp_path / "routines.json"
+    assert builds(FlagStore(path, builds=OWNER_BUILDS)) == (2, 1, 2)
+    assert builds(FlagStore(path)) == (0, 0, 0)
+    path.write_text(json.dumps({"throne": True}), encoding="utf-8")
+    assert builds(FlagStore(path, builds=OWNER_BUILDS)) == (2, 1, 2)
+    assert builds(FlagStore(path)) == (0, 0, 0)

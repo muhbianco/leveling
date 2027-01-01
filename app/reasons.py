@@ -52,6 +52,7 @@ TEXTS: dict[str, str] = {
     "sem_chefes": "os chefes do Trono não apareceram",
     "sem_chefe": "o chefe do Trono não apareceu",
     "grupo_com_outros": "o grupo do Trono tem outros jogadores, e o keeper só luta sozinho",
+    "nao_saiu_do_grupo": "não consegui sair do grupo em que um estranho entrou",
     "sem_comecar": "o botão Começar a luta não apareceu",
     "sem_contagem": "o jogo não começou a contagem da luta",
     "comecar_desligado": "o jogo deixou o botão Começar a luta desligado",

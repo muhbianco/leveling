@@ -68,6 +68,28 @@ def test_start_clicks_again_until_the_countdown(tmp_path: Path, deaf: int, why: 
     assert out["r"].get("why", "") == why and out["more"] is (not why)
 
 
+def test_a_stranger_in_our_group_is_left_behind(tmp_path: Path) -> None:
+    # O grupo nasce aberto: alguém entrou no que o keeper criou. Sai dele e começa outro.
+    more = """
+      start.replace('Começar a luta'); count.replace('2/5');
+      const out = btn('.slBtn', 'Sair do grupo', () => {
+        log.push('saiu'); start.replace('Criar grupo'); count.replace('');
+      });
+      panel.append(el('div.tnGroup', out));
+    """
+    script = tui.START_JS.replace("includes(boss)", "includes(boss.toUpperCase())")
+    out = throne(tmp_path, script, {"boss": "Abyron", "ours": True}, more=more)
+    assert out["log"] == ["saiu", "Criar grupo", "Começar a luta"] and out["more"]
+    assert out["r"]["note"] == "nosso"
+    out = throne(tmp_path, tui.LEAVE_GROUP_JS, {}, more=more)
+    assert out["r"]["ok"] and out["log"] == ["saiu"]
+
+
+def test_the_countdown_that_stopped_is_seen(tmp_path: Path) -> None:
+    assert throne(tmp_path, tui.STALLED_JS, {}, more="start.replace('Cancelar');\n")["r"] is False
+    assert throne(tmp_path, tui.STALLED_JS, {}, more="start.replace('Começar a luta');\n")["r"]
+
+
 def test_start_refuses_a_group_with_other_players(tmp_path: Path) -> None:
     more = "start.replace('Começar a luta'); count.replace('3/5');\n"
     script = tui.START_JS.replace("includes(boss)", "includes(boss.toUpperCase())")
@@ -108,6 +130,12 @@ def test_the_talent_tree_by_its_number(
     out = on_screen(tmp_path, dom, tui.SLOT_JS, {"kind": "talents", "want": want})
     assert out["r"]["why"] == why and out["log"] == clicked
     assert out["r"]["ok"] is (why in ("ja_estava", "trocou"))
+
+
+def test_the_active_tree_is_read_without_touching_it(tmp_path: Path) -> None:
+    dom = "const POINTS = '815 pontos', REFUSE = false;\n" + _TREES
+    out = on_screen(tmp_path, dom, tui.SLOT_JS, {"kind": "talents", "want": 0})
+    assert out["r"]["ok"] and out["r"]["note"] == "1" and out["log"] == []
 
 
 def test_the_windows_on_top_close_and_afk_is_left_alone(tmp_path: Path) -> None:
@@ -428,7 +456,8 @@ def test_it_dodges_in_circles(tmp_path: Path) -> None:
       await go(15000, strike);
       console.log(JSON.stringify({worst, turns}));
     """)  # fmt: skip
-    assert out["worst"] < 1.0 and out["turns"] <= 4
+    # Longe da parede vale mais que a volta sempre para o mesmo lado (encurralado, ele caía).
+    assert out["worst"] < 0.9 and out["turns"] <= 7
 
 
 def test_the_keys_are_released_when_the_keeper_goes_away(tmp_path: Path) -> None:
@@ -437,9 +466,11 @@ def test_the_keys_are_released_when_the_keeper_goes_away(tmp_path: Path) -> None
       await go(300);
       const during = held.size;
       now += 9000; loop();
-      console.log(JSON.stringify({during, after: held.size}));
+      const slow = held.size;  // um pedido de 30 s que estourou não solta
+      now += 40000; loop();
+      console.log(JSON.stringify({during, slow, after: held.size}));
     """)  # fmt: skip
-    assert out["during"] > 0 and out["after"] == 0
+    assert out["during"] > 0 and out["slow"] > 0 and out["after"] == 0
 
 
 def test_the_mechanics_touch_the_right_piece(tmp_path: Path) -> None:
@@ -511,11 +542,154 @@ def test_the_valves_turn_to_their_side(tmp_path: Path) -> None:
 
 def test_an_unknown_mechanic_is_left_alone(tmp_path: Path) -> None:
     out = fight(tmp_path, "normal", """
-      mec = {c: 'tourada', f: 'joga', j: {}, certos: 0, erros: 0};
+      mec = {c: 'inventada', f: 'joga', j: {}, certos: 0, erros: 0};
       await go(300);
       console.log(JSON.stringify({taps: taps.length, log: T.log}));
     """)  # fmt: skip
     assert out["taps"] == 0 and "desconhecida" in out["log"][0]
+
+
+def test_the_mechanics_of_the_coming_bosses_use_the_games_own_input(tmp_path: Path) -> None:
+    # Tambor do Trovão (Tauron): a tecla do tambor na hora em que o anel fecha.
+    out = fight(tmp_path, "normal", """
+      const sent = [];
+      const at = {x: 0, y: 0, z: 1};
+      Object.assign(world.torreFx.art.mec, {live: true, view: () => at, press: () => true,
+        lift: () => {}, walk: () => {}, key: (k) => { sent.push([k, tj]); return true; }});
+      Object.assign(world.torreFx.art.mec.motor, {eu: hero, b: boss, B: {casa: [912, 850]}});
+      mec = {c: 'tambor', f: 'joga', certos: 0, erros: 0, j: {n: [{t: 600, q: 2}]}};
+      await go(900, () => { tj += 30; });
+      console.log(JSON.stringify({sent, log: T.log}));
+    """)  # fmt: skip
+    assert len(out["sent"]) == 1 and out["sent"][0][0] == "3"
+    assert abs(out["sent"][0][1] - 600) <= 60 and "desconhecida" not in out["log"][0]
+
+
+def test_a_button_over_the_piece_does_not_lose_the_mechanic(tmp_path: Path) -> None:
+    # Na tela menor da hel1 os botões cobrem mais da arena: o toque não chega ao desenho.
+    out = fight(tmp_path, "normal", """
+      const sent = [];
+      Object.assign(world.torreFx.art.mec, {live: true, view: () => ({x: 100, y: 50, z: 2}),
+        press: () => false, lift: () => {}, walk: (x, y) => sent.push([x, y])});
+      document.elementFromPoint = () => ({tagName: 'BUTTON'});
+      mec = {c: 'folego', f: 'joga', j: {b: {x: 679, y: 760}}, certos: 0, erros: 0};
+      await go(60);
+      console.log(JSON.stringify({sent, taps: taps.length}));
+    """)  # fmt: skip
+    assert out == {"sent": [[1158, 1420]], "taps": 0}
+
+
+def test_a_touch_that_does_not_move_the_hero_goes_the_other_way(tmp_path: Path) -> None:
+    # 01/01: 16 s parado no Disparo de Interrupção, e a mecânica perdida.
+    out = fight(tmp_path, "normal", """
+      const sent = [];
+      Object.assign(world.torreFx.art.mec, {live: true, view: () => ({x: 0, y: 0, z: 1}),
+        press: () => false, lift: () => {}, walk: (x, y) => sent.push([x, y])});
+      mec = {c: 'disparo', f: 'joga', certos: 0, erros: 0, j: {p: [{x: 676, y: 1052}], a: 0}};
+      await go(1500);
+      console.log(JSON.stringify({sent: sent[0], taps: taps.length, log: T.log}));
+    """)  # fmt: skip
+    assert out["sent"] == [676, 1052] and out["taps"] == 2
+    assert any("toque sem efeito" in line for line in out["log"])
+
+
+_POOL = """
+      // O redemoinho: o 1º círculo avisa, depois ele puxa por 1,9 s e bate só no meio.
+      const first = {f: {tipo: 'circulo', raio: 136}, centros: [{x: hero.x, y: hero.y}],
+        tImp: 1000};
+      motor.b = {x: boss.x, y: boss.y, sk: {c: 'redemoinho', a: first}};
+      motor.FX.avisos = [first];
+      const pool = {x: hero.x, y: hero.y, ate: 2900};
+      const pull = () => {
+        if (motor.rel < 1000 || motor.rel > 2900) return;
+        if (!live.giro) {
+          live = {giro: pool};
+          motor.FX.avisos = [{f: {tipo: 'circulo', raio: 62}, centros: [{x: pool.x, y: pool.y}],
+            tImp: 2900}];
+        }
+        const dx = pool.x - hero.x, dy = pool.y - hero.y, d = Math.hypot(dx, dy) || 1;
+        if (d < 332) {
+          const f = Math.min(d, 135 * (1 - 0.35 * d / 332) * 0.03);
+          hero.x += dx / d * f - dy / d * f * 0.55; hero.y += dy / d * f + dx / d * f * 0.45;
+        }
+      };
+"""
+
+
+def test_it_walks_out_of_the_whirlpool_and_keeps_the_roll(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; hero.x = 700; hero.y = 900; boss.x = 1050;
+    """ + _POOL + """
+      await go(2850, pull);
+      console.log(JSON.stringify({rolls: T.stats.rolls,
+        far: Math.hypot(hero.x - pool.x, hero.y - pool.y)}));
+    """)  # fmt: skip
+    assert out["rolls"] == 0 and out["far"] > 124
+
+
+def test_the_tail_is_dodged_by_when_it_comes_round(tmp_path: Path) -> None:
+    # 380 em volta do chefe, 0,95 s de aviso: a cauda pega depois da marca, e dá para sair andando.
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; boss.x = 1000; boss.y = 850; hero.x = 730; hero.y = 850;
+      const ring = {f: {tipo: 'circulo', raio: 190}, centros: [{x: 1000, y: 850}], tImp: 950};
+      motor.b = {x: 1000, y: 850, sk: {c: 'cauda', a: ring}};
+      motor.FX.avisos = [ring];
+      await go(930);
+      const rolled = T.stats.rolls;
+      motor.FX.avisos = [];
+      await go(200);
+      console.log(JSON.stringify({rolled, far: Math.hypot(hero.x - 1000, hero.y - 850)}));
+    """)  # fmt: skip
+    assert out["rolled"] == 0 and out["far"] > 380
+
+
+def test_it_never_walks_into_a_strike_as_it_lands(tmp_path: Path) -> None:
+    # Só a hora de cobrar era olhada: o herói entrava no círculo bem na hora da marca.
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; hero.x = 1300; hero.y = 850; boss.x = 912; boss.y = 850;
+      let hits = 0;
+      const rain = () => {
+        for (const a of motor.FX.avisos) {
+          if (!a.paid && motor.rel >= a.tImp) {
+            a.paid = true;
+            if (T.inside(a, hero.x, hero.y, 0, 2)) hits += 1;
+          }
+        }
+        if (motor.FX.avisos.every((a) => a.paid)) {
+          motor.FX.avisos = [0, 1, 2, 3, 4, 5, 6].map((i) => ({f: {tipo: 'circulo', raio: 50},
+            centros: [{x: hero.x + (i * 97 % 400) - 200, y: hero.y + (i * 61 % 300) - 150}],
+            tImp: motor.rel + 980 + i * 170}));
+        }
+      };
+      await go(20000, rain);
+      console.log(JSON.stringify({hits, rolls: T.stats.rolls}));
+    """)  # fmt: skip
+    assert out["hits"] == 0
+
+
+def test_back_to_the_same_fight_the_script_goes_on(tmp_path: Path) -> None:
+    out = fight(tmp_path, "truque", """
+      boss.hp = 900;
+      await go(300);
+      const before = T.phase;
+      const again = await brain({plan: 'vestir', skills: T.skills, keep: true});
+      const same = T.phase;
+      const fresh = await brain({plan: 'vestir', skills: T.skills});
+      console.log(JSON.stringify({before, why: again.why, same, then: T.phase, r: fresh.why}));
+    """)  # fmt: skip
+    assert out == {"before": "espera", "why": "segue", "same": "espera", "then": "vestir",
+                   "r": "ja"}  # fmt: skip
+
+
+def test_the_chat_left_selected_does_not_swallow_the_keys(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", """
+      modeNow = 'semi'; hero.y = 900;
+      const chat = {tagName: 'INPUT', blur: () => { document.activeElement = null; }};
+      document.activeElement = chat;
+      await go(60);
+      console.log(JSON.stringify({free: document.activeElement === null, held: held.size}));
+    """)  # fmt: skip
+    assert out["free"] is True and out["held"] > 0
 
 
 _TRICK = """
