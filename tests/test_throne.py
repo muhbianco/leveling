@@ -95,6 +95,8 @@ class Game:
     boss: str = "Abyron"
     vanish: bool = False  # a luta some da tela sem o fim
     slow: dict[str, int] = field(default_factory=dict)  # script -> quantos pedidos estouram
+    leaves_at: float | None = None  # 0: a saída da caçada só se confirma 40 s depois
+    opens_late: float = 0.0  # a arena abre tantos segundos depois do botão
     on_watch: Callable[[], None] = lambda: None  # o que o dono faz no meio da luta
     strangers: int = 0  # quantas contagens um estranho para, entrando no grupo
     group: str = ""  # "nosso", "do dono" ou "" (sem grupo)
@@ -109,8 +111,10 @@ class Game:
     talents_at_start: list[int] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
 
+    late_until: float = 0.0
+
     def fighting(self) -> bool:
-        if self.started_at is None:
+        if self.started_at is None or self.clock.now < self.late_until:
             return False
         if self.clock.now - self.started_at >= self.fight_s and not self.ended:
             if self.vanish:
@@ -135,9 +139,12 @@ class Game:
             self.clock.now += 30
             raise TimeoutError
         inside = self.fighting()
+        if self.leaves_at and self.clock.now >= self.leaves_at:
+            self.hunting, self.leaves_at = None, None
         if script == dui.STATE_JS:
             return {"afk": self.afk, "modals": [], "hud": "", "arena": False, "inDg": False,
-                    "inMine": False, "inHunt": self.hunting is not None and not inside}  # fmt: skip
+                    # O "Sair da caçada" aparece na arena também.
+                    "inMine": False, "inHunt": self.hunting is not None or inside}  # fmt: skip
         if script == dui.HUNT_SPOT_JS:
             return {"ok": True, "op": self.hunting, "dif": "d3", "name": "Arauto", "tab": "hunts"}
         if script == dui.CLOSE_PANEL_JS:
@@ -149,6 +156,9 @@ class Game:
             return {"ok": True, "detail": closed}
         if script == dui.LEAVE_JS:
             self.calls.append("leave-hunt")
+            if self.leaves_at is not None:
+                self.leaves_at = self.clock.now + 40
+                return {"ok": True}
             self.hunting = None
             return {"ok": True}
         if script == dui.GROUP_HUNT_JS:
@@ -185,6 +195,7 @@ class Game:
                 self.strangers -= 1
                 return {"ok": True, "detail": ["Normal, Desafio 2"], "note": note}
             self.boss = arg["boss"]
+            self.late_until = self.clock.now + self.opens_late
             self.started_at, self.ended = self.clock.now, False
             self.worn_at_start.append(len(self.worn))
             self.talents_at_start.append(self.talents)
@@ -577,6 +588,56 @@ async def test_the_way_back_has_an_end(make: Any) -> None:
         await w.runner.tick()
     assert w.game.hunting is None and w.runner.busy_reason() is None
     assert sum("Volte pela tela remota" in e for e in events(w)) == 1
+
+
+async def test_the_arena_is_not_taken_for_the_hunt(make: Any) -> None:
+    # Ela abriu depois do prazo, com a volta já começada, e o jogo mostra nela o mesmo "Sair".
+    w = make(opens_late=999.0, fight_s=200.0)
+    real = w.game.evaluate
+
+    async def spy(script: str, arg: Any = None, wait_s: float = 30.0) -> Any:
+        if script == tui.GEAR_BEST_JS:
+            w.game.late_until = 0.0
+        return await real(script, arg)
+
+    w.game.evaluate = spy
+    for _ in range(6):
+        await w.runner.tick()
+    assert any("venci" in e for e in events(w))
+    assert w.game.hunting == "op-7" and w.game.worn == GEAR
+
+
+async def test_leaving_the_hunt_slowly_keeps_the_way_back(make: Any) -> None:
+    w = make(leaves_at=0.0)
+    for _ in range(4):
+        await w.runner.tick()
+        w.clock.now += 20
+    assert w.game.hunting == "op-7" and w.runner.busy_reason() is None
+
+
+@pytest.mark.parametrize("script", [tui.SLOT_JS, tui.LEAVE_GROUP_JS, tui.GEAR_PIECE_JS])
+async def test_a_step_that_always_times_out_does_not_hold_everyone(make: Any, script: str) -> None:
+    w = make()
+    w.game.on_watch = lambda: w.game.slow.update({script: 10_000})
+    for _ in range(12):
+        await w.runner.tick()
+    if (
+        script == tui.GEAR_PIECE_JS
+    ):  # os acessórios ficam para depois; as de combate voltaram na luta
+        assert set(w.game.worn) >= COMBAT
+    assert w.runner.pause_reason() is None
+
+
+async def test_a_missing_bow_outlives_the_switch_and_a_restart(make: Any) -> None:
+    w = make(lost={"ARMA"}, dress_in_fight=False, results=[False, False, False])
+    await w.runner.tick()
+    assert not w.flags.flags.throne  # desistiu e desligou a própria chave
+    again = build(w.dir, flags="{}", game=w.game)
+    for _ in range(12):
+        w.clock.now += RETRY_S
+        await again.runner.tick()
+    assert again.runner.busy_reason() == "o herói está sem uma peça de combate"
+    assert again.runner.status()["missing"] == ["Arco da Corte Congelada (Arqueiro) +15"]
 
 
 async def test_switched_off_mid_fight_there_is_no_second_try(make: Any) -> None:

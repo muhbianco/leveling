@@ -350,7 +350,10 @@ class DungeonRunner:
         instante em que um pedido estourou (o `active` cai, e a volta segue guardada). Entrar no
         meio dela punha as duas rotinas no mesmo herói, e a volta das masmorras o levava sem as
         peças."""
-        if self.active or self._spot is not None or self._spent_from_town or self._fighting:
+        # A última luta pode acabar sem a rotina ver, e `_fighting` fica de pé: só vale com a chave
+        # ligada.
+        fighting = self._fighting and self._flags.flags.dungeons
+        if self.active or self._spot is not None or self._spent_from_town or fighting:
             return "masmorras gastando chaves"
         if not self._spot_loaded and self._spot_path is not None and self._base_gate() is None:
             return "masmorras lendo a viagem guardada"

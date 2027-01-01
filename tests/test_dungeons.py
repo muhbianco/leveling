@@ -1650,6 +1650,12 @@ async def test_the_whole_trip_keeps_the_throne_waiting(make: Any) -> None:
     assert w.runner.busy_reason() is None
     w.runner._spot = HuntSpot("op-7", "d3", "Arauto")
     assert not w.runner.active and w.runner.busy_reason() == "masmorras gastando chaves"
+    # A última luta que acabou sem a rotina ver não prende o Trono para sempre.
+    w.runner._spot = None
+    w.runner._fighting = True
+    assert w.runner.busy_reason() is not None
+    await w.flags.set(dungeons=False)
+    assert w.runner.busy_reason() is None
 
 
 async def test_the_hero_taken_while_waiting_for_the_screen(make: Any) -> None:
