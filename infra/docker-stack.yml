@@ -22,7 +22,7 @@
 #   MARKET_MODE        off (padrão) | shadow | live — rotinas de mercado e masmorras
 #   MARKET_EMAILS      slots com mercado (o e-mail Google do dono)
 #   MARKET_GAME_USERS  caçadores em que o mercado age (o do dono)
-#   EGRESS_BIND        floating IP da hel1: origem do proxy `egress` (vaga 3)
+#   EGRESS_BIND        floating IP da hel1: origem do proxy `egress` (vagas 3-4; sem vaga desde 02/01/2027)
 #   EGRESS_BIND_MAIN   IP principal da hel1: origem do proxy `egress-main` (vagas 1-2)
 #   MARKET_BASE_DIAMONDS, MARKET_BASE_GOLD  opcionais (padrão 0): cristal e ouro que o robô
 #                      nunca põe no giro. Sem base desde 03/12: a carteira inteira é giro
@@ -78,13 +78,13 @@ services:
       # 200 chaves. Um valor no Env da stack volta a guardar esse tanto.
       MARKET_BASE_DIAMONDS: ${MARKET_BASE_DIAMONDS:-0}
       MARKET_BASE_GOLD: ${MARKET_BASE_GOLD:-0}
-      # 3 vagas desde 01/01/2027 (o dono desativou a 2ª conta dele, a vaga 4), no máximo 2 por IP:
-      # o jogo derruba todas acima de 2 contas pelo mesmo IP. As vagas 1-2 mandam o jogo pelo
-      # `egress-main` (IP principal) e a 3 pelo `egress` (floating IP). Nenhuma sai direto: a saída
-      # padrão dos containers é o 1º endereço da eth0 (hoje o floating IP), que muda com a ordem dos
-      # endereços. Uma 4ª cabe no floating IP (com mais CPU e memória, abaixo); uma 5ª pede um
-      # terceiro IP (o config recusa mais de 2 por IP).
-      MAX_SLOTS: "3"
+      # 2 vagas desde 02/01/2027 (saiu o jogador da vaga 3; a 4, 2ª conta do dono, saiu em 01/01),
+      # no máximo 2 por IP: o jogo derruba todas acima de 2 contas pelo mesmo IP. As duas mandam o
+      # jogo pelo `egress-main` (IP principal). Nenhuma sai direto: a saída padrão dos containers é
+      # o 1º endereço da eth0 (hoje o floating IP), que muda com a ordem dos endereços. O `egress`
+      # (floating IP) fica de pé sem vaga, para uma 3ª ou 4ª voltar só com este número e mais CPU e
+      # memória (abaixo); uma 5ª pede um terceiro IP (o config recusa mais de 2 por IP).
+      MAX_SLOTS: "2"
       DIRECT_SLOTS: "2"
       # Uma conta por login. Com "2", o dono tem uma 2ª conta do jogo no mesmo login (21/12 a
       # 01/01/2027): ela ocupa uma vaga como as outras, sem mercado, cérebro nem a conta do arquivo
@@ -144,9 +144,15 @@ services:
         # volta pra maquina", "as outras vagas continuam com os recursos que já tem"). São 1,5
         # núcleo e 2 GB por vaga com as três ligadas, contra 1,37 e 1,75 com quatro. Medido no dia:
         # só as vagas 2 e 3 ligadas levavam os 5,5 inteiros, com a hel1 em carga 11 a 13 (8 núcleos).
+        # 02/01/2027: 3,75 / 5 GB, com a saída da 3ª vaga (o dono: "aumente um pouco da cpu dessas
+        # duas vagas e libere mais cpu à maquina"). Medido no dia com as três ligadas e o teto em
+        # 4,5: vaga 1 ~1,9 núcleo, vaga 2 ~1,3, vaga 3 ~1,25. Do que era da 3, 0,75 volta para a
+        # hel1 e 0,5 fica com as duas (~16 % a mais para cada uma). Duas vagas ligadas enchem
+        # qualquer teto (levavam os 4,5 inteiros), então o teto é o que elas gastam. Memória: 2,5 GB
+        # por vaga, contra 2.
         limits:
-          cpus: "4.5"
-          memory: 6144M
+          cpus: "3.75"
+          memory: 5120M
         reservations:
           cpus: "0.25"
           memory: 512M
@@ -170,7 +176,8 @@ services:
 
   # Proxies de saída (app/egress.py): SOCKS5 só para o jogo (o relay na Cloudflare e o endereço
   # direto antigo), um por IP da hel1. `egress` sai pelo floating IP (EGRESS_BIND, no Env da
-  # stack; o IP fica em /etc/netplan/60-floating-ip.yaml no host) e leva as vagas 3-4;
+  # stack; o IP fica em /etc/netplan/60-floating-ip.yaml no host) e leva as vagas 3-4 (nenhuma
+  # desde 02/01/2027);
   # `egress-main` sai pelo IP principal (EGRESS_BIND_MAIN) e leva as vagas 1-2. Rede do host
   # para poder usar o IP como origem; escutam só em 172.17.0.1 (docker0), que a internet não
   # alcança. Sem senha: só os containers da hel1 chegam lá.

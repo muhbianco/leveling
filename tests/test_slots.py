@@ -371,4 +371,4 @@ def test_the_stack_asks_for_slots_the_config_accepts() -> None:
         egress_proxy="socks5://172.17.0.1:1080",
         egress_proxy_main="socks5://172.17.0.1:1081",
     )
-    assert (s.max_slots, s.owner_slots) == (3, 1)
+    assert (s.max_slots, s.owner_slots) == (2, 1)
