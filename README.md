@@ -373,6 +373,11 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
     fecha o resumo e entra com o próximo: os vermelhos (chave Mina vermelha) e depois os azuis
     (chave Mina azul). Portal sem bilhete (ou que não entrou 3 vezes) fica para amanhã; sem mais
     nenhum, volta. O dia fica feito mesmo sem bilhete nenhum.
+  - **Janelas que o jogo abre sozinho** (02/01/2027, vaga 3): o resumo da mina e o "De volta do
+    Coliseu" podem abrir dezenas de segundos depois, no meio da entrada ou da volta. Nunca contam
+    como recusa: fecham pelo botão delas em qualquer passo, e o resumo atrasado vai para os eventos
+    com o número do bilhete. Uma pergunta que não se conhece segue recusada. A volta que não abriu a
+    tela das Caçadas é tentada de novo por ~1 min, e nunca tira o herói da mina.
   - **Bilhete dourado** (dono, 17/12: "a toogle vai entrar em qualquer mineracao com ticket
     dourado ligado. caso a conta nao tenha ticket dourado, fica entendido que precisa comprar.
     custa 10 diamante. só não vai comprar se não tiver diamante disponivel" e "o keeper deve

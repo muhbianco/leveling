@@ -132,6 +132,17 @@ OFF_MID_TRIP = "mina desligada no painel: o herói fica com o AUTO até o bilhet
 SETTLE_S = 20.0
 REJOIN_S = 15 * 60.0
 REJOIN_EVERY_S = 15.0
+# O resumo atrasado (02/01/2027, vaga 3): ele pode abrir bem depois do fim do bilhete, até com o
+# herói já no seguinte. Uma olhada de `LAST_LOOK_MS` antes de achar que a conexão caiu; e, com o
+# herói na mina e mais de `LATE_LEFT_S` de bilhete, o resumo na tela é o do anterior: fecha, senão
+# uma piscada da classe da mina daria este por acabado.
+LAST_LOOK_MS = 1000
+LATE_LEFT_S = 30
+# A volta que não abriu a tela (a gaveta ou a janela das Caçadas não apareceu): tenta de novo, para
+# o herói não ficar parado fora da caçada até alguém o levar.
+SCREEN_NOT_READY = frozenset({"sem_dock", "sem_cacadas", "sem_painel"})
+RETURN_TRIES = 5
+RETURN_EVERY_S = 15.0
 # Com o keeper nestas fases a conexão está voltando: a mina espera, sem ler nem clicar.
 LINK_PHASES = frozenset({Phase.ABRINDO, Phase.ENTRANDO, Phase.RECONECTANDO, Phase.MANUTENCAO})
 WAIT_LINK = "conexão com o jogo em dúvida: o bilhete fica; espero ela voltar"
@@ -646,6 +657,12 @@ class MineRunner:
         O limite de dourados é do dia (`_gold_today`), com o "Minerar agora" incluso."""
         s = self.state
         flags = self._flags.flags
+        async with self._ui_lock:
+            here = await self._mine.state()
+        if here.in_mine:
+            # Um Entrar que demorou, ou que a tela deu por recusado, pôs o herói na mina: o bilhete
+            # está correndo. Joga ele; nem outro bilhete, nem a volta para a caçada.
+            return await self._follow()
         ticket = next((t for t in TICKETS if self._enabled(t) and t not in s.empty
                        and (t != "gold" or self._gold_today() < flags.mine_gold_count)),
                       None)  # fmt: skip
@@ -671,7 +688,7 @@ class MineRunner:
             # Só os bilhetes do dia das chaves ligadas seguram o dourado (dono, 17/12: "as
             # toogles devem ser isoladas").
             commons = tuple(p for p in PORTALS if self._enabled(p))
-            entered = await self._mine.enter(portal, gold=gold, buy=gold, commons=commons)
+            entered = await self._enter(portal, gold=gold, buy=gold, commons=commons)
             held = ""
             if entered.why == HELD_ELSEWHERE:
                 # Bilhete em uso no outro portal (a conexão caiu no meio dele): ele primeiro, sem
@@ -680,7 +697,7 @@ class MineRunner:
                 other = entered.detail[1] if len(entered.detail) > 1 else ""
                 held = (entered.detail[0] if entered.detail else "")[:120] or "?"
                 if other in PORTALS and other != portal and self._may_resume(other):
-                    back = await self._mine.enter(other, resume=True)
+                    back = await self._enter(other, resume=True)
                     if back.ok:
                         entered, portal, held = back, other, ""
                     else:
@@ -688,8 +705,8 @@ class MineRunner:
                 else:
                     held += " (a chave daquele portal está desligada)"
                 if entered.why == HELD_ELSEWHERE:
-                    entered = await self._mine.enter(portal, gold=gold, buy=gold, commons=commons,
-                                                     aside=False)  # fmt: skip
+                    entered = await self._enter(portal, gold=gold, buy=gold, commons=commons,
+                                                aside=False)  # fmt: skip
             await self._mine.close_panel()
         if held:
             await self._event(f"Mina: bilhete em uso no outro portal: {held}; a viagem segue "
@@ -729,6 +746,29 @@ class MineRunner:
             return GATE_CHECK_S
         return await self._follow()
 
+    async def _enter(
+        self,
+        portal: str,
+        gold: bool = False,
+        buy: bool = False,
+        commons: tuple[str, ...] = (),
+        resume: bool = False,
+        aside: bool = True,
+    ) -> Result:
+        """O Entrar do portal. O resumo do bilhete anterior que abriu no meio dele não é recusa: a
+        tela o fecha, e aqui ele vai para os eventos."""
+        entered = await self._mine.enter(portal, gold=gold, buy=buy, commons=commons,
+                                         resume=resume, aside=aside)  # fmt: skip
+        await self._late_summary(entered.summary, self.state.tickets)
+        return entered
+
+    async def _late_summary(self, tiles: tuple[str, ...], ticket: int) -> None:
+        """O resumo de um bilhete já dado por acabado, que o jogo só mostrou agora."""
+        if tiles:
+            which = f"do bilhete {ticket}" if ticket > 0 else "de um bilhete anterior"
+            await self._event(f"Mina: o resumo {which} chegou atrasado: "
+                              + " ## ".join(tiles)[:200])  # fmt: skip
+
     async def _held_ticket(self) -> float | None:
         """Sem bilhete novo para gastar: o bilhete em uso de um portal que pode voltar entra
         sem gastar outro. É o caso do keeper reiniciado (um deploy) no meio de um bilhete com o
@@ -737,7 +777,7 @@ class MineRunner:
             if not self._may_resume(portal):
                 continue
             async with self._ui_lock:
-                entered = await self._mine.enter(portal, resume=True)
+                entered = await self._enter(portal, resume=True)
                 await self._mine.close_panel()
             if entered.why != RESUMED:
                 continue
@@ -1031,6 +1071,7 @@ class MineRunner:
         landed = True  # herói (de novo) dentro: o modo da Praça e o estado do painel
         relink = False  # a conexão caiu: a página pode ter recarregado (o gancho de novo)
         out_since: float | None = None  # o herói fora da mina, sem o resumo, desde quando
+        told = False  # o resumo atrasado do bilhete anterior já foi fechado (uma vez por bilhete)
         while True:
             phase = self._slot.phase
             if phase is not Phase.JOGANDO:
@@ -1074,7 +1115,13 @@ class MineRunner:
                     if summary.ok:
                         return await self._end(started, dropped, summary)
                 elif self._clock() - out_since >= SETTLE_S:
+                    async with self._ui_lock:
+                        summary = await self._mine.summary(LAST_LOOK_MS)
+                    if summary.ok:
+                        return await self._end(started, dropped, summary)
                     back = await self._rejoin(name)
+                    if isinstance(back, Result):
+                        return await self._end(started, dropped, back)
                     if back == "end":
                         return await self._end(started, dropped)
                     if not isinstance(back, str):
@@ -1084,6 +1131,11 @@ class MineRunner:
                 continue
             out_since = None
             self._note_left(st.plate)
+            if st.over and not told and (self.ticket_left() or 0) > LATE_LEFT_S:
+                told = True
+                async with self._ui_lock:
+                    old = await self._mine.summary(LAST_LOOK_MS)
+                await self._late_summary(old.detail, s.tickets - 1)
             if landed:
                 landed = False
                 where = "na Praça" if red else "no portal azul"
@@ -1155,12 +1207,13 @@ class MineRunner:
                 return GATE_CHECK_S
             await self._sleep(STEP_S)
 
-    async def _rejoin(self, name: str) -> str | float:
+    async def _rejoin(self, name: str) -> str | float | Result:
         """O herói fora da mina no meio do bilhete, sem o resumo, há `SETTLE_S` com o jogo
         conectado: a conexão caiu e o jogo tirou o herói, com o bilhete em uso no portal. Entra de
         novo nele, sem gastar outro. "back": o herói está na mina de novo; "end": o portal não tem
-        bilhete em uso (o bilhete acabou sem o resumo, ou não deu para voltar a tempo); um número:
-        parar e esperar esse tempo."""
+        bilhete em uso (o bilhete acabou sem o resumo, ou não deu para voltar a tempo); o resumo, se
+        ele abriu no meio desta entrada (o bilhete acabou); um número: parar e esperar esse
+        tempo."""
         s = self.state
         portal = s.portal if s.portal in PORTALS else "blue"
         await self._event(f"Mina: o herói saiu da mina no meio do bilhete {s.tickets} sem o "
@@ -1215,6 +1268,8 @@ class MineRunner:
                                       + (f" ({held[:120]})" if held else ""))  # fmt: skip
                     return "back"
                 why = "cliquei em Entrar e o herói não entrou"
+            elif entered.summary:
+                return Result(True, "", entered.summary)
             elif entered.why == NO_HELD:
                 await self._event(f"Mina: o portal {name} não tem bilhete em uso: o bilhete "
                                   f"{s.tickets} acabou sem o resumo do jogo")  # fmt: skip
@@ -1329,6 +1384,8 @@ class MineRunner:
             async with self._ui_lock:
                 summary = await self._mine.summary()
         s.live, s.left_s = False, -1
+        # As falhas do Entrar são seguidas: as de antes deste bilhete não tiram o portal da viagem.
+        self._fails = 0
         self._ticket_t0 = self._left_ts = None
         for item, qty in s.bag.items():
             if item != "pedrinha-da-mina" and qty > 0:
@@ -1400,6 +1457,7 @@ class MineRunner:
         await self._set("rodando", f"{cause}; voltando para a caçada")
         async with self._ui_lock:
             joined = await self._hunt.group_hunt()
+        await self._late_summary(joined.summary, self.state.tickets)
         if joined.ok and await self._wait_hunt():
             return await self._back("caçada do grupo", cause)
         why = joined.why or "não entrou"
@@ -1410,12 +1468,23 @@ class MineRunner:
             # seguinte começava na cidade também. A última caçada em que o vimos quebra a fila.
             spot, last = self._home, " (a última em que o vi; a viagem começou fora de caçada)"
         if spot is not None and spot.op:
-            async with self._ui_lock:
-                back = await self._hunt.return_to_hunt(spot)
-                await self._hunt.close_panel()
-            if back.ok and await self._wait_hunt():
-                return await self._back(spot.where + last, cause)
-            why = back.why or "não entrou"
+            for left in reversed(range(RETURN_TRIES)):
+                async with self._ui_lock:
+                    back = await self._hunt.return_to_hunt(spot)
+                    await self._hunt.close_panel()
+                await self._late_summary(back.summary, self.state.tickets)
+                if back.ok and await self._wait_hunt():
+                    return await self._back(spot.where + last, cause)
+                why = back.why or "não entrou"
+                if why not in SCREEN_NOT_READY or not left:
+                    break
+                logger.info("mine: hunts panel did not open (%s), %s tries left", why, left)
+                await self._sleep(RETURN_EVERY_S)
+                hud = await self._hunt.state()
+                if hud.in_hunt:  # alguém o levou nesse meio: fica onde está
+                    return await self._back("caçada", cause)
+                if hud.afk:
+                    break
         self.active = False
         await self._save_spot(None)
         logger.info("mine: no way back to the hunt (%s)", why)

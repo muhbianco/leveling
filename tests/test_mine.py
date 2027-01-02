@@ -40,6 +40,10 @@ class Clock:
         return self.now
 
 
+# As casas do resumo do fim do bilhete.
+TILES = ["5.485 | Pedrinha da Mina", "3 | Pedra Rubra"]
+
+
 @dataclass
 class FakeSlot:
     viewers: int = 0
@@ -119,6 +123,13 @@ class Game:
     blinks: list[float] = field(default_factory=list)
     slot: FakeSlot | None = None
     over_unseen: bool = False  # o resumo do fim do bilhete na tela
+    # O resumo atrasado (02/01, vaga 3): abre tantos segundos depois do fim do bilhete.
+    summary_delay: float = 0.0
+    shown_at: float = 0.0
+    # O que cada Entrar do vermelho responde, na ordem: "" normal; "lido-errado", o jogo aceita e a
+    # tela diz que recusou; outro texto, a recusa com esse motivo.
+    enter_answers: list[str] = field(default_factory=list)
+    return_answers: list[str] = field(default_factory=list)  # recusas da volta, antes do ok
     # Janelas abertas no jogo: (texto, nome da regra que a fecha ou None, sem regra: só pelo Esc).
     modals: list[tuple[str, str | None]] = field(default_factory=list)
 
@@ -130,6 +141,7 @@ class Game:
         if self.in_mine and self.clock.now - self.entered_at >= self.ticket_s:
             self.in_mine = False
             self.over_unseen = True
+            self.shown_at = self.entered_at + self.ticket_s + self.summary_delay
             self.calls.append("ticket-over")
             if self.hunt_after_ticket:
                 self.hunting = self.hunt_after_ticket
@@ -152,7 +164,19 @@ class Game:
             self.is_down, self.fell_in = True, self.entries
         return self.in_mine
 
+    def summary_shows(self, within: float = 0.0) -> bool:
+        return self.over_unseen and self.clock.now + within >= self.shown_at
+
     async def evaluate(self, script: str, arg: Any = None) -> Any:
+        raw = await self._answer(script, arg)
+        # A entrada e a volta levam uns segundos e fecham o resumo que abrir no meio delas.
+        closes = script in (mui.ENTER_JS, dui.GROUP_HUNT_JS, dui.RETURN_HUNT_JS)
+        if closes and self.summary_shows(3):
+            self.over_unseen = False
+            return {**raw, "summary": TILES}
+        return raw
+
+    async def _answer(self, script: str, arg: Any = None) -> Any:
         if script == dui.STATE_JS:
             mine = self.inside()
             return {"afk": self.afk, "modals": [t for t, _ in self.modals], "hud": "",
@@ -192,6 +216,8 @@ class Game:
         if script == dui.RETURN_HUNT_JS:
             self.calls.append(f"return:{arg['op']}")
             self.return_args.append(dict(arg))
+            if self.return_answers:
+                return {"ok": False, "why": self.return_answers.pop(0)}
             self.hunting = arg["op"]
             return {"ok": True}
         if script == mui.HOOK_JS:
@@ -206,7 +232,8 @@ class Game:
             left = max(0, int(self.ticket_s - (self.clock.now - self.entered_at)))
             plate = f"Tempo {left // 60}:{left % 60:02d} | Bag 3/28" if mine else ""
             return {"inMine": mine, "pvp": mine and self.pvp, "afk": self.afk, "modals": [],
-                    "plate": plate, "card": "", "down": mine and self.is_down}  # fmt: skip
+                    "plate": plate, "card": "", "down": mine and self.is_down,
+                    "over": self.summary_shows()}  # fmt: skip
         if script == mui.ENTER_JS:
             red = arg["portal"] == "red"
             assert arg["maxPrice"] == 10 and arg["buy"] is arg["gold"]
@@ -263,6 +290,9 @@ class Game:
                 return {"ok": True, "why": "Entrar 1h de mina",
                         "detail": ["Entrar 1h de mina", str(left), str(bought)]}  # fmt: skip
             self.calls.append("enter-red" if red else "enter-blue")
+            answer = self.enter_answers.pop(0) if red and self.enter_answers else ""
+            if answer not in ("", "lido-errado"):
+                return {"ok": False, "why": answer}
             if arg["portal"] in self.refused:
                 return {"ok": False, "why": "entrar_desligado"}
             if (self.red_tickets if red else self.blue_tickets) < 1:
@@ -274,6 +304,8 @@ class Game:
             self.in_mine, self.pvp = True, red
             self.entered_at = self.clock.now + self.enter_delay
             self.entry_steps, self.entries = self.steps, self.entries + 1
+            if answer:
+                return {"ok": False, "why": "confirmacao_inesperada", "detail": ["?", ""]}
             return {"ok": True, "why": "Entrar 400+ · 1h", "detail": ["Entrar 400+ · 1h", "1"]}
         if script == mui.DISCARD_JS:
             self.discard_calls.append((self.pvp, arg))
@@ -313,10 +345,12 @@ class Game:
                     "loads": self.steps // 60, "games": self.games, "fight": fight}  # fmt: skip
         if script == mui.SUMMARY_JS:
             self.calls.append("summary")
-            if not self.over_unseen:
+            if not self.summary_shows(arg / 1000):
+                if self.over_unseen:
+                    self.clock.now += arg / 1000  # esperou o prazo todo
                 return {"ok": False, "why": "sem_resumo"}
             self.over_unseen = False
-            return {"ok": True, "detail": ["5.485 | Pedrinha da Mina", "3 | Pedra Rubra"]}
+            return {"ok": True, "detail": TILES}
         if script == mui.AUTO_ON_JS:
             self.calls.append("auto-on")
             return {"ok": True}
@@ -650,6 +684,101 @@ async def test_a_blink_of_the_mine_class_is_not_the_end_of_the_ticket(make: Any)
     assert calls.count("summary") == 2  # na piscada (sem resumo) e no fim
     assert w.runner.state.last_trip["tickets"] == 1
     assert not any("sem o resumo" in m for m in events(w))
+
+
+@pytest.mark.parametrize("delay", [12.0, 23.0], ids=["na-espera", "na-entrada-de-volta"])
+async def test_a_late_summary_still_ends_the_ticket_with_its_tiles(make: Any, delay: float) -> None:
+    # 02/01/2027, vaga 3: o resumo abriu depois dos 8 s de espera; o bilhete "acabou sem o resumo".
+    w = make(red_tickets=2, ticket_s=600.0, summary_delay=delay)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.runner.state.last_trip["used"] == {"red": 2} and w.game.red_tickets == 0
+    msgs = events(w)
+    for n in (1, 2):
+        assert any(f"bilhete {n} acabou" in m and "5.485 | Pedrinha da Mina" in m for m in msgs)
+    assert not any("acabou sem o resumo" in m or "atrasado" in m for m in msgs)
+    # Na tela antes da volta ao bilhete: nem diz que a conexão caiu.
+    assert any("sem o resumo do jogo (a conexão caiu?)" in m for m in msgs) is (delay > 20)
+
+
+async def test_a_summary_that_opens_in_the_next_entry_is_kept_and_every_ticket_is_played(
+    make: Any,
+) -> None:
+    # A janela abre no Entrar do bilhete seguinte (05:01:28 daquele dia): nem recusa, nem perdida.
+    w = make(red_tickets=2, ticket_s=600.0, summary_delay=31.0)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.runner.state.last_trip["used"] == {"red": 2} and w.game.red_tickets == 0
+    msgs = events(w)
+    for n in (1, 2):
+        assert any(f"o resumo do bilhete {n} chegou atrasado: 5.485" in m for m in msgs)
+    assert w.game.hunting == "op-7"
+
+
+async def test_the_old_summary_inside_the_next_ticket_does_not_end_it(make: Any) -> None:
+    # O resumo do 1º abre com o herói já no 2º; a classe da mina pisca depois, e o 2º segue.
+    w = make(red_tickets=2, ticket_s=600.0, summary_delay=120.0, blinks=[300.0])
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    assert calls.count("ticket-over") == 2 and w.runner.state.last_trip["used"] == {"red": 2}
+    msgs = events(w)
+    assert sum("o resumo do bilhete 1 chegou atrasado" in m for m in msgs) == 1
+    assert any(m.startswith("Mina: bilhete 2 acabou (1") for m in msgs)
+    assert calls.index("group-hunt") > calls.index("ticket-over", calls.index("ticket-over") + 1)
+
+
+async def test_an_entry_read_as_refused_never_leaves_the_hero_in_the_mine(make: Any) -> None:
+    # O jogo aceitou o Entrar e a tela disse que não, na última tentativa: a viagem acabava e o
+    # keeper ia buscar a caçada com o herói na mina.
+    w = make(red_tickets=1, ticket_s=600.0,
+             enter_answers=["bilhete_errado", "bilhete_errado", "lido-errado"])  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    calls = w.game.calls
+    assert calls.count("ticket-over") == 1
+    assert calls.index("group-hunt") > calls.index("ticket-over")
+    assert any("acabou" in m and "5.485 | Pedrinha da Mina" in m for m in events(w))
+
+
+async def test_old_entry_failures_do_not_drop_the_portal_after_a_ticket(make: Any) -> None:
+    # Vaga 3, 02/01: duas falhas antes do 1º bilhete e uma depois dele tiraram o portal da viagem.
+    answers = ["bilhete_errado", "lido-errado", "bilhete_errado", ""]
+    w = make(red_tickets=2, ticket_s=600.0, enter_answers=answers)
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.red_tickets == 0 and w.game.calls.count("ticket-over") == 2
+
+
+async def test_the_way_back_is_tried_again_when_the_screen_does_not_open(make: Any) -> None:
+    # 05:01:58 daquele dia: "sem_cacadas" uma vez e o herói parado fora da caçada por horas.
+    w = make(red_tickets=1, ticket_s=600.0, party_hunt=None,
+             return_answers=["sem_cacadas", "sem_dock"])  # fmt: skip
+    w.clock.now = FOUR_AM + 60
+    await run_trip(w)
+    assert w.game.calls.count("return:op-7") == 3 and w.game.hunting == "op-7"
+    assert any("voltei para a caçada Arauto" in m for m in events(w))
+    # O dono levou o herói entre duas tentativas: fica onde ele o pôs.
+    w = make(red_tickets=1, ticket_s=600.0, party_hunt=None, return_answers=["sem_cacadas"])
+    w.clock.now = FOUR_AM + 60
+    original = w.game.evaluate
+
+    async def owner(script: str, arg: Any = None) -> Any:
+        raw = await original(script, arg)
+        if script == dui.RETURN_HUNT_JS:
+            w.game.hunting = "op-do-dono"
+        return raw
+
+    w.game.evaluate = owner
+    await run_trip(w)
+    assert w.game.calls.count("return:op-7") == 1 and w.game.hunting == "op-do-dono"
+    # O que não é da tela (a caçada trancada) não se repete; e a tela que nunca abre tem limite.
+    for answers, tries in ((["estado_locked"] * 9, 1), (["sem_cacadas"] * 9, 5)):
+        w = make(red_tickets=1, ticket_s=600.0, party_hunt=None, return_answers=answers)
+        w.clock.now = FOUR_AM + 60
+        await run_trip(w)
+        assert w.game.calls.count("return:op-7") == tries
+        assert any("não voltei para a caçada" in m for m in events(w))
 
 
 async def test_keeper_restart_while_the_link_was_down_goes_back_to_the_held_ticket(

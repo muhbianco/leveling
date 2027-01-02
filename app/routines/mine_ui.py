@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from playwright.async_api import Error as PlaywrightError
 
 from app.market.ui import BENIGN_MODALS, Page
-from app.routines.dungeon_ui import Result, _result
+from app.routines.dungeon_ui import Result, _result, with_notices
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +272,8 @@ STATE_JS = """({benign}) => {
     plate: plate && vis(plate) ? plate.innerText.replace(/\\n+/g, ' | ') : '',
     card: card && vis(card) ? card.innerText.replace(/\\n+/g, ' | ') : '',
     down: !!rise,
+    // O resumo de um bilhete na tela (ver SUMMARY_JS).
+    over: [...document.querySelectorAll('.slModal.mnSum:not(.mnCut)')].some(vis),
   };
 }"""
 
@@ -499,9 +501,9 @@ STEP_JS = """async ({focus, load, speed, slack, fill, crystal, near: nearby, bos
 # tickets comuns, o keeper nao consome nem compra dourado"); os dois aparecem na seção, o do
 # outro portal desligado. O de chave desligada não conta (dono, 17/12: "as toogles devem ser
 # isoladas").
-ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, aside}) => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+ENTER_JS = with_notices(
+    "{benign, portal, gold, buy, maxPrice, commons, resume, aside}",
+    """
   const text = (e) => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
   const red = portal === 'red';
   const name = red ? 'vermelho' : 'azul';
@@ -509,20 +511,13 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
   const fail = (why, detail) => ({ok: false, why, detail: [...(detail || ['', '']),
     String(bought)].slice(-3)});
   const benignRe = new RegExp(benign);
-  // O aviso do bilhete guardado (`.mnCut`, ver SUMMARY_JS) não é pergunta da entrada.
+  // O aviso do bilhete guardado (`.mnCut`, ver SUMMARY_JS) não é pergunta da entrada, nem as
+  // janelas que o jogo abre sozinho (`noticeEnd`), que podem aparecer em qualquer passo (02/01,
+  // vaga 3: depois do Entrar, e o keeper largava o bilhete e a volta).
   const opened = () => [...document.querySelectorAll('.slModal')]
-    .filter((m) => vis(m) && !/\\bmnCut\\b/.test(m.className) && !benignRe.test(m.innerText));
-  // Janela que já estava aberta não é pergunta da entrada (vaga 3, 31/12 e 01/01: o resumo do
-  // bilhete anterior e o "De volta do Coliseu" ficaram na tela; o Entrar entrava, o keeper lia a
-  // janela velha como recusa e dava a viagem por acabada com o herói minerando sozinho). As duas
-  // que se sabe fechar fecham; a que ficar não conta.
-  for (const m of opened()) {
-    const c = m.classList;
-    const re = c.contains('mnSum') ? /^FECHAR$/i
-      : c.contains('lcBackModal') ? /^continuar$/i : null;
-    const b = re && [...m.querySelectorAll('button')].find((x) => re.test(text(x)));
-    if (b) { b.click(); await sl(400); }
-  }
+    .filter((m) => vis(m) && !/\\bmnCut\\b/.test(m.className) && !noticeEnd(m)
+      && !benignRe.test(m.innerText));
+  // Uma janela qualquer que já estava aberta também não é (31/12 e 01/01): não conta nem é tocada.
   const stale = new Set(opened());
   const asks = () => opened().filter((m) => !stale.has(m));
   // Uma confirmação que não é a do dourado pedido (invadir, o dourado sem pedir): volta e não
@@ -534,21 +529,11 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
     return fail('confirmacao_inesperada', [text(m).slice(0, 120), '']);
   };
   const panel = () => document.querySelector('.slWin.slPanel-mining');
-  let w = panel();
-  if (!w) {
-    const dock = [...document.querySelectorAll('button.slHudDockBtn')]
-      .find((b) => b.dataset.cat === 'adventure');
-    if (!dock) return {ok: false, why: 'sem_dock'};
-    dock.click();
-    await sl(600);
-    const item = [...document.querySelectorAll('button.slHudDrawerItem')]
-      .filter(vis).find((b) => /^Minera[çc][ãa]o/i.test(text(b)));
-    if (!item) return {ok: false, why: 'sem_mineracao'};
-    item.click();
-    for (let i = 0; i < 30 && !(w = panel()); i += 1) await sl(250);
-    if (!w) return {ok: false, why: 'sem_painel'};
-    await sl(600);
+  if (!panel()) {
+    const why = await fromDrawer(panel, /^Minera[çc][ãa]o/i, 'sem_mineracao');
+    if (why) return {ok: false, why};
   }
+  const w = panel();
   const tab = [...w.querySelectorAll('.mnTabs button,.mnTabs [role=tab]')]
     .find((b) => /^ENTRAR$/i.test(text(b)));
   if (tab) { tab.click(); await sl(500); }
@@ -594,6 +579,7 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
     const label = text(go);
     go.click();
     await sl(2500);
+    await closeNotices();
     const ask = asks();
     if (ask.length) return refuse(ask[ask.length - 1]);
     return {ok: true, why: 'retomado', detail: [label, held, String(bought)]};
@@ -629,8 +615,8 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
     for (let i = 0; i < 25 && count(goldTk()) < 1; i += 1) {
       await sl(300);
       if (bought) continue;
-      const ask = [...document.querySelectorAll('.slModal')]
-        .filter((m) => vis(m) && /compr/i.test(m.innerText) && /diamante/i.test(m.innerText));
+      const ask = [...document.querySelectorAll('.slModal')].filter((m) => vis(m)
+        && !noticeEnd(m) && /compr/i.test(m.innerText) && /diamante/i.test(m.innerText));
       if (!ask.length) continue;
       const m = ask[ask.length - 1];
       const btn = (re) => [...m.querySelectorAll('button')].find((x) => re.test(text(x)));
@@ -663,6 +649,7 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
   const left = count(tk);
   go.click();
   await sl(2500);
+  await closeNotices();
   let ask = asks();
   if (gold && ask.length && /BILHETE DOURADO/i.test(ask[ask.length - 1].innerText)) {
     // 17/12: "USAR O BILHETE DOURADO? Ele vale em qualquer portal. Usar agora no Portal azul
@@ -687,14 +674,15 @@ ENTER_JS = """async ({benign, portal, gold, buy, maxPrice, commons, resume, asid
       const other = () => asks().filter((m) => !/BILHETE DOURADO/i.test(m.innerText));
       await sl(500);
       for (let i = 0; i < 18 && vis(panel()) && !other().length; i += 1) await sl(250);
+      await closeNotices();
       ask = asks();
     }
   }
   // Uma confirmação aqui (fora a do dourado pedido) é de invadir ou do dourado sem pedir: nunca é
   // a do bilhete do dia.
   if (ask.length) return refuse(ask[ask.length - 1]);
-  return {ok: true, why: label, detail: [label, String(left), String(bought)]};
-}"""
+  return {ok: true, why: label, detail: [label, String(left), String(bought)]};""",
+)
 
 # Modo do AUTO na Praça: `button.mnSt.peace` ("Pacífico: o AUTO só minera e não bate em ninguém")
 # e `button.mnSt.war` ("Hostil: o AUTO larga a pedra e ataca quem aparecer na tela"),
@@ -1154,6 +1142,7 @@ class MineState:
     plate: str = ""
     card: str = ""
     down: bool = False
+    over: bool = False  # o resumo de um bilhete na tela
 
 
 @dataclass(frozen=True, slots=True)
@@ -1218,6 +1207,7 @@ class MineUI:
             plate=str(raw.get("plate") or ""),
             card=str(raw.get("card") or ""),
             down=bool(raw.get("down")),
+            over=bool(raw.get("over")),
         )
 
     async def step(

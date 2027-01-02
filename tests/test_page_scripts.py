@@ -1019,12 +1019,42 @@ const panel = {
 // Botões soltos do HUD: `after` = quantas olhadas até o botão aparecer.
 const buttons = [];
 let looks = 0;
+// A gaveta de AVENTURA (bundle de 29/12): o botão alterna (com ela aberta, outro clique a fecha).
+// Com uma janela do jogo por cima (`modals`), os itens dela não aparecem.
+const modals = [];
+const gone = () => ({width: 0});
+const dock = {
+  dataset: {cat: 'adventure'},
+  getAttribute: (n) => (n === 'aria-expanded' ? String(!!state.drawer) : null),
+  click: () => { state.drawer = !state.drawer; log.push(state.drawer ? 'abriu' : 'RECOLHEU');
+                 if (state.onDock) state.onDock(); },
+};
+const item = {
+  innerText: 'Caçadas\\nAs caçadas do reino',
+  getBoundingClientRect: () => (state.drawer && !modals.length ? box() : gone()),
+  click: () => { log.push('menu'); state.drawer = false; state.closed = false; },
+};
+// Uma janela do jogo na tela: a classe, o botão dela e, no resumo da mina, as casas.
+const notice = (cls, label) => {
+  const m = {classList: {contains: (c) => c === cls}, innerText: cls, getBoundingClientRect: box};
+  const close = {innerText: label, click: () => {
+    log.push('fechou:' + cls);
+    modals.splice(modals.indexOf(m), 1);
+  }};
+  m.querySelectorAll = (sel) => (sel === 'button' ? [close]
+    : sel === '.mnSumTile' && cls === 'mnSum' ? [{innerText: '8.096\\nPedrinha da Mina'}] : []);
+  modals.push(m);
+};
 globalThis.document = {
+  documentElement: {classList: {contains: (c) => c === 'slInMine' && !!state.inMine}},
   querySelector: (sel) => {
-    if (sel === '.slWin.slPanel-hunts') return panel;
+    if (sel === '.slWin.slPanel-hunts') return state.closed ? null : panel;
     throw new Error('seletor inesperado: ' + sel);
   },
   querySelectorAll: (sel) => {
+    if (sel === '.slModal') return [...modals];
+    if (sel === 'button.slHudDockBtn') return [dock];
+    if (sel === 'button.slHudDrawerItem') return [item];
     if (sel !== 'button') throw new Error('seletor inesperado: ' + sel);
     looks += 1;
     return buttons.filter((b) => looks > (b.after || 0));
@@ -1106,6 +1136,73 @@ def test_return_to_hunt_opens_the_saved_tab(tmp_path: Path) -> None:
     arg = json.dumps({"op": "op-fenda", "dif": "r2", "tab": "rift"})
     out = _atlas(tmp_path, "state.rift = false;", f"({dungeon_ui.RETURN_HUNT_JS})({arg})")
     assert out["log"] == ["aba:rift"] and out["r"] == {"ok": False, "why": "sem_atlas"}
+
+
+_LOBO = json.dumps({"op": "op-lobo", "dif": "normal", "tab": "hunts"})
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+@pytest.mark.parametrize(
+    ("cls", "label"), [("mnSum", "FECHAR"), ("lcBackModal", "CONTINUAR")], ids=["resumo", "coliseu"]
+)
+@pytest.mark.parametrize("folds", [False, True], ids=["por-cima", "recolhe"])
+def test_the_way_back_closes_the_games_own_windows_and_tries_again(
+    tmp_path: Path, cls: str, label: str, folds: bool
+) -> None:
+    # Vaga 3, 02/01 05:01:58: "sem_cacadas" e o herói parado fora da caçada. A janela abre no meio
+    # da volta, por cima da gaveta (ou recolhendo a gaveta).
+    setup = (
+        "state.closed = true; state.onDock = () => { state.onDock = null;"
+        f" notice('{cls}', '{label}'); if ({json.dumps(folds)}) state.drawer = false; }};"
+    )
+    out = _atlas(tmp_path, setup, f"({dungeon_ui.RETURN_HUNT_JS})({_LOBO})")
+    again = ["abriu"] if folds else []
+    assert out["log"] == ["abriu", f"fechou:{cls}", *again, "menu", "aba:hunts", "no:op-lobo",
+                          "entrar:op-lobo"]  # fmt: skip
+    # O resumo do último bilhete não se perde na volta.
+    extra = {"summary": ["8.096 | Pedrinha da Mina"]} if cls == "mnSum" else {}
+    assert out["r"] == {"ok": True, "why": "entrou", **extra}
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_a_window_already_open_or_opening_at_the_end_of_the_way_back_closes(tmp_path: Path) -> None:
+    setup = (
+        "notice('mnSum', 'FECHAR');"
+        "const real = panel.querySelectorAll; panel.querySelectorAll = (sel) => {"
+        " const got = real(sel); if (sel !== '.slAtlasEnter') return got;"
+        " return got.map((b) => ({...b, click: () => { b.click(); notice('lcBackModal', 'CONTINUAR'); }}));"
+        "};"
+    )
+    out = _atlas(tmp_path, setup, f"({dungeon_ui.RETURN_HUNT_JS})({_LOBO})")
+    assert out["log"] == ["fechou:mnSum", "aba:hunts", "no:op-lobo", "entrar:op-lobo",
+                          "fechou:lcBackModal"]  # fmt: skip
+    assert out["r"]["ok"] is True
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_way_back_gives_up_without_the_item_and_never_folds_the_drawer(tmp_path: Path) -> None:
+    setup = "state.closed = true; item.innerText = 'Outra coisa';"
+    out = _atlas(tmp_path, setup, f"({dungeon_ui.RETURN_HUNT_JS})({_LOBO})")
+    assert out["r"] == {"ok": False, "why": "sem_cacadas"} and out["log"] == ["abriu"]
+    # Uma janela que não se conhece fica onde está: nenhum clique nela.
+    setup = "state.closed = true; notice('slOutro', 'CONTINUAR');"
+    out = _atlas(tmp_path, setup, f"({dungeon_ui.RETURN_HUNT_JS})({_LOBO})")
+    assert out["r"]["why"] == "sem_cacadas" and out["log"] == ["abriu"]
+
+
+@pytest.mark.skipif(NODE is None, reason="node não instalado")
+def test_the_way_back_never_takes_the_hero_out_of_the_mine(tmp_path: Path) -> None:
+    # O herói que chegou à mina no meio da volta (o Entrar demorou): o keeper nunca sai dela.
+    button = (
+        "buttons.push({innerText: 'Ir para a caçada do grupo', getBoundingClientRect: box,"
+        " click: () => log.push('grupo')}); state.inMine = true;"
+    )
+    for script, arg in ((dungeon_ui.RETURN_HUNT_JS, _LOBO), (dungeon_ui.GROUP_HUNT_JS, "")):
+        out = _atlas(tmp_path, button, f"({script})({arg})")
+        assert out["r"] == {"ok": False, "why": "na_mina"} and out["log"] == []
+    late = "state.closed = true; state.onDock = () => { state.inMine = true; };"
+    out = _atlas(tmp_path, late, f"({dungeon_ui.RETURN_HUNT_JS})({_LOBO})")
+    assert out["r"]["why"] == "na_mina" and not [x for x in out["log"] if x.startswith("entrar")]
 
 
 @pytest.mark.skipif(NODE is None, reason="node não instalado")

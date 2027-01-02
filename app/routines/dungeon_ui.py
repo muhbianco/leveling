@@ -28,6 +28,81 @@ from typing import Any
 from app.market.modals import builtin_arg
 from app.market.ui import BENIGN_MODALS, CLOSE_MODALS_JS, Page
 
+# As duas janelas que o jogo abre sozinho, na hora dele: o resumo do bilhete da mina (`.mnSum`) e o
+# "De volta do Coliseu" (`.lcBackModal`, o mesmo para os outros eventos). Chegam por aviso do servidor
+# e o cliente ainda carrega o módulo da janela: podem abrir bem depois (02/01, vaga 3: o resumo quase
+# 1 min depois do fim do bilhete, no meio da entrada do seguinte; o keeper leu como pergunta do portal
+# e largou o bilhete e a volta). Nunca são pergunta: fecham pelo botão delas em qualquer momento e o
+# script segue. Janela que não é uma das duas não é tocada, nem o aviso do bilhete guardado
+# (`.mnSum.mnCut`). As casas do resumo fechado aqui vão para a rotina em `summary`.
+# `fromDrawer` abre uma janela pela gaveta de AVENTURA. O botão da doca alterna (com a gaveta aberta,
+# outro clique a fecha) e a gaveta se recolhe sozinha quando o HUD é refeito: só clica com ela fechada
+# (`aria-expanded`) e tenta de novo por uns segundos.
+_NOTICES = """
+  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const noticeEnd = (m) => {
+    const c = m.classList;
+    return c.contains('mnCut') ? null : c.contains('mnSum') ? /^fechar$/i
+      : c.contains('lcBackModal') ? /^continuar$/i : null;
+  };
+  const summary = [];
+  const handled = new Set();
+  const closeNotices = async () => {
+    for (let k = 0; k < 6; k += 1) {
+      const m = [...document.querySelectorAll('.slModal')]
+        .find((x) => vis(x) && noticeEnd(x) && !handled.has(x));
+      if (!m) return;
+      handled.add(m);
+      const b = [...m.querySelectorAll('button')]
+        .find((x) => noticeEnd(m).test((x.innerText || '').trim()));
+      if (!b) continue;
+      if (m.classList.contains('mnSum')) {
+        summary.push(...[...m.querySelectorAll('.mnSumTile')]
+          .map((t) => (t.innerText || '').replace(/\\n+/g, ' | ')));
+      }
+      b.click();
+      await sl(400);
+    }
+  };
+  const fromDrawer = async (panel, label, missing) => {
+    const t0 = Date.now();
+    let why = 'sem_dock';
+    for (let k = 0; k < 5 && Date.now() - t0 < 6000; k += 1) {
+      if (k) await sl(500);
+      await closeNotices();
+      if (panel()) return '';
+      const dock = [...document.querySelectorAll('button.slHudDockBtn')]
+        .find((b) => b.dataset.cat === 'adventure');
+      if (!dock) continue;
+      why = missing;
+      if (dock.getAttribute('aria-expanded') !== 'true') dock.click();
+      await sl(600);
+      await closeNotices();
+      const item = [...document.querySelectorAll('button.slHudDrawerItem')]
+        .filter(vis).find((b) => label.test((b.innerText || '').trim()));
+      if (!item) continue;
+      item.click();
+      for (let i = 0; i < 30 && !panel(); i += 1) await sl(250);
+      if (!panel()) return 'sem_painel';
+      await sl(600);
+      return '';
+    }
+    return why;
+  };
+"""
+
+
+def with_notices(params: str, body: str) -> str:
+    """Um script de página que fecha as janelas do jogo (`_NOTICES`) no começo, no fim e onde o
+    `body` chamar `closeNotices`, e devolve em `summary` o resumo da mina que fechou."""
+    return (
+        f"async ({params}) => {{{_NOTICES}  const run = async () => {{{body}\n  }};\n"
+        "  await closeNotices();\n  const r = await run();\n  await closeNotices();\n"
+        "  return summary.length ? {...r, summary} : r;\n}"
+    )
+
+
 STATE_JS = """({benign}) => {
   const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const shown = (sel) => [...document.querySelectorAll(sel)].some(vis);
@@ -59,24 +134,12 @@ STATE_JS = """({benign}) => {
 # (`button.slTab[data-tab]`, a aberta com `.slTabOn`). Lido do bundle público (rift-*.js,
 # panel-*.js e app-core-*.js) em 29/11 e 17/12.
 _OPEN_HUNTS = """
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
   const panel = () => document.querySelector('.slWin.slPanel-hunts');
-  let w = panel();
-  if (!w) {
-    const dock = [...document.querySelectorAll('button.slHudDockBtn')]
-      .find((b) => b.dataset.cat === 'adventure');
-    if (!dock) return {ok: false, why: 'sem_dock'};
-    dock.click();
-    await sl(600);
-    const item = [...document.querySelectorAll('button.slHudDrawerItem')]
-      .filter(vis).find((b) => /^Caçadas/i.test((b.innerText || '').trim()));
-    if (!item) return {ok: false, why: 'sem_cacadas'};
-    item.click();
-    for (let i = 0; i < 30 && !(w = panel()); i += 1) await sl(250);
-    if (!w) return {ok: false, why: 'sem_painel'};
-    await sl(600);
+  if (!panel()) {
+    const why = await fromDrawer(panel, /^Caçadas/i, 'sem_cacadas');
+    if (why) return {ok: false, why};
   }
+  const w = panel();
   const tabOf = (id) => [...w.querySelectorAll('.slTab,button,[role=tab]')]
     .find((b) => b.dataset && b.dataset.tab === id);
   const onTab = () => {
@@ -115,9 +178,9 @@ _OPEN_HUNTS = """
   };
 """
 
-HUNT_SPOT_JS = (
-    "async () => {"
-    + _OPEN_HUNTS
+HUNT_SPOT_JS = with_notices(
+    "",
+    _OPEN_HUNTS
     + """
   // A caçada comum primeiro; senão, a Fenda (17/12: o grupo caça lá, e o keeper só olhava a
   // aba Caçadas, então saía sem destino e, sem o botão do grupo, ficava na cidade); por fim, os
@@ -136,12 +199,20 @@ HUNT_SPOT_JS = (
     return {ok: true, op: here.dataset.op, dif, tab,
             name: here.getAttribute('aria-label') || ''};
   }
-  return {ok: false, why};
-}"""
+  return {ok: false, why};""",
 )
 
-RETURN_HUNT_JS = (
-    "async ({op, dif, tab}) => {"
+# O herói na mina não volta para caçada nenhuma por aqui: entrar numa tiraria ele dela com o bilhete
+# correndo (dono, 19/12: "O keeper nunca sai de uma mineração"). Um Entrar da mina que demorou pode
+# pôr o herói lá no meio da volta: confere de novo antes de cada clique que o levaria.
+_IN_MINE = """
+  const inMine = () => document.documentElement.classList.contains('slInMine');
+  if (inMine()) return {ok: false, why: 'na_mina'};
+"""
+
+RETURN_HUNT_JS = with_notices(
+    "{op, dif, tab}",
+    _IN_MINE
     + _OPEN_HUNTS
     + """
   if (!(await openAtlas(tab || 'hunts'))) return {ok: false, why: 'sem_atlas'};
@@ -159,10 +230,10 @@ RETURN_HUNT_JS = (
   }
   if (!enter) return {ok: false, why: 'sem_entrar'};
   if (enter.disabled) return {ok: false, why: 'entrar_desligado'};
+  if (inMine()) return {ok: false, why: 'na_mina'};
   enter.click();
   await sl(1500);
-  return {ok: true, why: 'entrou'};
-}"""
+  return {ok: true, why: 'entrou'};""",
 )
 
 TAB_DUNGEONS = "dungeons"
@@ -374,9 +445,10 @@ STOP_AUTO_JS = """async () => {
 # (17/12) é o `.slPdmGo` do medidor de dano do grupo, e só aparece para quem NÃO é o líder, com o
 # líder online caçando noutra instância: o líder nunca tem o botão. O medidor redesenha quando o
 # grupo muda (o herói acabou de chegar na cidade): espera até 5 s antes de desistir.
-GROUP_HUNT_JS = """async () => {
-  const sl = (ms) => new Promise((r) => setTimeout(r, ms));
-  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+GROUP_HUNT_JS = with_notices(
+    "",
+    _IN_MINE
+    + """
   const find = () => [...document.querySelectorAll('button')].filter(vis)
     .find((x) => /^Ir para a caçada do grupo$/i.test((x.innerText || '').trim()));
   let b = find();
@@ -385,10 +457,11 @@ GROUP_HUNT_JS = """async () => {
     b = find();
   }
   if (!b) return {ok: false, why: 'sem_botao_do_grupo'};
+  if (inMine()) return {ok: false, why: 'na_mina'};
   b.click();
   await sl(1500);
-  return {ok: true};
-}"""
+  return {ok: true};""",
+)
 
 CLOSE_PANEL_JS = """async () => {
   const w = document.querySelector('.slWin.slPanel-hunts');
@@ -524,6 +597,8 @@ class Result:
     detail: tuple[str, ...] = field(default_factory=tuple)
     # O que o passo mudou no jogo além do pedido (`pular_portal` = ligou a opção de pular o portal).
     note: str = ""
+    # O resumo de um bilhete da mina que estava na tela e este passo fechou (`_NOTICES`), por casa.
+    summary: tuple[str, ...] = field(default_factory=tuple)
 
 
 def _result(raw: Any) -> Result:
@@ -531,8 +606,10 @@ def _result(raw: Any) -> Result:
         return Result(False, "resposta_invalida")
     detail = raw.get("detail")
     items = tuple(str(d) for d in detail) if isinstance(detail, list) else ()
+    summary = raw.get("summary")
+    tiles = tuple(str(t) for t in summary) if isinstance(summary, list) else ()
     return Result(bool(raw.get("ok")), str(raw.get("why") or ""), items,
-                  str(raw.get("note") or ""))  # fmt: skip
+                  str(raw.get("note") or ""), tiles)  # fmt: skip
 
 
 class DungeonUI:

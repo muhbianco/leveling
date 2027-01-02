@@ -417,10 +417,12 @@ def test_an_unexpected_confirmation_is_cancelled(tmp_path: Path) -> None:
 _LEFT = """
 const left = (cls, text, label) => {
   const m = tagged('div', 'slModal ' + cls, text);
-  m.kids = [tagged('button', '', label, {onclick: () => {
+  const tiles = cls === 'mnSum' ? [tagged('div', 'mnSumTile', '8.096\\nPedrinha da Mina')] : [];
+  m.kids = [...tiles, tagged('button', '', label, {onclick: () => {
     log.push('fechou:' + (cls || 'outra')); st.left = st.left.filter((x) => x !== m); }})];
   return m;
 };
+st.left = [];
 """
 
 
@@ -444,6 +446,106 @@ def test_an_old_window_it_cannot_close_does_not_count_but_a_new_question_does(
     ask = "go.onclick = () => { log.push('entrar'); st.modal = 'invadir'; };"
     out = _enter(tmp_path, old + ask)
     assert out["r"]["why"] == "confirmacao_inesperada" and out["log"][-2:] == ["entrar", "voltar"]
+
+
+# As duas janelas que o jogo abre sozinho, na hora dele (classe, texto de 02/01 e o botão).
+_NOTICES = [
+    ("mnSum", "FIM DA MINERAÇÃO PORTAL VERMELHO, PVP 1:00:05 de mineração", "FECHAR"),
+    ("lcBackModal", "DE VOLTA DO COLISEU Sua caçada não parou", "Continuar"),
+]
+
+
+@pytest.mark.parametrize(("cls", "text", "label"), _NOTICES)
+def test_a_window_that_opens_after_the_entry_click_is_not_a_refusal(
+    tmp_path: Path, cls: str, text: str, label: str
+) -> None:
+    # Vaga 3, 02/01 04:00:39 e 05:01:28: a janela abriu depois da limpeza do começo. O jogo tinha
+    # aceitado o Entrar, o keeper leu a janela como pergunta e largou o bilhete.
+    late = (
+        "const enter = go.onclick; go.onclick = () => { enter();"
+        f" st.left.push(left('{cls}', '{text}', '{label}')); }};"
+    )
+    out = _enter(tmp_path, _LEFT + late)
+    assert out["r"]["ok"] is True and out["st"]["entered"] is True
+    assert out["log"][-2:] == ["entrar:pvp:2:red", f"fechou:{cls}"] and out["st"]["left"] == []
+    # O resumo fechado no meio da entrada volta para a rotina (é o do bilhete anterior).
+    want = ["8.096 | Pedrinha da Mina"] if cls == "mnSum" else None
+    assert out["r"].get("summary") == want
+    # O mesmo na volta ao bilhete em uso.
+    out = _enter(tmp_path, _LEFT + "st.keep = 'pvp';" + late, resume=True)
+    assert out["r"]["why"] == "retomado" and out["log"][-1] == f"fechou:{cls}"
+
+
+@pytest.mark.parametrize(("cls", "text", "label"), _NOTICES)
+def test_a_real_question_under_or_over_the_window_is_still_refused(
+    tmp_path: Path, cls: str, text: str, label: str
+) -> None:
+    both = (
+        "go.onclick = () => { log.push('entrar'); st.modal = 'invadir';"
+        f" st.left.push(left('{cls}', '{text}', '{label}')); }};"
+    )
+    out = _enter(tmp_path, _LEFT + both)
+    assert out["r"]["ok"] is False and out["r"]["why"] == "confirmacao_inesperada"
+    assert "Invadir" in out["r"]["detail"][0]
+    assert out["log"][-3:] == ["entrar", f"fechou:{cls}", "voltar"]
+
+
+def test_a_known_window_without_its_button_is_neither_clicked_nor_a_refusal(
+    tmp_path: Path,
+) -> None:
+    late = (
+        "const enter = go.onclick; go.onclick = () => { enter();"
+        " st.left.push(left('lcBackModal', 'DE VOLTA DO COLISEU', 'VER LOJA')); };"
+    )
+    out = _enter(tmp_path, _LEFT + late)
+    assert out["r"]["ok"] is True and out["log"][-1] == "entrar:pvp:2:red"
+
+
+@pytest.mark.parametrize(("cls", "text", "label"), _NOTICES)
+def test_the_gold_question_is_answered_with_the_window_on_top(
+    tmp_path: Path, cls: str, text: str, label: str
+) -> None:
+    # A janela por cima da pergunta do dourado, e outra depois do USAR DOURADO. Na lista do jogo a
+    # de cima é a última.
+    top = (
+        f"const late = () => left('{cls}', '{text}', '{label}');"
+        "const all = document.querySelectorAll;"
+        "document.querySelectorAll = (sel) => (sel === '.slModal' ? all(sel).reverse() : all(sel));"
+        "const enter = go.onclick; go.onclick = () => { enter(); st.left.push(late()); };"
+        "const gold = use.onclick; use.onclick = () => { gold(); st.left.push(late()); };"
+    )
+    out = _enter(tmp_path, _LEFT + "st.red = 0; st.blue = 0;" + top, gold=True)
+    assert out["r"]["ok"] is True and out["st"]["entered"] is True
+    assert out["log"].count("usar-dourado") == 1 and out["log"].count(f"fechou:{cls}") == 2
+    assert "voltar" not in out["log"] and "cancelar" not in out["log"]
+
+
+# A gaveta de AVENTURA como no jogo: o botão alterna (com ela aberta, outro clique a fecha) e os
+# itens não aparecem com a janela do jogo na tela.
+_DRAWER = """
+st.drawer = false;
+Object.defineProperty(item, 'hidden', {get: () => !st.drawer || st.left.length > 0});
+Object.defineProperty(dock.attrs, 'aria-expanded', {get: () => String(st.drawer)});
+dock.onclick = () => { st.drawer = !st.drawer; log.push(st.drawer ? 'abriu' : 'RECOLHEU'); };
+"""
+
+
+@pytest.mark.parametrize("folds", [False, True])
+def test_a_window_over_the_drawer_does_not_stop_the_entry(tmp_path: Path, folds: bool) -> None:
+    once = (
+        "const toggle = dock.onclick; dock.onclick = () => { toggle(); if (st.once) return;"
+        " st.once = true; st.left.push(left('mnSum', 'FIM DA MINERAÇÃO', 'FECHAR'));"
+        f" if ({json.dumps(folds)}) st.drawer = false; }};"
+    )
+    out = _enter(tmp_path, _LEFT + _DRAWER + once)
+    assert out["r"]["ok"] is True and out["r"]["summary"] == ["8.096 | Pedrinha da Mina"]
+    opened = ["abriu", "fechou:mnSum", "abriu"] if folds else ["abriu", "fechou:mnSum"]
+    assert out["log"][: len(opened) + 1] == [*opened, "menu"] and "RECOLHEU" not in out["log"]
+
+
+def test_without_the_mining_item_the_entry_gives_up(tmp_path: Path) -> None:
+    out = _enter(tmp_path, _LEFT + _DRAWER + "item.text = 'Outra coisa';")
+    assert out["r"] == {"ok": False, "why": "sem_mineracao"} and out["log"] == ["abriu"]
 
 
 # O mapa: veios no `__lvlMine` (o que o gancho junta do `miningPush`), o clique de veio do próprio
