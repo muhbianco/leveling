@@ -233,7 +233,7 @@ class Game:
                 bare = False
             return {"ok": True, "phase": "espera" if bare else "normal", "hp": 50, "max": 100,
                     "bare": bare, "mecs": [{"c": "mare", "ok": True, "perf": False}],
-                    "stats": {"downs": 1}, "log": ["0 mecanica mare"]}  # fmt: skip
+                    "stats": {"downs": 1, "by": ["cauda"]}, "log": ["0 mecanica mare"]}  # fmt: skip
         if script == tui.STOP_JS:
             return {"ok": True}
         if script == tui.CLOSE_END_JS:
@@ -988,3 +988,13 @@ async def test_each_account_has_its_own_day_and_pieces(make: Any) -> None:
     back = build(w.dir, game=w.game, account=lambda: who[0])
     await back.runner.tick()
     assert w.game.worn == GEAR
+
+
+def test_the_result_names_what_knocked_the_hero_down() -> None:
+    mecs = ({"c": "mare", "ok": True}, {"c": "selo", "ok": False})
+    view = tui.FightView(True, mecs=mecs, stats={"downs": 4},
+                         blows=("cauda", "", "cauda", "salto"))  # fmt: skip
+    assert throne.fight_text(view, 110) == (
+        "1:50, 1 de 2 mecânicas certas, 4 quedas (2x Giro da Cauda, Salto)"
+    )
+    assert throne.fight_text(tui.FightView(True), 65) == "1:05, 0 de 0 mecânicas certas, 0 quedas"

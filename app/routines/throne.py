@@ -28,6 +28,7 @@ import contextlib
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -129,6 +130,17 @@ MEC_NAMES = {"mare": "Maré Alta", "perolas": "Pérola do Abismo", "valvulas": "
              "balanca": "Ilha na Balança", "circuito": "Circuito do Cristal",
              "polaridade": "Polaridade", "corda": "Corda de Raio", "encaixe": "Disco Partido",
              "pares": "Pares de Pedra"}  # fmt: skip
+# Os golpes, como o jogo os chama (os do Tauron ele não nomeia: vai o nome de dentro dele).
+BLOW_NAMES = {"arpao": "Arpão da Âncora", "cauda": "Giro da Cauda", "bolha": "Prisão de Bolha",
+              "jato": "Jato de Água", "redemoinho": "Redemoinho do Mar",
+              "chuva": "Chuva de Bolhas", "onda": "Onda Gigante", "estocada": "Estocada Tripla",
+              "meialua": "Meia-Lua de Vento", "lancaceu": "Lança do Céu",
+              "rasante": "Voo Rasante", "penas": "Penas de Ouro", "olho": "Olho do Furacão",
+              "aguias": "Águias de Vento", "cortes": "Cortes Cruzados",
+              "casulo": "Casulo de Asas", "punho": "Punho Foguete", "palmas": "Palma de Trovão",
+              "espinhos": "Espinhos de Pedra", "raio": "Raio do Cristal", "maos": "Mãos de Pedra",
+              "cerca": "Cerca Elétrica", "orbita": "Pedras em Órbita", "bola": "Bola de Pedra",
+              "chao": "Chão Elétrico"}  # fmt: skip
 PHASES = {"nu": "sem as peças, até o primeiro dano", "espera": "sem as peças, só desviando",
           "pronto": "esperando os golpes voltarem da recarga",
           "vestir": "vestindo as peças", "estouro": "gastando os golpes",
@@ -186,8 +198,11 @@ def fight_text(view: FightView, seconds: float) -> str:
     good = sum(1 for m in view.mecs if m.get("ok"))
     took = f"{int(seconds // 60)}:{int(seconds % 60):02d}"
     falls = view.stats.get("downs", 0)
+    blows = Counter(BLOW_NAMES.get(b, b.capitalize()) for b in view.blows if b)
+    why = ", ".join(f"{n}x {b}" if n > 1 else b for b, n in blows.items())
     return (f"{took}, {good} de {len(view.mecs)} mecânicas certas, "
-            f"{falls} {'queda' if falls == 1 else 'quedas'}")  # fmt: skip
+            f"{falls} {'queda' if falls == 1 else 'quedas'}"
+            f"{f' ({why})' if why else ''}")  # fmt: skip
 
 
 class ThroneRunner:
@@ -709,8 +724,9 @@ class ThroneRunner:
                 "at": utcnow_iso()}  # fmt: skip
         self._day()["last"] = last
         await self._write()
-        logger.info("throne fight: ping %s ms, a frame each %s ms (%s drawn), %s falls, %s rolls",
-                    view.stats.get("ping"), view.stats.get("frame"), view.stats.get("cost"),
+        logger.info("throne fight: ping %s ms, the screen %s ms behind, a frame each %s ms "
+                    "(%s drawn), %s falls, %s rolls", view.stats.get("ping"),
+                    view.stats.get("view"), view.stats.get("frame"), view.stats.get("cost"),
                     view.stats.get("downs"), view.stats.get("rolls"))  # fmt: skip
         for line in view.log:
             logger.info("throne fight: %s", line)

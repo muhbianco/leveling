@@ -666,24 +666,118 @@ def test_each_arena_is_measured_on_its_map(tmp_path: Path) -> None:
 
 
 def test_the_servers_distance_is_discounted(tmp_path: Path) -> None:
-    # Da hel1 são ~220 ms até o jogo (7 no PC onde o desvio foi medido): sai um tanto antes.
-    def left_at(ping: str) -> float:
+    # Da hel1 são ~220 ms até o jogo (7 no PC do dono), e a tela fica mais atrás do servidor lá (o
+    # jogo estica o atraso do desenho): o Rolamento sai esse tanto antes.
+    def rolled_at(ping: int, behind: int) -> float:
         out = fight(tmp_path, "normal", _REAL_MAP + f"""
-          modeNow = 'semi'; hero.x = 700; hero.y = 850; boss.x = 1060; boss.y = 850;
-          pages = (s) => (s === '.slHudPingText' ? {{textContent: '{ping}'}} : null);
-          const a = {{f: {{tipo: 'circulo', raio: 50}}, centros: [{{x: 700, y: 850}}], tImp: 1300}};
-          let out = 0;
+          modeNow = 'semi'; hero.x = 912; hero.y = 850; boss.x = 912; boss.y = 850;
+          pages = (s) => (s === '.slHudPingText' ? {{textContent: '{ping}ms'}} : null);
+          world.entities.delay = {{streamNow: () => now}};
+          Object.defineProperty(world.entities, 'renderTime', {{get: () => now - {behind}}});
+          const a = {{f: {{tipo: 'circulo', raio: 300}}, centros: [{{x: 912, y: 850}}],
+            tImp: 1500}};
           motor.FX.avisos = [a];
-          await go(1290, () => {{
-            if (!out && !T.inside(a, hero.x, hero.y, 0, 2)) out = motor.rel;
-          }});
-          console.log(JSON.stringify({{out, lag: T.lag}}));
+          let out = 0;
+          await go(1490, () => {{ if (!out && T.stats.rolls) out = motor.rel; }});
+          console.log(JSON.stringify({{out}}));
         """)  # fmt: skip
         assert out["out"] > 0
-        return float(out["lag"])
+        return float(out["out"])
 
-    assert left_at("7ms") < 30
-    assert 200 <= left_at("222ms") < 260
+    home = rolled_at(7, 130)
+    # Protege por 0,5 s desde que chega: o golpe tem de cair dentro disso.
+    assert 1500 - 130 - 7 - 480 < home < 1500 - 130 - 7
+    assert 180 <= home - rolled_at(222, 130) <= 250
+    assert 90 <= home - rolled_at(7, 250) <= 150
+
+
+def test_in_the_whirlpool_the_hero_is_where_the_server_has_it(tmp_path: Path) -> None:
+    # 02/01: o puxão só existe no servidor. A tela mostrava o herói fora do círculo do meio, o
+    # script não rolava, e ele caía com o Rolamento pronto.
+    def rolls(server_x: int) -> int:
+        out = fight(tmp_path, "normal", _REAL_MAP + f"""
+          modeNow = 'semi'; boss.x = 1300; boss.y = 850; hero.x = 740; hero.y = 850;
+          pages = (s) => (s === '.slHudPingText' ? {{textContent: '200ms'}} : null);
+          world.entities.delay = {{streamNow: () => now}};
+          Object.defineProperty(world.entities, 'renderTime', {{get: () => now - 200}});
+          world.entities.entries.get(1).buf = {{get latest() {{
+            return {{t: now - 100, x: {server_x}, y: 850}}; }}}};
+          const c = {{x: 912, y: 850}};
+          const middle = {{f: {{tipo: 'circulo', raio: 62}}, centros: [c], tImp: 1900}};
+          live = {{giro: {{...c, ate: 1900}}}};
+          motor.b = {{x: 1300, y: 850, sk: {{c: 'redemoinho', a: {{}}}}}};
+          motor.FX.avisos = [middle];
+          await go(1500, () => {{ hero.x = 740; hero.y = 850; }});
+          console.log(JSON.stringify({{rolls: T.stats.rolls}}));
+        """)  # fmt: skip
+        return int(out["rolls"])
+
+    assert rolls(server_x=850) >= 1
+    assert rolls(server_x=600) == 0
+
+
+def test_the_roll_waits_for_the_side_the_tail_reaches(tmp_path: Path) -> None:
+    # A volta dura 0,7 s: quem está no começo dela leva logo depois da marca; do outro lado, no fim.
+    def rolled_at(x: int, y: int) -> float:
+        out = fight(tmp_path, "normal", _REAL_MAP + f"""
+          modeNow = 'semi'; boss.x = 912; boss.y = 850; hero.x = {x}; hero.y = {y};
+          const ring = {{f: {{tipo: 'circulo', raio: 190}}, centros: [{{x: 912, y: 850}}],
+            tImp: 900}};
+          motor.b = {{x: 912, y: 850, sk: {{c: 'cauda', a: ring, dd: 'e',
+            S: {{ms: Array(20).fill(50), a: 10, b: 20}}}}}};
+          motor.FX.avisos = [ring];
+          let out = 0;
+          await go(1500, () => {{
+            hero.x = {x}; hero.y = {y};
+            if (motor.rel > 900) motor.FX.avisos = [];
+            if (!out && T.stats.rolls) out = motor.rel;
+          }});
+          console.log(JSON.stringify({{out}}));
+        """)  # fmt: skip
+        return float(out["out"])
+
+    first, last = rolled_at(940, 760), rolled_at(820, 830)
+    assert first > 0 and 350 < last - first < 600
+
+
+def test_it_runs_while_the_boss_is_under_the_water(tmp_path: Path) -> None:
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; boss.x = 912; boss.y = 850; hero.x = 1290; hero.y = 850;
+      await go(300);
+      const from = hero.x;
+      motor.b = {x: 912, y: 850, sk: {c: 'mergulho', a: null}};
+      await go(900);
+      console.log(JSON.stringify({ran: Math.hypot(hero.x - from, hero.y - 850),
+        rolls: T.stats.rolls}));
+    """)  # fmt: skip
+    assert out["ran"] > 100 and out["rolls"] == 0
+
+
+@pytest.mark.parametrize(
+    ("dies", "said", "by"),
+    [
+        (1450, "caiu: chuva dentro", "chuva"),
+        (4000, "caiu: sem golpe por perto", ""),
+    ],
+)
+def test_each_fall_says_what_did_it(tmp_path: Path, dies: int, said: str, by: str) -> None:
+    out = fight(tmp_path, "normal", _REAL_MAP + f"""
+      modeNow = 'semi'; boss.x = 1300; boss.y = 850; hero.x = 700; hero.y = 850;
+      pages = (s) => (s === '.slHudPingText' ? {{textContent: '200ms'}}
+        : s === 'button.slHudRoll' ? {{classList: {{contains: () => true}}}} : null);
+      const far = {{f: {{tipo: 'circulo', raio: 50}}, centros: [{{x: 1500, y: 850}}], tImp: 700}};
+      const on = {{f: {{tipo: 'circulo', raio: 300}}, centros: [{{x: 700, y: 850}}], tImp: 1400}};
+      motor.b = {{x: 1300, y: 850, sk: {{c: 'chuva', a: null}}}};
+      motor.FX.avisos = [far, on];
+      await go({dies}, () => {{ if (motor.rel > 1500) motor.FX.avisos = []; }});
+      hero.hp = 0;
+      await go(60);
+      console.log(JSON.stringify({{log: T.log, by: T.stats.by, downs: T.stats.downs}}));
+    """)  # fmt: skip
+    assert out["downs"] == 1 and out["by"] == [by]
+    falls = [line for line in out["log"] if "caiu" in line]
+    assert len(falls) == 1 and said in falls[0]
+    assert "sem rolar" in falls[0] and "rede 200" in falls[0]
 
 
 def test_the_keys_are_released_when_the_keeper_goes_away(tmp_path: Path) -> None:

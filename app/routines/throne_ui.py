@@ -326,7 +326,10 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   T.beat = Date.now();
   T.log = [];
   T.mecs = [];
-  T.stats = {dodges: 0, rolls: 0, downs: 0};
+  T.stats = {dodges: 0, rolls: 0, downs: 0, dry: 0, by: []};
+  T.list = [];
+  T.hits = new Map();
+  T.rollAt = -1e9;
   T.dressTries = 0;
   T.castAt = {};
   T.dressing = false;
@@ -344,7 +347,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   T.pull = null;
   T.tail = null;
   T.fight = 0;
-  T.lag = 0;
+  T.net = 0;
   T.lagAt = -1e9;
   T.due = new WeakMap();
   T.floorOf = null;
@@ -700,11 +703,9 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   };
 
   // --- desviar dos golpes marcados no chão
-  // Medido na luta (01/01): as medidas do golpe valem `FX.K` (2) vezes o número dele, e o servidor
-  // cobra o golpe ~0,2 s antes da hora da marca (`EARLY`). Quem está rolando não leva.
-  // Isso foi medido no PC do dono, a 7 ms do jogo e a 60 quadros. Da hel1 são ~220 ms de ida e
-  // volta (01/01), com a tela mais lenta: `T.lag` é o que há a mais, lido a cada 2 s no "ping" do
-  // jogo, com o tempo de um quadro. Sem ele o herói saía de cada golpe um quarto de segundo tarde.
+  // Medido na luta (01/01): as medidas do golpe valem `FX.K` (2) vezes o número dele, e quem está
+  // rolando não leva. Da hel1 são ~220 ms de ida e volta até o jogo, com a tela mais lenta; do PC
+  // do dono, 7. O "ping" que o próprio jogo mostra é lido a cada 2 s.
   const LAG_MAX = 600;
   const readLag = (mo) => {
     const now = performance.now();
@@ -719,9 +720,25 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     const shown = document.querySelector('.slHudPingText');
     const ping = parseInt((shown && shown.textContent) || '', 10);
     if (ping >= 0) T.ping = ping;
-    T.lag = Math.min(LAG_MAX, Math.max(0, T.ping - 7) + Math.max(0, T.frame - 17));
+    T.net = Math.min(LAG_MAX, T.ping);
+    T.view = behind();
   };
-  const R = 24, SPEED = 165, EARLY = 230;
+  const R = 24, SPEED = 165;
+  // A velocidade do herói, que o servidor diz a cada passo.
+  const pace = () => {
+    const v = world().motion && world().motion.speed;
+    return v > 60 && v < 600 ? v : SPEED;
+  };
+  // Quanto a tela está atrás do que já chegou do servidor. O jogo atrasa o desenho de propósito, e
+  // estica esse atraso quando as mensagens chegam tremidas: 0,12 s no PC do dono, 0,19 a 0,26 s com
+  // os quadros da hel1. `VIEW`: o do PC, para quando o jogo trocar o relógio de lugar.
+  const VIEW = 140;
+  const behind = () => {
+    const en = world().entities;
+    const d = en.delay;
+    const gap = d && typeof d.streamNow === 'function' ? d.streamNow() - en.renderTime : NaN;
+    return gap >= 0 && gap < 1500 ? gap : VIEW;
+  };
   // Quanto falta para sair do golpe (0 = fora dele): dentro de um golpe grande, o caminho mais
   // curto para fora vale mais, mesmo quando não dá para sair a tempo.
   const depth = (a, x, y, pad, k) => {
@@ -755,94 +772,118 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   const inside = (a, x, y, pad, k) => depth(a, x, y, pad, k) > 0;
   T.inside = inside;
   // Os golpes de agora: as marcas e o que segue ativo depois delas (o jato, as ondas, a cauda e o
-  // redemoinho). `dt`: quanto falta para o golpe cobrar; `roll`: quanto falta para a hora de rolar.
+  // redemoinho). `dt` a `end`: quando o golpe cobra; `roll`: quanto falta para ele cobrar daqui.
+  // Tudo contado na hora em que o passo de agora chega ao servidor (`until`).
   // Dois golpes do Abyron não cobram na hora da marca (01/01: eram quase todas as quedas da luta):
   // - Giro da Cauda (380 em volta dele, ~0,95 s de aviso): a cauda dá a volta depois da marca e
-  //   pega quem ela alcança, 0,2 a 0,4 s mais tarde. Dá tempo de sair andando, e o Rolamento feito
-  //   antes da marca acabava antes de ela chegar.
+  //   pega cada lado numa hora, até 0,7 s mais tarde (`sweep`).
   // - Redemoinho do Mar: o 1º círculo só mostra onde o mar vai puxar e não machuca; quem mata é o
   //   do meio, 1,9 s depois, com a água puxando para ele. Rolar no 1º deixava sem Rolamento no 2º.
-  const LATE = 90;
-  // A volta da cauda dura ~0,7 s e pega cada lado numa hora (medido: 139, 249 e 355 ms depois da
-  // marca). Na bancada, sair do alcance logo no começo dela foi melhor que esperar a hora certa.
-  const TAIL_LATE = 130, TAIL_ROLL = 20, TAIL_LASTS = 760;
-  const threats = (mo, bo) => {
+  const EARLY = 130, LATE = 90, TAIL = 760, POOL = 1900;
+  // Quanto depois da marca a cauda chega neste lado: a conta do próprio jogo.
+  const sweep = (sk, c, x, y) => {
+    const ms = sk.S && sk.S.ms ? sk.S.ms.slice(sk.S.a, sk.S.b).reduce((p, q) => p + q, 0) * 4 / 3
+      : TAIL;
+    const from = sk.dd === 'e' || sk.dd === 'o' ? -Math.PI / 2 : 0;
+    const way = sk.dd === 'o' || sk.dd === 'n' ? -1 : 1;
+    const lap = 2 * Math.PI;
+    return ((way * (Math.atan2(y - c.y, x - c.x) - from) % lap + lap) % lap) / lap * ms;
+  };
+  const threats = (mo, me) => {
     const k = mo.FX.K || 2;  // a das marcas; `mo.k` é a do desenho do chefe (1,84 na Zefira)
     const out = [];
     const wall = performance.now();
-    // Quanto falta, no relógio do servidor. O do motor (`mo.rel`) anda no máximo 0,1 s por quadro:
-    // em tela lenta ele fica para trás, e a marca ainda mostra 0,3 s quando o golpe já caiu. Vale
-    // a hora vista quando a marca nasceu. E o que a tela mostra já passou lá, e o passo de agora
-    // chega depois (`lag`).
+    const view = behind();
+    // Quanto falta para a hora de `at`, contado de quando o passo de agora chega ao servidor. O que
+    // a tela mostra já passou lá (`view`), e o passo ainda leva a ida e a volta da rede (`net`). O
+    // relógio do motor (`mo.rel`) anda no máximo 0,1 s por quadro: em tela lenta ele fica para
+    // trás, e por isso vale a menor conta já vista para a mesma marca.
     const until = (ref, at) => {
-      const due = Math.min(T.due.get(ref) ?? Infinity, wall + at - mo.rel);
+      const due = Math.min(T.due.get(ref) ?? Infinity, wall + at - mo.rel - view);
       T.due.set(ref, due);
-      return due - wall - T.lag;
+      return due - wall - T.net;
     };
-    const mark = (a, dt, roll, end) => out.push({dt: Math.max(0, dt), end: Math.max(0, end), roll,
-      deep: (x, y, pad) => depth(a, x, y, pad, k)});
+    const mark = (a, dt, roll, end, name) => out.push({dt: Math.max(0, dt), end: Math.max(0, end),
+      roll, name, ref: a.ref || a, deep: (x, y, pad) => depth(a, x, y, pad, k)});
     const now = mo.b && mo.b.sk;
     const live = mo.GO.M && typeof mo.GO.M.estado === 'function' ? mo.GO.M.estado() : {};
     T.pull = null;
+    const lash = (a, sk, left) => {
+      const hit = left + sweep(sk, a.centros[0], me.x, me.y);
+      if (hit > -LATE) mark(a, hit - 130, hit, hit + 130, 'cauda');
+    };
     for (const a of mo.FX.avisos || []) {
       const left = until(a, a.tImp);
-      const kind = now && now.a === a ? now.c : '';
+      const own = now && now.a === a;
+      const kind = own ? now.c : '';
       // A marca já vencida no relógio do servidor pode seguir na tela: a cauda e o redemoinho batem
       // depois dela.
-      if (left <= -({cauda: TAIL_LASTS, redemoinho: 1900}[kind] || 150)) continue;
+      if (left <= -({cauda: TAIL, redemoinho: POOL}[kind] || 150)) continue;
       if (kind === 'redemoinho') {
         const c = a.centros[0];
-        T.pull = {x: c.x, y: c.y, from: Math.max(0, left), R: 1.22 * (a.f.raio || 136) * k};
-        const last = left + 1900;
-        mark({f: {tipo: 'circulo', raio: 62}, centros: [c]}, last - EARLY, last - 100, last + LATE);
+        T.pull = {x: c.x, y: c.y, from: left, R: 1.22 * (a.f.raio || 136) * k};
+        const last = left + POOL;
+        mark({f: {tipo: 'circulo', raio: 62}, centros: [c], ref: a}, last - EARLY, last,
+          last + LATE, kind);
       } else if (kind === 'cauda') {
-        T.tail = {a, until: wall + left + TAIL_LASTS};
-        mark(a, left + TAIL_LATE, left + 200 - TAIL_ROLL, left + TAIL_LASTS);
-      } else {
-        // O golpe do meio do redemoinho cobra até 0,1 s depois da marca: rolar mais perto dela.
-        const last = live.giro && a.centros[0].x === live.giro.x && a.centros[0].y === live.giro.y;
-        mark(a, left - EARLY, last ? left - 100 : left - EARLY, left + LATE);
-      }
+        T.tail = {a, sk: now, due: wall + left};
+        lash(a, now, left);
+      } else mark(a, left - EARLY, left, left + LATE, (now && now.c) || 'marca');
     }
     // A marca some quando a cauda começa a volta, e é aí que ela pega.
     const tail = T.tail;
     if (tail && !(mo.FX.avisos || []).includes(tail.a)) {
-      if (wall < tail.until && now && now.a === tail.a) mark(tail.a, 0, 0, tail.until - wall);
+      if (wall < tail.due + TAIL && now === tail.sk) lash(tail.a, tail.sk, tail.due - wall);
       else T.tail = null;
     }
     const pool = live.giro;
-    if (pool && until(pool, pool.ate) > 0) T.pull = {x: pool.x, y: pool.y, from: 0, R: 332};
+    if (pool) {
+      const last = until(pool, pool.ate);
+      if (last > 0) T.pull = {x: pool.x, y: pool.y, from: last - POOL, R: 332};
+    }
     const jet = live.jorro;
     const flows = jet ? until(jet, jet.ate) : 0;
     if (flows > 0) {
       const f = {tipo: 'linha', raio: jet.R, ang: jet.ang, largura: 86};
-      mark({f, centros: [bo]}, 0, 0, flows);
+      mark({f, centros: [mo.b], ref: jet}, 0, 0, flows, 'jato');
     }
+    // As ondas andam 0,6 por ms, e no servidor já estão mais à frente.
+    const ahead = 0.6 * (view + T.net);
     for (const o of live.ondas || []) {
       const left = (o.R || 600) + 80 - Math.hypot(o.x - o.x0, o.y - o.y0);
       const deep = (x, y, pad) => {
         const u = (x - o.x) * o.ux + (y - o.y) * o.uy;
         const v = Math.abs(-(x - o.x) * o.uy + (y - o.y) * o.ux);
         const half = (o.L || 132) / 2 + pad;
-        return u > -50 && u < left && v < half ? half - v : 0;
+        return u > ahead - 50 && u < left && v < half ? half - v : 0;
       };
-      out.push({dt: 250, end: 500, roll: 250, deep});
+      const u = (me.x - o.x) * o.ux + (me.y - o.y) * o.uy - ahead;
+      const hit = Math.max(0, u / 0.6);
+      out.push({dt: Math.max(0, hit - 100), end: hit + 100, roll: hit, deep, name: 'onda', ref: o});
+    }
+    // Mergulho: ele some e sai embaixo do herói, num círculo (244) que não dá para deixar andando a
+    // partir do aviso. Já correndo quando ele escolhe o lugar, o herói sai mais longe dele, e o
+    // golpe seguinte, que vem logo e sem Rolamento, pega menos.
+    if (now && now.c === 'mergulho' && !now.a) {
+      const {x: x0, y: y0} = me;
+      out.push({dt: 1150, end: 1150, roll: Infinity, name: 'mergulho',
+        deep: (x, y, pad) => Math.max(0, 244 + pad - Math.hypot(x - x0, y - y0))});
     }
     return out;
   };
   // Onde o herói estará daqui a `ms`, andando `dist` nesta direção, com o redemoinho puxando
   // (medido: `PULL` por segundo no meio dele, menos na beira).
   const PULL = 140;
-  const after = (me, ux, uy, dist, ms) => {
-    const q = T.pull;
+  const after = (me, ux, uy, dist, ms, q = T.pull) => {
+    const speed = pace();
     if (!q || Math.hypot(me.x - q.x, me.y - q.y) > q.R + 220) {
-      const walk = Math.min(dist, SPEED * ms / 1000);
+      const walk = Math.min(dist, speed * ms / 1000);
       return [me.x + ux * walk, me.y + uy * walk];
     }
     let x = me.x, y = me.y, left = dist;
     for (let t = 0; t < ms; t += 100) {
       const dt = Math.min(100, ms - t) / 1000;
-      const go = Math.min(left, SPEED * dt);
+      const go = Math.min(left, speed * dt);
       x += ux * go; y += uy * go; left -= go;
       const dx = q.x - x, dy = q.y - y, d = Math.hypot(dx, dy) || 1;
       if (t >= q.from && d < q.R) {
@@ -852,6 +893,57 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
       }
     }
     return [x, y];
+  };
+  // Onde o servidor terá o herói quando o passo de agora chegar lá. A tela já mostra isso, menos no
+  // redemoinho: o jogo não soma o puxão no próprio herói, e a tela o punha 50 a 60 pontos mais
+  // longe do meio. Parecia fora do círculo, não rolava, e caía (02/01: o que mais derrubava).
+  const there = (me) => {
+    const q = T.pull;
+    const en = world().entities;
+    const own = en.entries.get(en.own);
+    const seen = own && own.buf && own.buf.latest;
+    if (!q || !seen || !en.delay || typeof en.delay.streamNow !== 'function') return me;
+    const ms = Math.min(900, Math.max(0, en.delay.streamNow() - seen.t + T.net));
+    const [ux, uy] = T.dir >= 0 ? DIRS[T.dir] : [0, 0];
+    const [x, y] = after(seen, ux, uy, T.dir >= 0 ? 1e3 : 0, ms, {...q, from: q.from + ms});
+    return {x, y};
+  };
+  // A caixa-preta: cada golpe, como o herói estava na hora em que ele cobrou. A queda só dizia
+  // "caiu", e a causa das duas da 1ª luta na hel1 teve de ser achada na bancada.
+  const note = (me) => {
+    const now = performance.now();
+    const {x, y} = there(me);
+    for (const a of T.list) {
+      if (!a.ref || a.roll > 600 || a.roll < -60) continue;
+      T.hits.delete(a.ref);
+      T.hits.set(a.ref, {name: a.name, at: now + a.roll, deep: Math.round(a.deep(x, y, 0))});
+      if (T.hits.size > 12) T.hits.delete(T.hits.keys().next().value);
+    }
+    // Dentro do golpe, sem rolar, e de pé: a área dele é menor do que a desenhada (ou a conta da
+    // hora está errada). Serve para acertar as medidas da próxima vez.
+    for (const h of T.hits.values()) {
+      if (h.told || now < h.at + T.net + behind() + 500) continue;
+      h.told = true;
+      const rolled = h.at - T.rollAt;
+      if (h.deep > 0 && !(rolled > -100 && rolled < 600) && (T.stats.dry += 1) <= 12) {
+        say('ileso dentro: ' + h.name + ' ' + h.deep);
+      }
+    }
+  };
+  // O golpe da queda: o que cobrou mais perto de agora, descontado o caminho até a tela.
+  const blame = (me, bo) => {
+    const at = performance.now() - T.net - behind();
+    const hit = [...T.hits.values()].sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
+    const near = hit && Math.abs(hit.at - at) < 700 ? hit : null;
+    if (near) near.told = true;
+    T.stats.by.push(near ? near.name : '');
+    const rolled = ((near ? near.at : at) - T.rollAt) / 1000;
+    return ['caiu: ' + (near ? near.name + (near.deep > 0 ? ' dentro ' + near.deep : ' fora')
+      : 'sem golpe por perto'),
+    rolled < 60 ? 'rolou ' + rolled.toFixed(1) + ' s antes' : 'sem rolar',
+    bo ? 'a ' + Math.round(Math.hypot(me.x - bo.x, me.y - bo.y)) + ' dele' : '',
+    'rede ' + T.net, 'tela ' + Math.round(behind()), 'quadro ' + Math.round(T.frame)]
+      .filter(Boolean).join(', ');
   };
   // Onde dá para pisar: o mapa da arena do próprio jogo (quadrados de 32, '0' = livre), menos as
   // faixas estreitas. Dono, 01/01: "na parte mais baixa do mapa. tem um portao, e se vc desvia pra
@@ -981,6 +1073,9 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     if (uy < -0.38) dirs.push('w');
     return dirs;
   };
+  // O Rolamento protege por 0,5 s desde que chega ao servidor. Mais cedo dentro disso, a recarga
+  // (3 s) também acaba mais cedo, e o golpe seguinte o encontra pronto.
+  const ROLL = 400;
   const roll = (me, mo, list) => {
     let best = null;
     DIRS.forEach(([ux, uy], i) => {
@@ -1001,7 +1096,11 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   const dodge = (me, bo, mo, away) => {
     if (mode() === 'auto') { stop(); return; }  // o jogo ainda anda sozinho, e não ouve as teclas
     [NEAR, FAR] = reach(away);
-    const list = threats(mo, bo);
+    const list = T.list;
+    me = there(me);
+    // No mergulho ele vai sair embaixo do herói: é de lá que se conta o espaço até a parede.
+    const now = mo.b && mo.b.sk;
+    if (now && now.c === 'mergulho') bo = now.a ? now.a.centros[0] : me;
     const {best, here} = choose(me, bo, mo, list);
     const danger = list.some((a) => a.deep(me.x, me.y, R));
     const move = best.i >= 0 && (danger || here - best.s > (T.dir >= 0 ? 10 : 55));
@@ -1015,11 +1114,12 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
       press(keysOf(DIRS[best.i]));
     }
     // Andando não sai a tempo: o Rolamento, para a hora do golpe cair no meio dele.
-    const now = performance.now();
+    const at = performance.now();
     // (A recarga é de 3 s: gastar um quando dava para sair andando é ficar sem ele no próximo.)
-    const late = list.filter((a) => a.roll < 200 + T.gap / 2 && a.deep(me.x, me.y, 10));
-    if (late.length && best.s > 5000 && now - (T.rollAt || 0) > 520 && rollReady()) {
-      T.rollAt = now;
+    const pad = T.pull ? 40 : 10;
+    const late = list.filter((a) => a.roll < ROLL + T.gap / 2 && a.deep(me.x, me.y, pad));
+    if (late.length && best.s > 5000 && at - T.rollAt > 520 && rollReady()) {
+      T.rollAt = at;
       T.stats.rolls += 1;
       roll(me, mo, list);
     }
@@ -1088,7 +1188,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     const mm = mecMotor();
     readLag(mo);
     const playing = !!(mm && mm.ME.ativo && mm.ME.ativo());
-    if (me.hp <= 0 && !T.down) { T.down = true; T.stats.downs += 1; say('caiu'); }
+    if (me.hp <= 0 && !T.down) { T.down = true; T.stats.downs += 1; say(blame(me, bo)); }
     if (me.hp > 0) T.down = false;
     if (bo) {
       // No truque, a vida do chefe a cada passo fica no registro (o estouro dura ~2 s).
@@ -1116,6 +1216,8 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     const hud = mode();
     if (!hud || !bo || T.down || css().contains('slCinema')) { stop(); return; }
     const now = performance.now();
+    T.list = threats(mo, me);
+    note(me);
     if (T.phase === 'nu') {
       // Sem as peças: o automático até o primeiro dano (é ele que trava a vida do chefe)...
       if (bo.hp < bo.maxHp) {
@@ -1244,7 +1346,8 @@ WATCH_JS = r"""() => {
   const b = T.boss || {};
   return {ok: true, phase: T.phase, why: T.why || '', err: T.err || '', hp: Number(b.hp || 0),
     max: Number(b.max || 0), bare: !!T.bare, mecs: T.mecs, log: T.log.slice(-60),
-    stats: {...T.stats, ping: T.ping || 0, frame: Math.round(T.frame || 0), cost: T.cost || 0}};
+    stats: {...T.stats, ping: T.ping || 0, frame: Math.round(T.frame || 0), cost: T.cost || 0,
+      view: Math.round(T.view || 0)}};
 }"""
 
 STOP_JS = r"""() => {
@@ -1568,6 +1671,8 @@ class FightView:
     mecs: tuple[dict[str, Any], ...] = ()
     stats: dict[str, int] = field(default_factory=dict)
     log: tuple[str, ...] = ()
+    # O golpe de cada queda, na ordem ("" = nenhum por perto).
+    blows: tuple[str, ...] = ()
 
 
 def read_piece(raw: object) -> Piece | None:
@@ -1642,7 +1747,8 @@ class ThroneUI:
                          str(raw.get("err") or ""), int(raw.get("hp") or 0),
                          int(raw.get("max") or 0), bool(raw.get("bare")), mecs,
                          {str(k): int(v) for k, v in stats.items() if isinstance(v, int | float)},
-                         tuple(str(x) for x in raw.get("log") or ()))  # fmt: skip
+                         tuple(str(x) for x in raw.get("log") or ()),
+                         tuple(str(x) for x in stats.get("by") or ()))  # fmt: skip
 
     async def stop(self) -> Result:
         return _result(await self._page.evaluate(STOP_JS))
