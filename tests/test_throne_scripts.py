@@ -691,6 +691,26 @@ def test_the_servers_distance_is_discounted(tmp_path: Path) -> None:
     assert 90 <= home - rolled_at(7, 250) <= 150
 
 
+def test_a_silent_server_does_not_bring_the_strike_forward(tmp_path: Path) -> None:
+    # Sem nada mudando na tela o servidor cala, e o jogo segura o relógio do desenho (`holdBack`); o
+    # do motor dos golpes segue. Contada como atraso, a espera vencia a marca antes da hora.
+    def rolled_at(silence: int) -> float:
+        out = fight(tmp_path, "normal", _REAL_MAP + f"""
+          modeNow = 'semi'; hero.x = 912; hero.y = 850; boss.x = 912; boss.y = 850;
+          const held = () => Math.max(0, Math.min(now - 200, {silence}));
+          world.entities.delay = {{streamNow: () => now, holdBack: held}};
+          Object.defineProperty(world.entities, 'renderTime', {{get: () => now - 130 - held()}});
+          motor.FX.avisos = [{{f: {{tipo: 'circulo', raio: 300}}, centros: [{{x: 912, y: 850}}],
+            tImp: 1500}}];
+          let out = 0;
+          await go(1490, () => {{ if (!out && T.stats.rolls) out = motor.rel; }});
+          console.log(JSON.stringify({{out}}));
+        """)  # fmt: skip
+        return float(out["out"])
+
+    assert rolled_at(0) == rolled_at(600) > 0
+
+
 def test_in_the_whirlpool_the_hero_is_where_the_server_has_it(tmp_path: Path) -> None:
     # 02/01: o puxão só existe no servidor. A tela mostrava o herói fora do círculo do meio, o
     # script não rolava, e ele caía com o Rolamento pronto.
@@ -748,9 +768,9 @@ def test_it_runs_while_the_boss_is_under_the_water(tmp_path: Path) -> None:
       motor.b = {x: 912, y: 850, sk: {c: 'mergulho', a: null}};
       await go(900);
       console.log(JSON.stringify({ran: Math.hypot(hero.x - from, hero.y - 850),
-        rolls: T.stats.rolls}));
+        rolls: T.stats.rolls, seen: T.list.map((a) => a.name)}));
     """)  # fmt: skip
-    assert out["ran"] > 100 and out["rolls"] == 0
+    assert out["ran"] > 100 and out["rolls"] == 0 and out["seen"] == ["mergulho"]
 
 
 @pytest.mark.parametrize(
@@ -778,6 +798,52 @@ def test_each_fall_says_what_did_it(tmp_path: Path, dies: int, said: str, by: st
     falls = [line for line in out["log"] if "caiu" in line]
     assert len(falls) == 1 and said in falls[0]
     assert "sem rolar" in falls[0] and "rede 200" in falls[0]
+
+
+def test_a_fall_in_the_jet_tells_where_the_hero_was_when_it_hit(tmp_path: Path) -> None:
+    # O jato cobra enquanto passa, e a queda só aparece na tela 0,35 s depois: contava a posição de
+    # então, já fora dele.
+    out = fight(tmp_path, "normal", _REAL_MAP + """
+      modeNow = 'semi'; boss.x = 500; boss.y = 850; hero.x = 900; hero.y = 850;
+      pages = (s) => (s === '.slHudPingText' ? {textContent: '200ms'}
+        : s === 'button.slHudRoll' ? {classList: {contains: () => true}} : null);
+      motor.b = {x: 500, y: 850, sk: {c: 'jato', a: {}}};
+      live = {jorro: {R: 350, ang: 0, ate: 1600}};
+      await go(600, () => { hero.x = 900; hero.y = 850; });
+      await go(330, () => { hero.x = 900; hero.y = 1050; });
+      hero.hp = 0;
+      await go(60);
+      console.log(JSON.stringify({log: T.log}));
+    """)  # fmt: skip
+    assert any("caiu: jato dentro" in line for line in out["log"])
+
+
+@pytest.mark.parametrize(
+    ("bare", "during", "told"),
+    [
+        ("true", "", True),
+        ("false", "", False),  # vestido, o golpe pega e o herói segue de pé
+        ("true", "hero.hp = motor.rel > 1750 && motor.rel < 4750 ? 0 : 100;", False),
+        ("true", "mec = motor.rel > 1000 && motor.rel < 3000 ? {c: 'zzz', f: 'joga'} : null;",
+         False),
+    ],
+)  # fmt: skip
+def test_unhurt_inside_a_blow_is_told_only_when_it_means_something(
+    tmp_path: Path, bare: str, during: str, told: bool
+) -> None:
+    out = fight(tmp_path, "normal", _REAL_MAP + f"""
+      modeNow = 'semi'; T.bare = {bare}; T.dressAt = 1e9;
+      boss.x = 1300; boss.y = 850; hero.x = 700; hero.y = 850;
+      pages = (s) => (s === '.slHudPingText' ? {{textContent: '200ms'}}
+        : s === 'button.slHudRoll' ? {{classList: {{contains: () => true}}}} : null);
+      const at = (i) => ({{f: {{tipo: 'circulo', raio: 300}}, centros: [{{x: 700, y: 850}}],
+        tImp: 1400 + 200 * i}});
+      motor.b = {{x: 1300, y: 850, sk: {{c: 'chuva', a: null}}}};
+      motor.FX.avisos = [at(0), at(1)];
+      await go(6000, () => {{ if (motor.rel > 1700) motor.FX.avisos = []; {during} }});
+      console.log(JSON.stringify({{dry: T.log.filter((x) => x.includes('ileso')).length}}));
+    """)  # fmt: skip
+    assert out["dry"] == (2 if told else 0)
 
 
 def test_the_keys_are_released_when_the_keeper_goes_away(tmp_path: Path) -> None:

@@ -382,6 +382,7 @@ async def test_the_trick_fight_from_the_hunt_and_back(make: Any) -> None:
     assert saved(w)["pieces"] == [] and saved(w)["trip_account"] is None
     won = next(e for e in events(w) if "venci" in e)
     assert "Abyron (Normal, Desafio 2)" in won and "1 de 1 mecânicas certas" in won
+    assert "1 queda (Giro da Cauda)" in won
     assert "1 Pedra da Maré" in won
     # A próxima olhada lê "Vencido hoje" na tela e para até a virada.
     await w.runner.tick()

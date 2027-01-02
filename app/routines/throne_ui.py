@@ -330,6 +330,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   T.list = [];
   T.hits = new Map();
   T.rollAt = -1e9;
+  T.upAt = -1e9;
   T.dressTries = 0;
   T.castAt = {};
   T.dressing = false;
@@ -736,7 +737,11 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
   const behind = () => {
     const en = world().entities;
     const d = en.delay;
-    const gap = d && typeof d.streamNow === 'function' ? d.streamNow() - en.renderTime : NaN;
+    if (!d || typeof d.streamNow !== 'function') return VIEW;
+    // Com o servidor calado (nada muda na tela), o jogo segura o relógio do desenho, e o do motor
+    // dos golpes segue: essa espera não é atraso, e descontada vencia a marca antes da hora.
+    const held = typeof d.holdBack === 'function' ? d.holdBack() : 0;
+    const gap = d.streamNow() - en.renderTime - held;
     return gap >= 0 && gap < 1500 ? gap : VIEW;
   };
   // Quanto falta para sair do golpe (0 = fora dele): dentro de um golpe grande, o caminho mais
@@ -846,6 +851,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     if (flows > 0) {
       const f = {tipo: 'linha', raio: jet.R, ang: jet.ang, largura: 86};
       mark({f, centros: [mo.b], ref: jet}, 0, 0, flows, 'jato');
+      out[out.length - 1].on = true;
     }
     // As ondas andam 0,6 por ms, e no servidor já estão mais à frente.
     const ahead = 0.6 * (view + T.net);
@@ -859,7 +865,8 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
       };
       const u = (me.x - o.x) * o.ux + (me.y - o.y) * o.uy - ahead;
       const hit = Math.max(0, u / 0.6);
-      out.push({dt: Math.max(0, hit - 100), end: hit + 100, roll: hit, deep, name: 'onda', ref: o});
+      out.push({dt: Math.max(0, hit - 100), end: hit + 100, roll: hit, deep, name: 'onda', ref: o,
+        on: !hit});
     }
     // Mergulho: ele some e sai embaixo do herói, num círculo (244) que não dá para deixar andando a
     // partir do aviso. Já correndo quando ele escolhe o lugar, o herói sai mais longe dele, e o
@@ -908,36 +915,48 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     const [x, y] = after(seen, ux, uy, T.dir >= 0 ? 1e3 : 0, ms, {...q, from: q.from + ms});
     return {x, y};
   };
-  // A caixa-preta: cada golpe, como o herói estava na hora em que ele cobrou. A queda só dizia
-  // "caiu", e a causa das duas da 1ª luta na hel1 teve de ser achada na bancada.
+  // A caixa-preta: cada golpe, e como o herói estava na hora em que ele cobrou. A queda só dizia
+  // "caiu", e a causa das duas da 1ª luta na hel1 teve de ser achada na bancada. O jato e a onda
+  // (`on`) cobram a qualquer momento enquanto passam: uma amostra por passo.
   const note = (me) => {
     const now = performance.now();
     const {x, y} = there(me);
     for (const a of T.list) {
-      if (!a.ref || a.roll > 600 || a.roll < -60) continue;
+      if (!a.ref || a.roll > 600 || (a.roll < 0 && !a.on)) continue;
+      const h = T.hits.get(a.ref) || {name: a.name, at: []};
+      const last = h.at[h.at.length - 1];
+      if (last && last.due) h.at.pop();
+      h.at.push({t: now + a.roll, deep: Math.round(a.deep(x, y, 0)), due: a.roll > 0 || !a.on});
+      if (h.at.length > 60) h.at.shift();
       T.hits.delete(a.ref);
-      T.hits.set(a.ref, {name: a.name, at: now + a.roll, deep: Math.round(a.deep(x, y, 0))});
+      T.hits.set(a.ref, h);
       if (T.hits.size > 12) T.hits.delete(T.hits.keys().next().value);
     }
     // Dentro do golpe, sem rolar, e de pé: a área dele é menor do que a desenhada (ou a conta da
-    // hora está errada). Serve para acertar as medidas da próxima vez.
+    // hora está errada). Serve para acertar as medidas da próxima vez. Só sem as peças, quando um
+    // golpe é uma queda: vestido, ele pega e o herói segue de pé.
     for (const h of T.hits.values()) {
-      if (h.told || now < h.at + T.net + behind() + 500) continue;
+      if (h.told || now < h.at[h.at.length - 1].t + T.net + behind() + 500) continue;
       h.told = true;
-      const rolled = h.at - T.rollAt;
-      if (h.deep > 0 && !(rolled > -100 && rolled < 600) && (T.stats.dry += 1) <= 12) {
-        say('ileso dentro: ' + h.name + ' ' + h.deep);
+      const open = h.at.filter(({t, deep}) => deep > 0 && t > T.upAt + 3000
+        && !(t - T.rollAt > -100 && t - T.rollAt < 600));
+      if (T.bare && open.length && (T.stats.dry += 1) <= 12) {
+        say('ileso dentro: ' + h.name + ' ' + Math.max(...open.map((p) => p.deep)));
       }
     }
   };
-  // O golpe da queda: o que cobrou mais perto de agora, descontado o caminho até a tela.
+  // O golpe da queda: o que cobrou mais perto de agora, descontado o caminho até a tela. Um em que
+  // o herói estava fora só leva a culpa sem outro por perto.
   const blame = (me, bo) => {
     const at = performance.now() - T.net - behind();
-    const hit = [...T.hits.values()].sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
-    const near = hit && Math.abs(hit.at - at) < 700 ? hit : null;
-    if (near) near.told = true;
+    const far = ({t, deep}) => Math.abs(t - at) + (deep > 0 ? 0 : 400);
+    const all = [...T.hits.values()].flatMap((h) => h.at.map((p) => ({...p, name: h.name})));
+    const hit = all.sort((a, b) => far(a) - far(b))[0];
+    const near = hit && Math.abs(hit.t - at) < 700 ? hit : null;
+    // Os outros caem com o herói no chão: não dizem nada.
+    T.hits.clear();
     T.stats.by.push(near ? near.name : '');
-    const rolled = ((near ? near.at : at) - T.rollAt) / 1000;
+    const rolled = ((near ? near.t : at) - T.rollAt) / 1000;
     return ['caiu: ' + (near ? near.name + (near.deep > 0 ? ' dentro ' + near.deep : ' fora')
       : 'sem golpe por perto'),
     rolled < 60 ? 'rolou ' + rolled.toFixed(1) + ' s antes' : 'sem rolar',
@@ -1188,8 +1207,12 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     const mm = mecMotor();
     readLag(mo);
     const playing = !!(mm && mm.ME.ativo && mm.ME.ativo());
-    if (me.hp <= 0 && !T.down) { T.down = true; T.stats.downs += 1; say(blame(me, bo)); }
-    if (me.hp > 0) T.down = false;
+    if (me.hp <= 0 && !T.down) {
+      T.down = true;
+      T.stats.downs += 1;
+      try { say(blame(me, bo)); } catch (e) { say('caiu: ' + String(e && e.message).slice(0, 80)); }
+    }
+    if (me.hp > 0 && T.down) { T.down = false; T.upAt = performance.now(); }
     if (bo) {
       // No truque, a vida do chefe a cada passo fica no registro (o estouro dura ~2 s).
       const was = T.boss;
@@ -1206,6 +1229,7 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
       if (bo) T.ref = bo.maxHp;
       T.burstAt = T.finalAt = performance.now();
       T.wasMec = true;
+      T.hits.clear();  // ela limpa as marcas: aqueles golpes não caem
       stop();
       T.dir = -1;
       mechanic(mm);
@@ -1217,7 +1241,8 @@ BRAIN_JS = r"""async ({plan, skills, keep}) => {
     if (!hud || !bo || T.down || css().contains('slCinema')) { stop(); return; }
     const now = performance.now();
     T.list = threats(mo, me);
-    note(me);
+    // Um erro no registro não pode parar o desvio.
+    try { note(me); } catch (e) { T.err = 'registro: ' + String(e && e.message).slice(0, 120); }
     if (T.phase === 'nu') {
       // Sem as peças: o automático até o primeiro dano (é ele que trava a vida do chefe)...
       if (bo.hp < bo.maxHp) {
