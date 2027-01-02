@@ -412,6 +412,17 @@ async def test_remote_viewer_pauses_actions(sup: Supervisor, driver: FakeDriver)
     assert (await sup.tick()).action is Action.LOGIN
 
 
+async def test_who_asked_hears_of_every_viewer(sup: Supervisor) -> None:
+    # O desenho econômico volta ao normal na hora em que a tela remota abre (app/draw.py).
+    heard: list[int] = []
+    sup.on_viewers(lambda: heard.append(sup.viewers))
+    sup.viewer_joined()
+    sup.viewer_joined()
+    sup.viewer_left()
+    sup.viewer_left()
+    assert heard == [1, 2, 1, 0]
+
+
 async def test_reload_requested_from_panel(sup: Supervisor, driver: FakeDriver) -> None:
     await sup.set_power(True)
     driver.obs = PLAYING

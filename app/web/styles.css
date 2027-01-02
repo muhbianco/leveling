@@ -466,7 +466,7 @@ body.ux {
 .ux .log {font:1rem/1.55 "Segoe UI",system-ui,sans-serif;max-height:62vh}
 .ux .events li {padding:10px 0;border-bottom:1px solid var(--line)}
 .ux-search {width:100%;padding:12px;margin:12px 0;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px}
-#market:not([data-view=rotinas]) > :is(.ux-tabs,.ux-group),
+#market:not([data-view=rotinas]) > :is(.ux-tabs,.ux-group,.ux-light),
 #market:not([data-view=mercado]) #market-detail,
 #market:not([data-view=cerebro]) #brain {display:none}
 .ux-group > .section,#market-detail > .section {border:none;margin-top:12px}

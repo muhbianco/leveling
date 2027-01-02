@@ -91,6 +91,10 @@ class Flags:
     throne_talent: int = 0
     hunt_talent: int = 0
     status_slot: int = 0
+    # Desenho econômico (02/01, app/draw.py; dono: "já existe um roteamento de cpu. não quero
+    # apertar demais"): com ninguém na tela remota, o jogo calcula todos os quadros e desenha
+    # poucos. Escolha da vaga, não rotina: fica como está quando o keeper desliga.
+    light_draw: bool = False
     # O que estava ligado quando o keeper desligou (dono, 20/12: "quando a gente religar a flag
     # central. é faça as flags religarem como estavam antes de desligar"): nomes de `RESUMABLE`.
     resume: tuple[str, ...] = ()
@@ -206,6 +210,7 @@ class FlagStore:
                 throne_talent=_build_slot(raw.get("throne_talent"), self._builds[0]),
                 hunt_talent=_build_slot(raw.get("hunt_talent"), self._builds[1]),
                 status_slot=_build_slot(raw.get("status_slot"), self._builds[2]),
+                light_draw=raw.get("light_draw") is True,
                 resume=_resume(raw.get("resume")),
             )
 
@@ -233,6 +238,7 @@ class FlagStore:
         throne_talent: int | None = None,
         hunt_talent: int | None = None,
         status_slot: int | None = None,
+        light_draw: bool | None = None,
         resume: Sequence[str] | None = None,
     ) -> Flags:
         async with self._lock:
@@ -273,6 +279,7 @@ class FlagStore:
                 status_slot=current.status_slot
                 if status_slot is None
                 else _build_slot(status_slot, self._builds[2]),
+                light_draw=current.light_draw if light_draw is None else light_draw,
                 resume=current.resume if resume is None else _resume(resume),
             )
             if updated != current:

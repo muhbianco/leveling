@@ -175,7 +175,8 @@ keeper também sai e espera o dono.
   disfarce: headers, user agent e marcadores de automação ficam como o Chromium manda.
   Exceção: as rotinas de mercado, masmorras, mina, cartas e Trono da Tormenta (mercado só na conta
   do dono; masmorras em toda vaga desde 01/12, uma vaga por vez; mina em toda vaga desde 08/12, o
-  portal azul desde 13/12; o Trono desde 01/01; ver "Rotinas do dono").
+  portal azul desde 13/12; o Trono desde 01/01; ver "Rotinas do dono") e, com a chave "Desenho
+  econômico" da vaga ligada, o script que faz o jogo desenhar menos (ver "Desenho econômico").
 - **Única interação:** preencher o login quando o jogo não tem sessão salva, no máximo 1 tentativa
   a cada 2 min (o jogo pode levar mais de 1 min carregando depois do login). Depois de 3
   tentativas sem entrar, trava até a senha mudar ou o jogador clicar "Tentar login de novo".
@@ -316,6 +317,30 @@ Plano, regras do dono e laboratório em `docs/mercado/plano.md`.
   para o dono da vaga, e a Pedra contada na corrida. Só leitura: sem mercado nem cérebro fora da
   vaga do mercado. Custo medido antes: o Python do keeper inteiro em ~1,3% de um núcleo com a vaga
   1 decodificando (o Chromium é que pesa).
+- **Desenho econômico (`app/draw.py`; 02/01):** chave por vaga no painel, desligada até o dono da
+  vaga ligar. Dono, 01/01: "não é só trono. tem um monte de outras rotinas que rodam. principalmente
+  na vaga 1. já existe um roteamento de cpu. não quero apertar demais".
+  - **Por quê.** Medido na hel1 em 01/01 com as 3 vagas: container a 452% de 450%, 100% dos períodos
+    estrangulados; o desenho do jogo em software levava ~3,8 núcleos para mostrar 1,1, 0,3 e 0,1
+    imagens por segundo, e o JS das rotinas ficava atrás dele na mesma página.
+  - **O que faz.** Com ninguém na tela remota, a página calcula ~30 quadros por segundo (o passo sem
+    desenho do próprio motor, `game.headlessStep`, o mesmo da luta do Trono) e desenha poucos: na
+    vaga com rotina rodando (os níveis da prioridade de CPU), até 4 imagens por segundo e no máximo
+    1/3 do tempo; na só de sessão, até 1 por segundo e 1/5 do tempo; nunca mais de 10 s sem imagem.
+    A prioridade de CPU e o teto do container não mudam.
+  - **Volta ao normal** na hora em que alguém abre a tela remota ou desliga a chave; sozinha, se o
+    keeper ficar 20 s sem falar com a página ou se o jogo recusar o passo sem desenho (o painel diz).
+    O jogo recarregou: o gancho volta na batida seguinte (5 s). Na luta do Trono vale o ritmo dela.
+  - **O que depende de imagem:** só a tela remota e a miniatura do painel, que pode mostrar a última
+    desenhada (até 10 s atrás). Nenhuma rotina lê imagem.
+  - **Medir:** o painel mostra quadros e imagens por segundo embaixo da chave, e o log traz a linha
+    `light draw: … steps/s, … images/s` a cada 10 min por vaga. Laboratório de 02/01 com o motor do
+    jogo, 3 vagas e o mesmo teto (`_refs/leveling-bancada/port/desenho/rodar.sh`, fora do
+    repositório), sempre com 100% dos períodos estrangulados antes: com imagem pesada, CPU de
+    350–450% para ~200%, de 1 para 17–19 quadros por segundo e a resposta da página às rotinas de
+    ~1 s para ~2 ms; com imagem leve, de 280–450% para ~320%, de 2 para ~24 quadros e de ~200 para
+    até 10 ms. Cada imagem usa vários núcleos de uma vez: quanto mais barata, mais imagens saem e
+    menos a CPU cai. O ganho certo é a folga da página, não a CPU do container.
 - **Mina (`app/routines/mine.py`, `mine_ui.py`; 08/12, portal azul e minérios em 13/12):** dono:
   "um toogle que vai fazer os portais vermelho de madrugada, onde tem menos players", "o foco vai
   ser o veio vermelho" e, em 13/12, "criar toogle pra fazer o portal azul tbm" e "sub toogles pra

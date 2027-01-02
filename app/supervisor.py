@@ -137,6 +137,7 @@ class Supervisor:
         self._latched_version = 0.0
 
         self._viewers = 0
+        self._on_viewers: list[Callable[[], None]] = []
         self._force_reload = False
 
     # --- laço -------------------------------------------------------------------------------
@@ -348,12 +349,20 @@ class Supervisor:
             # Deu certo ou não, o navegador pode ter fechado: o próximo ciclo vem já.
             self.wake()
 
+    def on_viewers(self, call: Callable[[], None]) -> None:
+        """`call` roda a cada tela remota que abre ou fecha (o desenho econômico, app/draw.py)."""
+        self._on_viewers.append(call)
+
     def viewer_joined(self) -> None:
         self._viewers += 1
+        for call in self._on_viewers:
+            call()
 
     def viewer_left(self) -> None:
         self._viewers = max(0, self._viewers - 1)
         self.wake()
+        for call in self._on_viewers:
+            call()
 
     @property
     def viewers(self) -> int:

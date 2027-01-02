@@ -955,6 +955,7 @@ class FakeMarket:
         throne_talent: int | None = None,
         hunt_talent: int | None = None,
         status_slot: int | None = None,
+        light_draw: bool | None = None,
     ) -> None:
         if cards is True and self.cards_refusal is not None:
             raise CardsBusy(self.cards_refusal)
@@ -977,7 +978,8 @@ class FakeMarket:
                            ("cards", cards), ("cards_target", cards_target),
                            ("throne", throne), ("throne_trick", throne_trick),
                            ("throne_talent", throne_talent), ("hunt_talent", hunt_talent),
-                           ("status_slot", status_slot)):  # fmt: skip
+                           ("status_slot", status_slot),
+                           ("light_draw", light_draw)):  # fmt: skip
             if value is not None:
                 self.flags[key] = value  # type: ignore[assignment]
         if not self.has_market and any(
@@ -1414,6 +1416,18 @@ def test_vnc_socket_rejects_foreign_origin(client: TestClient, google: FakeGoogl
     ):
         pass
     assert exc.value.code == 1008
+
+
+def test_the_light_drawing_switch(client: TestClient, google: FakeGoogle, world: World) -> None:
+    csrf = login(client, google)
+    create_instance(client, csrf)
+    runtime = world.slots.for_email(ADMIN)
+    assert runtime is not None
+    market = runtime.market = FakeMarket()
+    res = client.post("/api/routines", json={"light_draw": True}, headers=write(csrf))
+    assert res.status_code == 200 and market.flags["light_draw"] is True
+    bad = client.post("/api/routines", json={"light_draw": "sim"}, headers=write(csrf))
+    assert bad.status_code == 422 and market.flags["light_draw"] is True
 
 
 def test_the_throne_switches_and_the_fight_now(

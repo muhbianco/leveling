@@ -678,3 +678,45 @@ async def test_the_throne_switch_and_its_choices(tmp_path: Path) -> None:
             await bare.throne_now()
     finally:
         ledger.close()
+
+
+async def test_the_light_drawing_switch(tmp_path: Path) -> None:
+    # 02/01: escolha da vaga, não rotina. Vale com o keeper desligado e não sai do lugar com ele.
+    flags = FlagStore(tmp_path / "routines.json")
+    flags.load()
+    store = StateStore(tmp_path / "state.json")
+    ledger = Ledger.open(tmp_path / "market.db")
+    draw = FakeDraw()
+    try:
+        routines = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=2,
+                            ledger=ledger, draw=cast(Any, draw))  # fmt: skip
+        status = routines.status()
+        assert status["flags"]["light_draw"] is False and status["draw"] == {"state": "off"}
+        await routines.set_flags(None, None, light_draw=True)
+        assert flags.flags.light_draw and draw.woke == 1
+        assert store.events(1)[0].message.startswith("Desenho econômico ligado")
+        await store.set_power(True)
+        await store.set_power(False)
+        assert flags.flags.light_draw and "light_draw" not in flags.flags.resume
+        again = FlagStore(tmp_path / "routines.json")
+        again.load()
+        assert again.flags.light_draw
+        await routines.set_flags(None, None, light_draw=False)
+        assert not flags.flags.light_draw and draw.woke == 2
+        bare = Routines(flags, None, cast(Any, FakeDungeons()), store, slot_id=3, ledger=ledger)
+        assert bare.status()["draw"] is None
+        with pytest.raises(RoutineUnavailable):
+            await bare.set_flags(None, None, light_draw=True)
+    finally:
+        ledger.close()
+
+
+class FakeDraw:
+    def __init__(self) -> None:
+        self.woke = 0
+
+    def wake(self) -> None:
+        self.woke += 1
+
+    def status(self) -> dict[str, str]:
+        return {"state": "off"}

@@ -777,6 +777,7 @@ const ROUTINE_ANCHORS = {
   throne_talent: "throne-talent",
   hunt_talent: "throne-hunt-talent",
   status_slot: "throne-status",
+  light_draw: "light-draw",
   throne_now: "throne-fight",
   gold_profit: "routine-gold",
   brain: "routine-brain",
@@ -848,6 +849,22 @@ async function setRoutine(key, on, confirmLeave = false) {
   await refreshMarket();
 }
 
+// Desenho econômico (02/01): o que a página está fazendo agora, logo abaixo da chave.
+function renderLightDraw(d) {
+  const el = $("light-draw-now");
+  const rates = d && d.rates;
+  const num = (n) => n.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+  const text = {
+    economico: rates
+      ? `Agora: ${num(rates.steps)} quadros calculados e ${num(rates.images)} imagens por segundo`
+      : "Começando a desenhar menos…",
+    normal: "Tela remota aberta: desenho normal",
+    espera: "Espera o jogo entrar",
+    recusado: "O jogo não aceitou: desenho normal",
+  }[d && d.state];
+  el.textContent = text || "";
+  el.hidden = !text;
+}
 function renderDungeons(d) {
   const [label, tone] = MARKET_STATES[d.state] || [d.state, "off"];
   const badge = $("dungeon-state");
@@ -1486,6 +1503,8 @@ async function refreshMarket() {
     setToggle("routine-cards", !!current.routines.cards);
     setToggle("routine-throne", !!current.routines.throne);
     setToggle("throne-trick", !!current.routines.throne_trick);
+    setToggle("light-draw", !!current.routines.light_draw);
+    renderLightDraw(m.draw);
     setThroneBuilds(current.routines);
     setMineGold(current.routines);
     setMineHour(current.routines.mine_hour);
@@ -1773,6 +1792,11 @@ document.addEventListener("DOMContentLoaded", () => {
   $("throne-trick").addEventListener("click", () => {
     const on = !(current && current.routines && current.routines.throne_trick);
     setRoutine("throne_trick", on);
+  });
+  // Desenho econômico (02/01): escolha, vale com o keeper desligado.
+  $("light-draw").addEventListener("click", () => {
+    const on = !(current && current.routines && current.routines.light_draw);
+    setRoutine("light_draw", on);
   });
   for (const [id, key] of THRONE_BUILDS) {
     $(id).addEventListener("change", (event) => setRoutine(key, Number(event.target.value)));
@@ -2180,6 +2204,7 @@ document.addEventListener("DOMContentLoaded", () => {
     market.append(group);
   }
   groups.dungeon.append($("dungeon-hint"));
+  market.append($("light-box"));
   const actions = {};
   for (const [key, host] of Object.entries({...groups, market: details, brain})) {
     const box = make("div", "actions ux-actions");

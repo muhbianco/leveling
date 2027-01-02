@@ -170,6 +170,8 @@ class RoutinesIn(BaseModel):
     throne_talent: int | None = Field(default=None, ge=0, le=2)
     hunt_talent: int | None = Field(default=None, ge=0, le=2)
     status_slot: int | None = Field(default=None, ge=0, le=2)
+    # Desenho econômico (02/01): com ninguém na tela remota, o jogo desenha menos.
+    light_draw: bool | None = None
     # Desligar a chave do bilhete em andamento tira o herói da mina e perde o resto do bilhete
     # (19/12): sem esta confirmação, 409 `mina_em_andamento` com os minutos que se perdem.
     confirm_leave: bool = False
@@ -535,7 +537,8 @@ def build_router(settings: Settings) -> APIRouter:
                                            throne_trick=body.throne_trick,
                                            throne_talent=body.throne_talent,
                                            hunt_talent=body.hunt_talent,
-                                           status_slot=body.status_slot)  # fmt: skip
+                                           status_slot=body.status_slot,
+                                           light_draw=body.light_draw)  # fmt: skip
         except RoutineUnavailable:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="sem_mercado") from None
         except KeeperOff:

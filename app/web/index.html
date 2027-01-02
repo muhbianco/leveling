@@ -232,6 +232,18 @@
             <span class="knob"></span><span class="label">Aplicar sozinho</span>
           </button>
         </div>
+        <!-- Desenho econômico (02/01): escolha da vaga, não rotina; vale com o keeper desligado. O
+             app.js leva para o fim da página Rotinas, fora das abas. -->
+        <div class="ux-light" id="light-box">
+          <h2 class="section">Tela do jogo</h2>
+          <div class="actions ux-actions">
+            <button type="button" id="light-draw" class="toggle" aria-pressed="false"
+                    title="Ligado: com ninguém na tela remota, o jogo calcula todos os quadros e desenha poucos; sobra CPU para as rotinas. Abriu a tela remota, o desenho volta ao normal na hora">
+              <span class="knob"></span><span class="label">Desenho econômico</span>
+            </button>
+          </div>
+          <p class="reason" id="light-draw-now" hidden></p>
+        </div>
         <p class="hint" id="routines-off" hidden>Keeper desligado: as rotinas desligaram junto e
           voltam como estavam quando ele religar.</p>
         <!-- O app.js põe o erro logo abaixo da chave que o causou. -->

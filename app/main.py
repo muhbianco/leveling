@@ -25,6 +25,7 @@ from app.brain.client import ClaudeAdvisor
 from app.brain.runner import BrainRunner, KnobBoard
 from app.config import Settings, read_secrets
 from app.display import Display
+from app.draw import LightDraw
 from app.game import GameDriver
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
@@ -208,9 +209,13 @@ def runtime_factory(
                 brain = BrainRunner(ledger, feed, market, flags, store, rules, board, advisor,
                                     cfg.brain_daily_usd, cfg.brain_monthly_usd)  # fmt: skip
                 await brain.load()
+            # Desenho econômico (02/01): em toda vaga, com a chave dela. Mais imagens enquanto a
+            # vaga está num dos níveis com rotina da prioridade de CPU.
+            draw = LightDraw(driver, supervisor, flags, lambda: routines.cpu_tier() is not None,
+                             name=f"slot {record.id}")  # fmt: skip
             routines = Routines(flags, market, dungeons, store, brain, slot_id=record.id,
                                 ledger=ledger, turn=turn, mine=mine, cards=cards,
-                                throne=throne, feed=feed)  # fmt: skip
+                                throne=throne, feed=feed, draw=draw)  # fmt: skip
             if not store.power.desired_on:
                 # Desligou antes de as rotinas ouvirem (o supervisor já roda) ou o arquivo é de
                 # antes de 02/12 (keeper desligado com rotina ligada): tudo desliga junto.

@@ -2,7 +2,8 @@
 
 Tudo aqui é observação passiva, menos o login: o sinal de vida vem dos eventos de WebSocket do
 próprio jogo (CDP, a página não vê), os textos de bloqueio vêm das respostas de locale que o jogo
-já baixa, e a sonda do DOM só lê. Nenhum script fica injetado e o supervisor não clica no jogo.
+já baixa, e a sonda do DOM só lê. Nenhum script fica injetado e o supervisor não clica no jogo; com
+a chave "Desenho econômico" da vaga ligada, fica um: o que faz o jogo desenhar menos (app/draw.py).
 Seletores e textos do jogo ficam concentrados neste arquivo.
 
 Exceção (29/11/2026, só nos slots de MARKET_EMAILS): a rotina de mercado (`app/market`) recebe os

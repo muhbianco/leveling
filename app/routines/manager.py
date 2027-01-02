@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, NamedTuple
 
 from app.brain.runner import BrainRunner
+from app.draw import LightDraw
 from app.market import currencies
 from app.market.feed import MarketFeed
 from app.market.ledger import Ledger
@@ -104,8 +105,10 @@ class Routines:
         cards: CardRunner | None = None,
         throne: ThroneRunner | None = None,
         feed: MarketFeed | None = None,
+        draw: LightDraw | None = None,
     ) -> None:
         self.flags = flags
+        self.draw = draw
         self.throne = throne
         self.cards = cards
         self.feed = feed
@@ -217,6 +220,8 @@ class Routines:
             runners.append(("market", self.market))
         if self.brain is not None:
             runners.append(("brain", self.brain))
+        if self.draw is not None:
+            runners.append(("draw", self.draw))
         for name, runner in runners:
             task = asyncio.create_task(runner.run(), name=f"{name}-{self.slot_id}")
             task.add_done_callback(on_end)
@@ -277,12 +282,14 @@ class Routines:
             "throne_talent": flags.throne_talent,
             "hunt_talent": flags.hunt_talent,
             "status_slot": flags.status_slot,
+            "light_draw": flags.light_draw,
             "resume": list(flags.resume),
         }
         payload["dungeons"] = self.dungeons.status()
         payload["mine"] = None if self.mine is None else self.mine.status()
         payload["cards"] = None if self.cards is None else self.cards.status()
         payload["throne"] = None if self.throne is None else self.throne.status()
+        payload["draw"] = None if self.draw is None else self.draw.status()
         # A vez das masmorras: só o número da instância que tem a vez, quando é outra.
         payload["dungeon_turn"] = {"blocked_by": self._turn.blocked_by(self.slot_id)}
         return payload
@@ -319,13 +326,15 @@ class Routines:
         throne_talent: int | None = None,
         hunt_talent: int | None = None,
         status_slot: int | None = None,
+        light_draw: bool | None = None,
     ) -> None:
         """Sobe `RoutineUnavailable` (chave só de mercado numa vaga sem ele, ou a mina sem a
         rotina), `KeeperOff` (ligar rotina com o keeper desligado), `DungeonBusy` (masmorra com
         a vez de outra vaga), `CardsBusy` (cartas com o herói na mina ou numa masmorra) ou
         `MineLeaveAsk` (desligar a chave do bilhete em andamento sem `confirm_leave`) sem mudar
         nada. Desligar rotina, escolher a moeda do lucro, a hora da
-        mina, os minérios, quantos dourados (e onde), o modo na Praça e a Fornalha valem sempre.
+        mina, os minérios, quantos dourados (e onde), o modo na Praça, a Fornalha e o desenho
+        econômico valem sempre.
 
         Dono, 19/12: "O keeper nunca sai de uma mineração. Se a flag for desligada durante a
         mineração. Exigir confirmação no keeper e avisar que vai perder x tempo de mineração". Com
@@ -343,6 +352,8 @@ class Routines:
             raise RoutineUnavailable
         throne_args = _ThroneArgs(throne, throne_trick, throne_talent, hunt_talent, status_slot)
         if self.throne is None and any(v is not None for v in throne_args):
+            raise RoutineUnavailable
+        if self.draw is None and light_draw is not None:
             raise RoutineUnavailable
         switching_on = any(v is True for v in (market, dungeons, brain, brain_auto, mine,
                                                mine_blue, mine_gold, cards, materials,
@@ -365,10 +376,11 @@ class Routines:
         if dungeons and not before.dungeons:
             async with self._turn.claim(self.slot_id):
                 after = await self._set(market, dungeons, gold_profit, brain, brain_auto,
-                                        mine_args, card_args, materials, throne_args)  # fmt: skip
+                                        mine_args, card_args, materials, throne_args,
+                                        light_draw)  # fmt: skip
         else:
             after = await self._set(market, dungeons, gold_profit, brain, brain_auto, mine_args,
-                                    card_args, materials, throne_args)  # fmt: skip
+                                    card_args, materials, throne_args, light_draw)  # fmt: skip
         await self._announce(before, after)
 
     async def mine_now(self) -> None:
@@ -398,6 +410,7 @@ class Routines:
         cards: tuple[bool | None, str | None] = (None, None),
         materials: bool | None = None,
         throne: _ThroneArgs | None = None,
+        light_draw: bool | None = None,
     ) -> Flags:
         # De novo depois da vez das masmorras (que espera): o keeper pode ter desligado nesse meio.
         # Desligando depois daqui, `keeper_off` entra no lock das chaves atrás desta gravação.
@@ -415,7 +428,8 @@ class Routines:
                                     cards=cards[0], cards_target=cards[1],
                                     materials=materials, throne=t.on, throne_trick=t.trick,
                                     throne_talent=t.talent, hunt_talent=t.hunt_talent,
-                                    status_slot=t.status_slot)  # fmt: skip
+                                    status_slot=t.status_slot,
+                                    light_draw=light_draw)  # fmt: skip
 
     async def _announce(self, before: Flags, after: Flags, *, quiet: bool = False) -> None:
         """Os eventos de cada chave que mudou e o acordar das rotinas. `quiet` (a volta do keeper)
@@ -535,6 +549,15 @@ class Routines:
                 f"Talentos: no Trono, {name[after.throne_talent]}; na caçada, "
                 f"{name[after.hunt_talent]}. Status: {name[after.status_slot]}",
             )
+        if after.light_draw != before.light_draw:
+            await self._store.add_event(
+                "tela",
+                "Desenho econômico ligado: com ninguém na tela remota, o jogo desenha menos"
+                if after.light_draw
+                else "Desenho econômico desligado: o jogo desenha tudo",
+            )
+            if self.draw is not None:
+                self.draw.wake()
         if after.mine_prio != before.mine_prio:
             prio = " · ".join(f"{i} {ORE_NAMES[o]}" for i, o in enumerate(after.mine_prio, 1))
             await self._store.add_event("mina", f"Mina: prioridade dos minérios: {prio}")
